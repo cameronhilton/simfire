@@ -2,10 +2,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import rasterio  # the data extra is required; fail loudly, never skip
 from simfire import Scenario
 
 FIXTURE = Path(__file__).parent / "data" / "landfire_julian_48x40.tif"
-rasterio = pytest.importorskip("rasterio")
 
 
 def test_landfire_geotiff_loads_with_units():
@@ -85,3 +85,16 @@ def test_export_web_layout(tmp_path):
     np.testing.assert_array_equal(cbd, scn.landscape.canopy_bulk_density)
     index = json.loads((tmp_path / "index.json").read_text())
     assert [e["name"] for e in index] == [scn.name]
+
+
+def test_geotiff_in_feet_is_rejected(tmp_path):
+    # State Plane in US survey feet: cells would otherwise be read as meters (3.28x too big).
+    with rasterio.open(FIXTURE) as src:
+        profile = {**src.profile, "crs": "EPSG:2229"}
+        data, descriptions = src.read(), src.descriptions
+    feet = tmp_path / "feet.tif"
+    with rasterio.open(feet, "w", **profile) as dst:
+        dst.write(data)
+        dst.descriptions = descriptions
+    with pytest.raises(ValueError, match="meters"):
+        Scenario.from_geotiff(feet)

@@ -43,6 +43,10 @@ def default_cache_dir() -> Path:
     return cache_root() / "weather"
 
 
+#: Open-Meteo ``hourly_units`` wind labels and their factor to m/s.
+_WIND_UNITS = {"m/s": 1.0, "km/h": 1 / 3.6, "mp/h": 0.44704, "kn": 1852 / 3600}
+
+
 @dataclass
 class HourlyWeather:
     """Hourly weather at one point: UTC times and SI values (°C, %, m/s, degrees, %)."""
@@ -63,7 +67,13 @@ class HourlyWeather:
     @classmethod
     def from_open_meteo(cls, data: dict[str, Any]) -> HourlyWeather:
         h = data["hourly"]
-        times = [dt.datetime.fromisoformat(t).replace(tzinfo=dt.UTC) for t in h["time"]]
+        # Times are local to the response's timezone; shift them to UTC.
+        offset = dt.timedelta(seconds=data.get("utc_offset_seconds") or 0)
+        times = [(dt.datetime.fromisoformat(t) - offset).replace(tzinfo=dt.UTC) for t in h["time"]]
+        # fetch_json asks for m/s, but a hand-built response may use Open-Meteo's km/h default.
+        unit = data.get("hourly_units", {}).get("wind_speed_10m", "m/s")
+        if unit not in _WIND_UNITS:
+            raise ValueError(f"Open-Meteo wind_speed_10m unit {unit!r} not supported")
 
         def col(name: str) -> np.ndarray:
             return np.array([np.nan if v is None else v for v in h[name]], dtype=np.float64)
@@ -72,7 +82,7 @@ class HourlyWeather:
             times,
             col("temperature_2m"),
             col("relative_humidity_2m"),
-            col("wind_speed_10m"),
+            col("wind_speed_10m") * _WIND_UNITS[unit],
             col("wind_direction_10m"),
             col("cloud_cover"),
             {
@@ -130,7 +140,9 @@ def fetch_json(
         raise RuntimeError(f"Open-Meteo: {data.get('reason')}")
     HourlyWeather.from_open_meteo(data)  # validate before caching
     cache.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data))
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps(data))
+    part.replace(path)  # atomic: an interrupted write never leaves a truncated cache file
     return data
 
 

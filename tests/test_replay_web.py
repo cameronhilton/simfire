@@ -6,11 +6,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import rasterio  # noqa: F401  (the data extra is required; fail loudly, never skip)
 from simfire import Moisture, Scenario, Simulation, replay
 from simfire.cli import main
 from simfire.data import fires
-
-rasterio = pytest.importorskip("rasterio")
 
 POST = Path(__file__).parent / "data" / "replay_post_2024"
 # Short spin-up and horizon keep the export (which runs the replay once) quick.

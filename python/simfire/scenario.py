@@ -53,7 +53,8 @@ class Scenario:
     name: str = "scenario"
     #: Coordinate reference system as WKT, or None for synthetic landscapes.
     crs: str | None = None
-    #: GDAL-style affine transform (a, b, c, d, e, f) of the cell grid, or None.
+    #: Affine (rasterio) transform (a, b, c, d, e, f) of the cell grid, or None:
+    #: x = a*col + b*row + c, y = d*col + e*row + f. Not GDAL geotransform order.
     transform: tuple[float, ...] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     #: Extra layers from the source data that the engine doesn't use (not saved).
@@ -101,7 +102,15 @@ class Scenario:
             if abs(abs(ds.res[0]) - abs(ds.res[1])) > 1e-6 or not ds.crs or not ds.crs.is_projected:
                 raise ValueError(
                     f"{path}: need a projected CRS with square cells, got {ds.crs} res={ds.res}. "
-                    "Reproject (e.g. gdalwarp -t_srs EPSG:5070 -tr 30 30) first."
+                    "Reproject first to an equal-area projection centred on the data (e.g. "
+                    "gdalwarp -t_srs '+proj=aea +lat_1=.. +lat_2=.. +lat_0=.. +lon_0=<centre> "
+                    "+datum=NAD83' -tr 30 30); CONUS-wide EPSG:5070 rotates grid north several "
+                    "degrees from true north in the West, which skews wind directions."
+                )
+            if ds.crs.linear_units_factor[1] != 1.0:
+                raise ValueError(
+                    f"{path}: grid units are {ds.crs.linear_units_factor[0]!r}, need meters. "
+                    "Reproject to a CRS in meters first."
                 )
             layers: dict[str, np.ndarray] = {}
             for i, desc in enumerate(ds.descriptions, start=1):

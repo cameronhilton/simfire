@@ -218,13 +218,14 @@ def main() -> int:
     if args.make_fixtures:
         make_fixtures()
     results = compute()
-    if args.update:
-        REFERENCE.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
-        print(f"wrote {REFERENCE}")
-        return 0
     ref = json.loads(REFERENCE.read_text()) if REFERENCE.exists() else {}
     diffs = [d for name, got in results.items() for d in compare(name, got, ref.get(name, {}))]
     print("\n".join(diffs) or "no drift")
+    if args.update:
+        # Print what moved first (above) so it can go in the commit message (AGENTS rule 1).
+        REFERENCE.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
+        print(f"wrote {REFERENCE}")
+        return 0
     return 1 if diffs else 0
 
 

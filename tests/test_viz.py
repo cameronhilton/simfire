@@ -1,8 +1,6 @@
 import numpy as np
-import pytest
+import PIL  # noqa: F401  (the viz extra is required; fail loudly, never skip)
 from simfire import Landscape, Simulation, viz
-
-pytest.importorskip("PIL")
 
 
 def test_render_and_animate(tmp_path):

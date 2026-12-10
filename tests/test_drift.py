@@ -6,9 +6,8 @@ Regenerate after an intended change: ``uv run python tests/drift_suite.py --upda
 import json
 
 import pytest
+import rasterio  # noqa: F401  (the data extra is required; fail loudly, never skip)
 from drift_suite import CASES, REFERENCE, compare
-
-pytest.importorskip("rasterio")
 
 
 @pytest.mark.parametrize("name", sorted(CASES))

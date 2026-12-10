@@ -14,10 +14,14 @@ A replay:
    with the rasterized perimeter.
 
 The simulation has no suppression, so it is expected to overshoot once crews contain the
-real fire. Nothing here is fitted to the observations.
+real fire. Nothing here is fitted to the observations, with one exception: with
+``start="origin"``, an ignition point that falls outside the first perimeter (mapped within 24 h)
+is moved inside it, and that perimeter is also the first one scored.
 
 Skill scores, per observation time, over cells: Sørensen-Dice ``2|S∩O| / (|S|+|O|)`` and
-Jaccard ``|S∩O| / |S∪O|`` (1 = perfect, 0 = no overlap).
+Jaccard ``|S∩O| / |S∪O|`` (1 = perfect, 0 = no overlap). With ``start="perimeter"`` the seed
+perimeter counts toward both S and O, so scores have a floor from the shared seed: when the
+fire grows little, Dice is near 1 whatever the model does. Compare growth, not just Dice.
 """
 
 from __future__ import annotations

@@ -4,10 +4,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import rasterio  # noqa: F401  (the data extra is required; fail loudly, never skip)
 from simfire import Landscape, Scenario, Simulation, replay
 from simfire.data import fires, landfire, weather
-
-rasterio = pytest.importorskip("rasterio")
 
 DATA = Path(__file__).parent / "data"
 JULIAN = DATA / "landfire_julian_48x40.tif"
@@ -122,6 +121,43 @@ def test_weather_schedule_reduces_wind_to_20ft():
     assert calm.rate_of_spread[15, 15] == pytest.approx(windy.rate_of_spread[15, 15])
     with pytest.raises(ValueError):
         weather.apply(Simulation(land), wx, t0 - dt.timedelta(hours=1))
+
+
+def test_open_meteo_units_and_utc_offset_are_honored():
+    # A response in km/h and local time (UTC-7) must parse to the same SI/UTC values.
+    base = {
+        "time": ["2024-06-15T00:00", "2024-06-15T01:00"],
+        "temperature_2m": [20, 21],
+        "relative_humidity_2m": [30, 25],
+        "wind_direction_10m": [0, 90],
+        "cloud_cover": [0, 0],
+    }
+    utc = weather.HourlyWeather.from_open_meteo(
+        {
+            "hourly": {**base, "wind_speed_10m": [5.0, 10.0]},
+            "hourly_units": {"wind_speed_10m": "m/s"},
+        }
+    )
+    local = weather.HourlyWeather.from_open_meteo(
+        {
+            "hourly": {
+                **base,
+                "time": ["2024-06-14T17:00", "2024-06-14T18:00"],
+                "wind_speed_10m": [18.0, 36.0],
+            },
+            "hourly_units": {"wind_speed_10m": "km/h"},
+            "utc_offset_seconds": -7 * 3600,
+        }
+    )
+    assert local.times == utc.times
+    assert local.wind_speed_10m == pytest.approx(utc.wind_speed_10m)
+    with pytest.raises(ValueError, match="unit"):
+        weather.HourlyWeather.from_open_meteo(
+            {
+                "hourly": {**base, "wind_speed_10m": [1, 2]},
+                "hourly_units": {"wind_speed_10m": "bft"},
+            }
+        )
 
 
 def test_ignition_avoids_enclosed_pockets():

@@ -135,6 +135,8 @@ def animate(
     """Advance ``sim`` by ``minutes`` and save an animated GIF or WebP of the run."""
     from PIL import Image
 
+    if not frame_minutes > 0:
+        raise ValueError(f"frame_minutes must be positive, got {frame_minutes}")
     background = render_landscape(sim.landscape)
     frames = [Image.fromarray(upscale(render(sim, background=background), scale))]
     t_end = sim.time + minutes
