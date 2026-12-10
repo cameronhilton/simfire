@@ -92,6 +92,15 @@ The Map panel switches the base layer (fuel, elevation, slope, canopy, live spre
 moisture) and draws arrival-time contours over the burned area.
 "3D terrain" (or `t`) drapes the live map over a WebGL2 terrain mesh you can orbit, with 1–3× vertical exaggeration; click to ignite there, and draw lines in 2D.
 Procedural landscapes work without any exported data.
+The "View time" slider shows the map at any earlier time from the arrival times, without
+rerunning; drag it back to the right end, or press Play, to return to now. "Copy link" puts
+the run in the URL (`#run=...`: the scenario, the controls at reset, and every ignition, line
+and weather change with its time), and opening the link replays it to the same state. The
+URL fragment also picks a scenario (`#julian`, `#proc:7`), including when it changes in an open
+page. "GeoJSON" downloads the burned area at the time shown as polygons in lon/lat, for a
+scenario exported with a georeference. The map has a scale bar and a north arrow (grid north
+on procedural landscapes). If `web/simfire.wasm` was built from older engine code than the
+page expects, the page says to rerun `tools/build_web.sh`.
 
 A historical fire can be replayed in the viewer next to its mapped perimeters (see
 [Historical replay](#historical-replay)):

@@ -384,3 +384,45 @@ button.primary {
   justify-content: space-between;
   opacity: 0.8;
 }
+
+#mapinfo {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgb(27 29 32 / 0.85);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+#north {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: auto;
+}
+
+#north-label {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#scalebar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+#scalebar i {
+  display: block;
+  height: 6px;
+  border: 1.5px solid var(--text);
+  border-top: none;
+}

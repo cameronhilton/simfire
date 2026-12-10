@@ -10,6 +10,12 @@ replay fixture, offline), serves it on a free local port and drives it in headle
   survives Reset during a load (review findings B1, B2);
 * a missing bundle shows an HTTP error the viewer recovers from (B6);
 * scenario names are URL-encoded in fetches (N12);
+* viewer basics (N17): the scale bar and north arrow show; the time scrubber draws a past
+  time and returns to live; a run link (ignition, line, weather change, snapshot/restore)
+  opened in a new page rebuilds the same run, in plain and replay mode; a hashchange
+  switches scenario; the replay draws the landscape while its fuels spin up; the burned
+  area downloads as GeoJSON polygons; a stale or mismatched `simfire.wasm` (ABI version)
+  shows the rebuild message;
 * nothing logs a console error or throws, apart from the 404s the test asks for.
 
 Needs Python Playwright with Chromium. It is not a project dependency; run it with uv:
@@ -27,6 +33,8 @@ from __future__ import annotations
 import argparse
 import functools
 import http.server
+import json
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +84,93 @@ def pick(page, value: str) -> None:
     )
 
 
+# Minimal wasm modules standing in for a stale build: one without the version export, one
+# whose sim_abi_version() returns 999.
+WASM_NO_VERSION = bytes.fromhex("0061736d01000000")
+WASM_VERSION_999 = bytes.fromhex(
+    "0061736d01000000"  # magic, version 1
+    "0105016000017f"  # types: () -> i32
+    "03020100"  # functions: one of type 0
+    "0713010f" + b"sim_abi_version".hex() + "0000"  # export it as sim_abi_version
+    "0a0701050041e7070b"  # code: i32.const 999
+)
+
+
+def _fulfill(route, request=None, **kwargs) -> None:
+    route.fulfill(**kwargs)
+
+
+def cell_point(page, x: float, y: float) -> tuple[float, float]:
+    """Client coordinates of the center of grid cell (x, y) in the 2D map."""
+    return tuple(
+        page.evaluate(
+            """([x, y]) => {
+              const r = document.querySelector('#map').getBoundingClientRect();
+              const d = window.devicePixelRatio || 1, v = simfire.view;
+              return [r.left + ((x + 0.5) * v.scale + v.ox) / d,
+                      r.top + ((y + 0.5) * v.scale + v.oy) / d];
+            }""",
+            [x, y],
+        )
+    )
+
+
+def draw_line(page, tool: str, a: tuple[int, int], b: tuple[int, int]) -> None:
+    page.click(f".tools button[data-tool={tool}]")
+    page.mouse.move(*cell_point(page, *a))
+    page.mouse.down()
+    page.mouse.move(*cell_point(page, *b), steps=12)
+    page.mouse.up()
+    page.click(".tools button[data-tool=ignite]")
+
+
+def run_fingerprint(page) -> dict:
+    """What a rebuilt run must match: time, area, spot fires and an arrival-time checksum."""
+    return page.evaluate(
+        """() => {
+          const s = simfire.sim.stats();
+          let sum = 0, n = 0;
+          for (const a of simfire.sim.arrival()) if (Number.isFinite(a)) { sum += a; n++; }
+          return { time: s.time, areaHa: s.areaHa, spots: s.spotFires, cells: n, sum,
+                   actions: simfire.log.map(a => a[0]).join('') };
+        }"""
+    )
+
+
+def copy_link(page) -> str:
+    page.evaluate("() => history.replaceState(null, '', location.pathname)")
+    page.click("#copy-link")
+    page.wait_for_function("location.hash.startsWith('#run=')", timeout=10000)
+    return page.evaluate("() => location.href")
+
+
+def open_link(browser, link: str, watch, want: dict, name: str, timeout: int) -> dict:
+    """Open `link` in a fresh page and return the rebuilt run's fingerprint."""
+    other = browser.new_page()
+    watch(other)
+    other.goto(link)
+    other.wait_for_function(
+        "([n, t]) => window.simfire?.sim && simfire.meta?.name === n && !simfire.rebuilding"
+        " && Math.abs(simfire.sim.time - t) < 1e-6",
+        arg=[name, want["time"]],
+        timeout=timeout,
+    )
+    fp = run_fingerprint(other)
+    other.close()
+    return fp
+
+
+def same_run(a: dict, b: dict) -> bool:
+    """Equal fingerprints, allowing float rounding in the times (the rebuild advances to
+    each action's time in other steps; the engine is exact for any step size)."""
+    return (
+        abs(a["time"] - b["time"]) < 1e-6
+        and a["areaHa"] == b["areaHa"]
+        and (a["spots"], a["cells"], a["actions"]) == (b["spots"], b["cells"], b["actions"])
+        and abs(a["sum"] - b["sum"]) <= 1e-9 * max(1.0, abs(a["sum"]))
+    )
+
+
 def loop_alive(page) -> bool:
     """The app's render loop clears `dirty`; a dead loop leaves it set."""
     page.evaluate("() => { simfire.dirty = true; }")
@@ -95,17 +190,20 @@ def run_checks(url: str, headed: bool) -> bool:
         checks[name] = bool(ok)
         print(f"  {'ok  ' if ok else 'FAIL'}  {name}{f'  ({detail})' if detail != '' else ''}")
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=not headed)
-        page = browser.new_page()
-        page.on("pageerror", lambda e: page_errors.append(str(e)))
-        page.on(
+    def watch(pg) -> None:
+        pg.on("pageerror", lambda e: page_errors.append(str(e)))
+        pg.on(
             "console",
             lambda m: (
                 m.type == "error"
                 and console_errors.append(f"{m.text} @ {m.location.get('url', '')}")
             ),
         )
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=not headed)
+        page = browser.new_page(accept_downloads=True)
+        watch(page)
         page.on("request", lambda r: requests.append(r.url))
 
         page.goto(url)
@@ -133,6 +231,96 @@ def run_checks(url: str, headed: bool) -> bool:
             f"{stats['time']:.0f} min, {stats['areaHa']:.1f} ha, shown {shown} ha",
         )
 
+        # Scale bar and north arrow: a procedural bundle has no georeference (grid north).
+        bar = page.evaluate(
+            "() => ({shown: !document.querySelector('#mapinfo').hidden,"
+            " label: document.querySelector('#scalebar-label').textContent,"
+            " width: document.querySelector('#scalebar-bar').getBoundingClientRect().width,"
+            " north: document.querySelector('#north-label').textContent})"
+        )
+        check(
+            "scale bar and grid-north arrow on a procedural map",
+            bar["shown"]
+            and re.fullmatch(r"\d+(\.\d+)? k?m", bar["label"])
+            and 10 < bar["width"] <= 121
+            and bar["north"] == "grid N",
+            bar,
+        )
+
+        # Time scrubber: a past view burns less, and the right end is live again.
+        page.click("#step")
+        live = page.evaluate(
+            "() => simfire.sim.arrival().filter(a => a <= simfire.sim.time).length"
+        )
+        page.evaluate(
+            "() => { const s = document.querySelector('#scrub'); s.value = 300;"
+            " s.dispatchEvent(new Event('input')); }"
+        )
+        page.wait_for_timeout(300)
+        past = page.evaluate(
+            "() => ({t: simfire.scrubT, burned: simfire.shownBurned,"
+            " area: document.querySelector('#stat-area').textContent})"
+        )
+        page.evaluate(
+            "() => { const s = document.querySelector('#scrub'); s.value = s.max;"
+            " s.dispatchEvent(new Event('input')); }"
+        )
+        page.wait_for_timeout(300)
+        back = page.evaluate("() => ({t: simfire.scrubT, burned: simfire.shownBurned})")
+        check(
+            "scrubber shows a past time and returns to live",
+            past["t"] is not None
+            and 0 < past["burned"] < live
+            and back["t"] is None
+            and back["burned"] == live,
+            f"live {live} cells, at {past['t']:.0f} min {past['burned']}, back {back['burned']}"
+            if past["t"] is not None
+            else past,
+        )
+
+        # Run link: ignite, cut a line, change the wind, snapshot, run on, restore, run on;
+        # the link opened in a new page rebuilds the same run.
+        page.click("#reset")
+        page.mouse.click(*cell_point(page, 30, 40))
+        draw_line(page, "dozer", (62, 20), (66, 80))
+        page.click("#step")
+        page.evaluate(
+            "() => { const w = document.querySelector('#wind'); w.value = 28;"
+            " w.dispatchEvent(new Event('input')); }"
+        )
+        page.wait_for_function("!simfire.weatherDirty", timeout=5000)
+        page.click("#snapshot")
+        page.click("#step")
+        page.click("#restore")
+        page.wait_for_function("!simfire.weatherDirty", timeout=5000)
+        page.click("#step")
+        page.click("#step")
+        want = run_fingerprint(page)
+        link = copy_link(page)
+        got = open_link(browser, link, watch, want, PROC, 60000)
+        check(
+            "run link rebuilds the same run",
+            same_run(got, want) and {"i", "l", "w"} <= set(want["actions"]),
+            f"{len(link)} chars, {want['time']:.0f} min, {want['areaHa']:.2f} ha,"
+            f" actions {want['actions']}" + ("" if same_run(got, want) else f"; rebuilt {got}"),
+        )
+
+        # A hashchange switches scenario, to a procedural key or a bundle name.
+        page.evaluate("() => { location.hash = 'proc:7'; }")
+        page.wait_for_function(
+            "() => simfire.meta?.name === 'Procedural hills (seed 7)' && simfire.sim",
+            timeout=30000,
+        )
+        page.evaluate("n => { location.hash = encodeURIComponent(n); }", PROC)
+        page.wait_for_function(
+            "n => simfire.meta?.name === n && simfire.sim", arg=PROC, timeout=30000
+        )
+        check("hashchange switches scenario", True)
+        check(
+            "GeoJSON needs a georeference (off for a procedural map)",
+            page.evaluate("() => document.querySelector('#geojson').disabled"),
+        )
+
         if replay:
             # Pick the replay bundle, then another before it loads: the latter wins.
             pick(page, replay)
@@ -148,8 +336,68 @@ def run_checks(url: str, headed: bool) -> bool:
             # Reset while a bundle loads must not stop the render loop.
             pick(page, replay)
             page.evaluate("() => document.querySelector('#reset')?.click()")
-            page.wait_for_function("window.simfire.sim && window.simfire.replay", timeout=60000)
+            # While the fuels condition, the landscape is on the canvas (not blank).
+            page.wait_for_function(
+                "simfire.spinSim && simfire.spinFrames > 0", timeout=60000, polling=50
+            )
+            pixel = page.evaluate(
+                "() => { const c = document.querySelector('#map');"
+                " const p = c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1);"
+                " return [...p.data]; }"
+            )
+            busy = page.text_content("#busy") or ""
+            check(
+                "landscape drawn during the fuel spin-up",
+                pixel[:3] != [11, 12, 13] and "Conditioning" in busy,
+                f"center pixel {pixel[:3]}; {busy.strip()[:60]}",
+            )
+            page.wait_for_function("window.simfire.sim && window.simfire.replay", timeout=120000)
             check("render loop survives Reset during a load", loop_alive(page))
+
+            # Georeferenced: true north and the burned area as GeoJSON.
+            north = page.text_content("#north-label")
+            check("north arrow on a georeferenced map", north == "N", north)
+            page.click("#step")
+            page.click("#step")
+            area = page.evaluate("() => simfire.sim.stats().areaHa")
+            with page.expect_download() as dl:
+                page.click("#geojson")
+            fc = json.loads(Path(dl.value.path()).read_text())
+            feature = fc["features"][0]
+            geom = feature["geometry"]
+            meta = page.evaluate("() => simfire.meta.corners")
+            lons = [c[0] for c in meta]
+            lats = [c[1] for c in meta]
+            pts = [pt for poly in geom["coordinates"] for ring in poly for pt in ring]
+            closed = all(ring[0] == ring[-1] for poly in geom["coordinates"] for ring in poly)
+            inside = all(
+                min(lons) <= x <= max(lons) and min(lats) <= y <= max(lats) for x, y in pts
+            )
+            check(
+                "GeoJSON download has the burned polygons",
+                fc["type"] == "FeatureCollection"
+                and geom["type"] == "MultiPolygon"
+                and len(geom["coordinates"]) >= 1
+                and closed
+                and inside
+                and abs(feature["properties"]["area_ha"] - area) < 0.01,
+                f"{len(geom['coordinates'])} polygon(s), {len(pts)} vertices,"
+                f" {feature['properties']['area_ha']} ha (sim {area:.2f})",
+            )
+
+            # A replay-mode run link: the new page spins up, then rebuilds.
+            draw_line(page, "dozer", (112, 70), (112, 130))
+            page.click("#step")
+            want = run_fingerprint(page)
+            link = copy_link(page)
+            name = page.evaluate("() => simfire.meta.name")
+            got = open_link(browser, link, watch, want, name, 180000)
+            check(
+                "replay-mode run link rebuilds the same run",
+                same_run(got, want) and "l" in want["actions"],
+                f"{want['areaHa']:.2f} ha, actions {want['actions']}"
+                + ("" if same_run(got, want) else f"; rebuilt {got}"),
+            )
 
         # A missing bundle shows an HTTP error, and a later valid pick still works.
         pick(page, f"bundle:{MISSING}")
@@ -169,6 +417,24 @@ def run_checks(url: str, headed: bool) -> bool:
         encoded = [r for r in requests if "/scenarios/a%20b%23c%3Fd.json" in r]
         raw = [r for r in requests if "/scenarios/a b" in r or "/scenarios/a%20b#" in r]
         check("scenario names are URL-encoded", encoded and not raw, encoded or raw)
+
+        # A stale simfire.wasm (no version export, or another version) names the fix.
+        # These pages fail to start by design, so their errors aren't collected.
+        for label, body in (("no ABI version", WASM_NO_VERSION), ("ABI 999", WASM_VERSION_999)):
+            stale = browser.new_page()
+            stale.route(
+                "**/simfire.wasm",
+                functools.partial(_fulfill, body=body, content_type="application/wasm"),
+            )
+            stale.goto(url)
+            stale.wait_for_function("!document.querySelector('#error').hidden", timeout=10000)
+            err = stale.text_content("#error") or ""
+            check(
+                f"stale wasm ({label}) shows the rebuild message",
+                "web/simfire.wasm is out of date: run tools/build_web.sh" in err,
+                err.strip()[:110],
+            )
+            stale.close()
 
         browser.close()
 

@@ -51,6 +51,18 @@ const state = {
   replay: null, // historical replay data of the scenario (see loadReplay)
   gen: 0, // bumped on every reset, to cancel a fuel spin-up still running
   timeOffset: 0, // sim minutes before ignition (the replay spin-up), hidden from clocks
+  ready: null, // resolves once the current reset has a sim (a replay spins up first)
+  spinSim: null, // the replay's fuel spin-up in progress: drawn as the bare landscape
+  spinFrames: 0, // frames drawn from it (checked by tools/web_smoke.py)
+  // The run since reset, for its shareable link: the controls at reset and every action
+  // since, with its sim time (see "run links" below).
+  runStart: null,
+  log: [],
+  logAtSnapshot: 0,
+  rebuilding: false, // a shared run is being rebuilt
+  scrubT: null, // time the map shows when scrubbed back (null: live)
+  shownBurned: 0, // burned cells in the last frame drawn
+  north: null, // true north, radians clockwise from screen up (null: no georeference)
 };
 
 // ---- controls ---------------------------------------------------------------------------
@@ -91,7 +103,8 @@ function syncOutputs() {
 for (let h = 0; h < 24; h++) $("start-hour").add(new Option(`${String(h).padStart(2, "0")}:00`, h));
 $("start-hour").value = 13;
 
-for (const id of ["wind", "dir", "moisture", "temp", "rh", "diurnal", "foliar"]) {
+const WEATHER_IDS = ["wind", "dir", "moisture", "temp", "rh", "diurnal", "foliar"];
+for (const id of WEATHER_IDS) {
   $(id).addEventListener("input", () => {
     syncOutputs();
     state.weatherDirty = true;
@@ -99,6 +112,7 @@ for (const id of ["wind", "dir", "moisture", "temp", "rh", "diurnal", "foliar"])
 }
 
 function setPlaying(on) {
+  if (on) setLive();
   state.playing = on;
   $("play").textContent = on ? "Pause" : "Play";
 }
@@ -110,6 +124,7 @@ $("play").onclick = () => setPlaying(!state.playing);
  */
 function advance(minutes) {
   if (!state.sim) return;
+  setLive();
   const r = replayActive() ? state.replay : null;
   let left = minutes;
   while (left > 1e-9) {
@@ -130,6 +145,12 @@ function setWeather(w) {
   refreshLayer();
 }
 
+/** Apply the weather controls now, and log the change for the run link. */
+function applyControlsWeather() {
+  setWeather(weather());
+  logAction(["w", state.sim.time, ...WEATHER_IDS.map(controlValue)]);
+}
+
 // Base layers: name and units for the legend; layers 4 and 5 change over time.
 const LAYERS = [
   null,
@@ -142,10 +163,11 @@ const LAYERS = [
 const DYNAMIC_LAYER_MINUTES = 30;
 
 function refreshLayer() {
-  if (!state.sim || !state.renderer) return;
+  const sim = state.sim ?? state.spinSim;
+  if (!sim || !state.renderer) return;
   const layer = +$("layer").value;
-  const [lo, hi] = state.renderer.setLayer(state.sim, layer);
-  state.layerTime = state.sim.time;
+  const [lo, hi] = state.renderer.setLayer(sim, layer);
+  state.layerTime = sim.time;
   $("ramp").hidden = !LAYERS[layer];
   if (LAYERS[layer]) {
     const [title, fmt] = LAYERS[layer];
@@ -166,6 +188,7 @@ $("snapshot").onclick = () => {
   state.snapshot = state.sim.clone();
   state.baseline?.free();
   state.baseline = state.sim.clone();
+  state.logAtSnapshot = state.log.length;
   $("restore").disabled = false;
   $("compare").disabled = false;
   state.dirty = true;
@@ -176,6 +199,8 @@ $("restore").onclick = () => {
   state.sim = state.snapshot.clone();
   state.baseline?.free();
   state.baseline = state.snapshot.clone();
+  state.log.length = state.logAtSnapshot;
+  setLive();
   if (state.replay) {
     // Forget scores from after the snapshot, and any run to a perimeter.
     state.replay.target = null;
@@ -293,15 +318,49 @@ async function scenarioOptions() {
     // No exported scenarios: procedural only.
   }
   for (const p of PROCEDURAL) add(p.key, p.label);
-  select.onchange = () =>
-    loadScenario(select.value).then(
-      () => ($("error").hidden = true),
-      (err) => showError(`Failed to load scenario: ${err.message}`),
-    );
-  const wanted = `bundle:${decodeURIComponent(location.hash.slice(1))}`;
-  if ([...select.options].some((o) => o.value === wanted)) select.value = wanted;
-  return select.value;
+  select.onchange = () => {
+    // Keep the address shareable (#<bundle name> or #proc:<seed>) without a hashchange.
+    const key = select.value;
+    history.replaceState(null, "", `#${key.startsWith("bundle:") ? encodeURIComponent(key.slice(7)) : key}`);
+    openScenario(key);
+  };
 }
+
+function openScenario(key) {
+  return loadScenario(key).then(
+    () => ($("error").hidden = true),
+    (err) => showError(`Failed to load scenario: ${err.message}`),
+  );
+}
+
+/** The scenario option a URL fragment names (a bundle name or a procedural key), or null. */
+function scenarioForHash(name) {
+  const options = [...$("scenario").options].map((o) => o.value);
+  return [`bundle:${name}`, name].find((k) => options.includes(k)) ?? null;
+}
+
+/**
+ * Open what the URL fragment names: `#run=...` (a shared run) or a scenario. Returns
+ * false if it names neither. Read at start and on every hashchange.
+ */
+async function openHash() {
+  const hash = location.hash.slice(1);
+  if (hash.startsWith("run=")) {
+    try {
+      await applyRun(await decodeRun(hash.slice(4)));
+    } catch (err) {
+      setPlaying(false);
+      showError(`Could not open the shared run: ${err.message}`);
+    }
+    return true;
+  }
+  const key = hash && scenarioForHash(decodeURIComponent(hash));
+  if (!key) return false;
+  $("scenario").value = key;
+  await openScenario(key);
+  return true;
+}
+window.addEventListener("hashchange", () => openHash());
 
 /** Fetch that rejects on an HTTP error instead of handing a 404 page to the parser. */
 async function fetchOk(url) {
@@ -321,6 +380,7 @@ async function loadScenario(key) {
   }
   state.replay?.spun?.sim.free();
   state.replay = null;
+  state.spinSim = null; // the spin-up loop frees it when it sees the new gen
   state.hover = null;
   $("busy").hidden = true;
   $("restore").disabled = true;
@@ -359,6 +419,8 @@ async function loadScenario(key) {
   state.renderer = new Renderer(engine, state.land);
   offscreen.width = state.land.width;
   offscreen.height = state.land.height;
+  state.north = trueNorth(meta, state.land);
+  $("geojson").disabled = !meta.corners;
   $("replay-panel").hidden = !state.replay;
   if (state.replay) describeReplay();
   resetSimulation();
@@ -374,7 +436,13 @@ function scenarioLatitude() {
 function resetSimulation() {
   if (!state.land || !state.renderer) return; // a scenario is still loading
   state.gen++;
-  $("busy").hidden = true; // any spin-up or run to a perimeter is cancelled
+  $("busy").hidden = true; // any spin-up, run to a perimeter or rebuild is cancelled
+  state.spinSim = null;
+  state.rebuilding = false;
+  state.runStart = Object.fromEntries(RUN_CONTROLS.map((id) => [id, controlValue(id)]));
+  state.log = [];
+  state.logAtSnapshot = 0;
+  setLive();
   state.sim?.free();
   state.sim = null;
   state.snapshot?.free();
@@ -389,12 +457,10 @@ function resetSimulation() {
   $("stat-date-wrap").hidden = !replay;
   $("stat-time-label").textContent = replay ? "since ignition" : "elapsed";
   if (replay) {
-    startReplay().catch((err) => {
-      $("error").textContent = `Replay failed: ${err.message}`;
-      $("error").hidden = false;
-    });
+    state.ready = startReplay().catch((err) => showError(`Replay failed: ${err.message}`));
     return;
   }
+  state.ready = Promise.resolve();
   state.timeOffset = 0;
   state.sim = new Simulation(state.engine, state.land, weather(), {
     spotting: $("spotting").checked,
@@ -493,8 +559,19 @@ canvas.addEventListener("pointerdown", (e) => {
 
 function igniteAt(cell) {
   if (!state.sim) return;
-  if (state.sim.ignite(cell[0], cell[1])) state.dirty = true;
-  else flash(`Can't ignite here: ${fuelLabel(state.sim.cellInfo(...cell).fuel)}`);
+  setLive();
+  if (state.sim.ignite(cell[0], cell[1])) {
+    logAction(["i", state.sim.time, cell[0], cell[1]]);
+    state.dirty = true;
+  } else flash(`Can't ignite here: ${fuelLabel(state.sim.cellInfo(...cell).fuel)}`);
+}
+
+/** Treat the cells along a drawn polyline (grid points) with `tool`, and log it. */
+function applyLine(points, tool) {
+  setLive();
+  state.sim.treat(rasterize(points, tool === "retardant" ? 1 : 0), tool);
+  logAction(["l", state.sim.time, tool, ...deltas(points)]);
+  state.dirty = true;
 }
 
 canvas.addEventListener("pointermove", (e) => {
@@ -528,10 +605,8 @@ canvas.addEventListener("pointerup", () => {
     state.stroke = null;
     return;
   }
-  const cells = rasterize(state.stroke, state.tool === "retardant" ? 1 : 0);
-  state.sim.treat(cells, state.tool);
+  applyLine(state.stroke, state.tool);
   state.stroke = null;
-  state.dirty = true;
 });
 
 /** Cells along a polyline (Bresenham), optionally thickened by `radius` cells. */
@@ -607,6 +682,7 @@ function set3D(on) {
   $("tools-hint").textContent = on ? HINT_3D : HINT_2D;
   state.hover = null;
   updateHover();
+  updateMapInfo();
   state.dirty = true; // upload the current frame, or recompose the 2D view
 }
 $("view3d").onchange = () => {
@@ -820,16 +896,22 @@ async function startReplay() {
     for (const row of rows.slice(1)) sim.scheduleWeather(row[0], replayWeather(row));
     const busy = $("busy");
     busy.hidden = false;
+    // Show the landscape (and the origin markers) while the fuels condition.
+    state.spinSim = sim;
+    state.spinFrames = 0;
+    refreshLayer();
     while (sim.time < r.ignMin - 1e-6) {
       busy.textContent = `Conditioning fuels on the weather before ignition: ${Math.round(sim.time / 60)} of ${Math.round(r.ignMin / 60)} h`;
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (gen !== state.gen) {
+        if (state.spinSim === sim) state.spinSim = null;
         sim.free();
         return;
       }
       sim.advance(Math.min(SPINUP_CHUNK_MINUTES, r.ignMin - sim.time));
     }
     busy.hidden = true;
+    state.spinSim = null;
     r.spun = { key, sim };
   }
   if (gen !== state.gen) return;
@@ -859,10 +941,10 @@ function nextPerimeter(r) {
   return r.times.findIndex((m, i) => m > r.ignMin && m >= t - 1e-6 && !r.scores.has(i));
 }
 
-/** The most recent perimeter at or before the current time, or -1. */
+/** The most recent perimeter at or before the time shown, or -1. */
 function currentPerimeter() {
   const r = state.replay;
-  const t = state.sim.time + 1e-6;
+  const t = viewTime() + 1e-6;
   let cur = -1;
   r.times.forEach((m, i) => {
     if (m <= t) cur = i;
@@ -870,11 +952,10 @@ function currentPerimeter() {
   return cur;
 }
 
-/** Overlap of the simulated burned area (arrival <= now) with perimeter `i`'s mask. */
-function overlap(i) {
+/** Overlap of the simulated burned area (arrival <= t) with perimeter `i`'s mask. */
+function overlap(i, t = state.sim.time) {
   const m = state.replay.masks[i];
   const arrival = state.sim.arrival();
-  const t = state.sim.time;
   let hit = 0;
   let ns = 0;
   let no = 0;
@@ -950,16 +1031,16 @@ function perimeterEdges(i) {
 function overlayReplay(image) {
   const r = state.replay;
   const i = currentPerimeter();
-  r.live = i >= 0 && state.sim.time > r.ignMin ? { index: i, ...overlap(i) } : null;
+  const t = viewTime();
+  r.live = i >= 0 && t > r.ignMin ? { index: i, ...overlap(i, t) } : null;
   if (i < 0) return;
   const d = image.data;
   const m = r.masks[i];
   const tint = (k, rgb, a) => {
     for (let c = 0; c < 3; c++) d[4 * k + c] = (1 - a) * d[4 * k + c] + a * rgb[c];
   };
-  if ($("replay-errors").checked && state.sim.time > r.ignMin) {
+  if ($("replay-errors").checked && t > r.ignMin) {
     const arrival = state.sim.arrival();
-    const t = state.sim.time;
     for (let k = 0; k < m.length; k++) {
       const s = arrival[k] <= t;
       if (m[k] && !s) tint(k, MISS_RGB, 0.45);
@@ -1003,7 +1084,7 @@ function drawReplayVectors(scale) {
 
 function updateReplayStats() {
   const r = state.replay;
-  const t = state.sim.time;
+  const t = viewTime();
   $("stat-date").textContent = `${utc(r.start + t * 60000)} UTC`;
   // Show the hour's weather on the (disabled) controls.
   const rows = r.block.weather.rows;
@@ -1058,10 +1139,371 @@ function updateReplayStats() {
   }
   const live = r.live;
   $("replay-live").textContent = live
-    ? `Now vs the ${utc(Date.parse(r.block.perimeters[live.index].time))} perimeter: ` +
+    ? `${state.scrubT === null ? "Now" : "Then"} vs the ${utc(Date.parse(r.block.perimeters[live.index].time))} perimeter: ` +
       `simulated ${Math.round(live.simHa).toLocaleString()} ha, observed ${Math.round(live.obsHa).toLocaleString()} ha, Dice ${live.dice.toFixed(3)}`
     : "No perimeter mapped yet.";
 }
+
+// ---- time scrubber ----------------------------------------------------------------------
+//
+// A view, not a rewind: the map shows the run as of an earlier time from its arrival times
+// (renderer_draw_at), and the run itself stays where it is. Snapshot/Restore is the rewind.
+
+const SCRUB_STEPS = +$("scrub").max;
+
+/** The time the map shows: the scrubber's, or now. */
+function viewTime() {
+  return state.scrubT ?? state.sim.time;
+}
+
+function setLive() {
+  if (state.scrubT !== null) state.dirty = true;
+  state.scrubT = null;
+  $("scrub").value = SCRUB_STEPS;
+}
+
+$("scrub").addEventListener("input", () => {
+  const v = +$("scrub").value;
+  if (!state.sim || v >= SCRUB_STEPS) {
+    setLive();
+    return;
+  }
+  setPlaying(false);
+  const t0 = state.timeOffset; // ignition, in replay mode
+  state.scrubT = t0 + (Math.max(t0, state.sim.time) - t0) * (v / SCRUB_STEPS);
+  state.dirty = true;
+});
+
+/** Burned cells (arrival at or before `t`). */
+function countBurned(t) {
+  const arrival = state.sim.arrival();
+  let n = 0;
+  for (let k = 0; k < arrival.length; k++) n += arrival[k] <= t;
+  return n;
+}
+
+// ---- run links --------------------------------------------------------------------------
+//
+// "Copy link" puts the run in the URL fragment as #run=<payload>. The payload is the JSON
+// { v: 1, s: scenario key, c: controls at reset, a: actions, t: sim time now }, deflated
+// (CompressionStream "deflate-raw", prefix "z") or not (prefix "j"), in base64url. Actions
+// are arrays led by a kind and the sim time (minutes) it happened at:
+//   ["i", t, x, y]                         ignition at cell (x, y)
+//   ["l", t, tool, x0, y0, dx1, dy1, ...]  a line through these grid points (deltas after
+//                                          the first), rasterized as when it was drawn
+//   ["w", t, ...weather controls]          weather change (WEATHER_IDS order)
+// Opening one resets the scenario with those controls, then advances to each action's time
+// and repeats it. The engine is exact for any step size (crates/simfire-core engine.rs),
+// so the rebuilt run matches the original.
+
+const RUN_FORMAT = 1;
+const RUN_CONTROLS = [...WEATHER_IDS, "spotting", "crown", "accel", "moisture-model", "start-hour", "month", "seed", "replay-mode"];
+const REBUILD_CHUNK_MINUTES = 120; // per yield to the page while rebuilding
+
+function controlValue(id) {
+  const el = $(id);
+  if (el.type === "checkbox") return el.checked ? 1 : 0;
+  return el.value !== "" && Number.isFinite(+el.value) ? +el.value : el.value;
+}
+
+function setControl(id, v) {
+  const el = $(id);
+  if (!el) throw new Error(`unknown control ${id}`);
+  if (el.type === "checkbox") el.checked = !!v;
+  else el.value = v;
+}
+
+function logAction(entry) {
+  state.log.push(entry);
+}
+
+/** [x0, y0, x1 - x0, y1 - y0, ...] */
+function deltas(points) {
+  return points.flatMap(([x, y], i) => (i ? [x - points[i - 1][0], y - points[i - 1][1]] : [x, y]));
+}
+
+function undeltas(flat) {
+  const points = [];
+  for (let k = 0; k + 1 < flat.length; k += 2) {
+    const [px, py] = points.at(-1) ?? [0, 0];
+    points.push([px + flat[k], py + flat[k + 1]]);
+  }
+  return points;
+}
+
+async function pipeBytes(bytes, stream) {
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+}
+
+function toBase64Url(bytes) {
+  let bin = "";
+  for (let k = 0; k < bytes.length; k += 0x8000) bin += String.fromCharCode(...bytes.subarray(k, k + 0x8000));
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(text) {
+  const bin = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+async function encodeRun() {
+  const run = { v: RUN_FORMAT, s: $("scenario").value, c: state.runStart, a: state.log, t: state.sim.time };
+  const json = new TextEncoder().encode(JSON.stringify(run));
+  if (typeof CompressionStream === "function") {
+    return `z${toBase64Url(await pipeBytes(json, new CompressionStream("deflate-raw")))}`;
+  }
+  return `j${toBase64Url(json)}`;
+}
+
+async function decodeRun(payload) {
+  let bytes = fromBase64Url(payload.slice(1));
+  if (payload[0] === "z") {
+    if (typeof DecompressionStream !== "function") throw new Error("this browser can't inflate the link");
+    bytes = await pipeBytes(bytes, new DecompressionStream("deflate-raw"));
+  } else if (payload[0] !== "j") {
+    throw new Error("unknown link encoding");
+  }
+  const run = JSON.parse(new TextDecoder().decode(bytes));
+  if (run.v !== RUN_FORMAT) throw new Error(`link format ${run.v}, this page reads ${RUN_FORMAT}`);
+  return run;
+}
+
+/** Reset to the run's scenario and controls, then replay its actions at their times. */
+async function applyRun(run) {
+  if (!scenarioForHash(run.s)) throw new Error(`scenario ${run.s.replace(/^bundle:/, "")} is not available here`);
+  setPlaying(false);
+  for (const [id, v] of Object.entries(run.c)) setControl(id, v);
+  syncOutputs();
+  $("scenario").value = run.s;
+  await loadScenario(run.s);
+  $("error").hidden = true;
+  const gen = state.gen;
+  await state.ready;
+  if (gen !== state.gen) return; // superseded
+  if (!state.sim) throw new Error("the scenario did not start");
+  const busy = $("busy");
+  state.rebuilding = true;
+  state.weatherDirty = false;
+  try {
+    for (const a of [...run.a, ["end", run.t]]) {
+      while (a[1] - state.sim.time > 1e-9) {
+        busy.hidden = false;
+        busy.textContent = `Rebuilding the shared run: ${clock(state.sim.time - state.timeOffset)} of ${clock(run.t - state.timeOffset)}`;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (gen !== state.gen) return;
+        advance(Math.min(REBUILD_CHUNK_MINUTES, a[1] - state.sim.time));
+      }
+      if (a[0] === "i") igniteAt([a[2], a[3]]);
+      else if (a[0] === "l") applyLine(undeltas(a.slice(3)), a[2]);
+      else if (a[0] === "w") {
+        WEATHER_IDS.forEach((id, k) => setControl(id, a[2 + k]));
+        syncOutputs();
+        applyControlsWeather();
+      } else if (a[0] !== "end") throw new Error(`unknown action ${a[0]}`);
+    }
+  } finally {
+    if (gen === state.gen) {
+      busy.hidden = true;
+      state.rebuilding = false;
+      state.weatherDirty = false;
+      state.dirty = true;
+    }
+  }
+}
+
+$("copy-link").onclick = async () => {
+  if (!state.sim || state.rebuilding) return;
+  const url = `${location.href.split("#")[0]}#run=${await encodeRun()}`;
+  history.replaceState(null, "", url); // no hashchange: this page already shows the run
+  try {
+    await navigator.clipboard.writeText(url);
+    flash(`Link copied (${url.length.toLocaleString()} characters)`);
+  } catch {
+    flash("Link is in the address bar (the clipboard is unavailable)");
+  }
+};
+
+// ---- scale bar and north arrow ----------------------------------------------------------
+
+/**
+ * True north on the grid of a georeferenced scenario, in radians clockwise from screen up,
+ * from the bundle's corner coordinates (NW, NE, SE, SW lon/lat); null without them.
+ */
+function trueNorth(meta, land) {
+  const c = meta.corners;
+  if (!c) return null;
+  const k = Math.cos((scenarioLatitude() * Math.PI) / 180);
+  // Lon (scaled to ground distance) and lat change per cell along x and along y.
+  const ex = ((c[1][0] - c[0][0] + c[2][0] - c[3][0]) / 2 / land.width) * k;
+  const nx = (c[1][1] - c[0][1] + c[2][1] - c[3][1]) / 2 / land.width;
+  const ey = ((c[3][0] - c[0][0] + c[2][0] - c[1][0]) / 2 / land.height) * k;
+  const ny = (c[3][1] - c[0][1] + c[2][1] - c[1][1]) / 2 / land.height;
+  // The grid step (gx, gy) that goes due north: [ex ey; nx ny] (gx, gy) = (0, 1).
+  const det = ex * ny - ey * nx;
+  const [gx, gy] = [-ey / det, ex / det];
+  return Math.atan2(gx, -gy);
+}
+
+let mapInfoKey = "";
+function updateMapInfo() {
+  const info = $("mapinfo");
+  info.hidden = state.view3d || !state.land;
+  if (info.hidden) return;
+  const dpr = window.devicePixelRatio || 1;
+  const metersPerPx = (state.land.cellSize * dpr) / state.view.scale;
+  // The longest 1, 2 or 5 × 10^k m that fits in 120 CSS px.
+  const max = 120 * metersPerPx;
+  const p = 10 ** Math.floor(Math.log10(max));
+  const meters = [5, 2, 1].map((m) => m * p).find((m) => m <= max);
+  const px = meters / metersPerPx;
+  const key = `${meters}|${px.toFixed(1)}|${state.north}`;
+  if (key === mapInfoKey) return;
+  mapInfoKey = key;
+  $("scalebar-bar").style.width = `${px.toFixed(1)}px`;
+  $("scalebar-label").textContent = meters >= 1000 ? `${meters / 1000} km` : `${meters} m`;
+  const grid = state.north === null;
+  $("north-arrow").style.transform = `rotate(${grid ? 0 : state.north}rad)`;
+  $("north-label").textContent = grid ? "grid N" : "N";
+  $("north").title = grid
+    ? "Grid north: this landscape has no georeference"
+    : `True north (${((state.north * 180) / Math.PI).toFixed(1)}° from grid north)`;
+}
+
+// ---- perimeter GeoJSON ------------------------------------------------------------------
+
+/** Grid vertex (x, y) (cell corners) to [lon, lat]. */
+function vertexLonLat(x, y) {
+  // Bilinear between the four corner coordinates: an approximation of the projected grid,
+  // well under a cell off for a scenario a few tens of kilometers across.
+  const c = state.meta.corners;
+  const [u, v] = [x / state.land.width, y / state.land.height];
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const top = [lerp(c[0][0], c[1][0], u), lerp(c[0][1], c[1][1], u)];
+  const bottom = [lerp(c[3][0], c[2][0], u), lerp(c[3][1], c[2][1], u)];
+  return [lerp(top[0], bottom[0], v), lerp(top[1], bottom[1], v)].map((d) => Math.round(d * 1e7) / 1e7);
+}
+
+/**
+ * Outlines of the cells set in `mask` (w × h) as closed rings of grid vertices, each
+ * clockwise on screen around burned ground (so counterclockwise in lon/lat), holes the
+ * other way. Where two burned cells touch only at a corner, the rings are kept apart.
+ */
+function traceRings(mask, w, h) {
+  const W = w + 1;
+  const out = new Map(); // vertex -> vertices it has an edge to
+  const edge = (x0, y0, x1, y1) => {
+    const k = y0 * W + x0;
+    if (!out.has(k)) out.set(k, []);
+    out.get(k).push(y1 * W + x1);
+  };
+  const b = (x, y) => x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x] === 1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!b(x, y)) continue;
+      if (!b(x, y - 1)) edge(x, y, x + 1, y);
+      if (!b(x + 1, y)) edge(x + 1, y, x + 1, y + 1);
+      if (!b(x, y + 1)) edge(x + 1, y + 1, x, y + 1);
+      if (!b(x - 1, y)) edge(x, y + 1, x, y);
+    }
+  }
+  const xy = (k) => [k % W, Math.floor(k / W)];
+  const rings = [];
+  for (const start of out.keys()) {
+    while (out.get(start)?.length) {
+      const ring = [xy(start)];
+      let cur = start;
+      let dir = null;
+      do {
+        const next = out.get(cur);
+        const [cx, cy] = xy(cur);
+        // At a corner shared by two diagonal cells, turn right: keep to the current cell.
+        let j = 0;
+        if (dir && next.length > 1) {
+          const right = next.findIndex((n) => {
+            const [nx, ny] = xy(n);
+            return nx - cx === -dir[1] && ny - cy === dir[0];
+          });
+          if (right >= 0) j = right;
+        }
+        const n = next.splice(j, 1)[0];
+        if (!next.length) out.delete(cur);
+        const [nx, ny] = xy(n);
+        const d = [nx - cx, ny - cy];
+        // Drop the middle vertex of straight runs.
+        if (dir && d[0] === dir[0] && d[1] === dir[1]) ring.pop();
+        ring.push([nx, ny]);
+        dir = d;
+        cur = n;
+      } while (cur !== start);
+      rings.push(ring);
+    }
+  }
+  return rings;
+}
+
+function ringArea(ring) {
+  let a = 0;
+  for (let i = 0; i + 1 < ring.length; i++) a += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+  return a / 2;
+}
+
+function pointInRing([px, py], ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** The burned area at the time shown, as a GeoJSON Feature (MultiPolygon in lon/lat). */
+function perimeterGeoJSON() {
+  const { width: w, height: h, cellSize } = state.land;
+  const t = viewTime();
+  const arrival = state.sim.arrival();
+  const mask = new Uint8Array(w * h);
+  let cells = 0;
+  for (let k = 0; k < mask.length; k++) cells += mask[k] = arrival[k] <= t ? 1 : 0;
+  const rings = traceRings(mask, w, h);
+  // Outer rings have positive area on screen; each hole goes to the smallest outer ring
+  // around the unburned cell on its first edge's left.
+  const outers = rings.filter((r) => ringArea(r) > 0).map((ring) => ({ ring, area: ringArea(ring), holes: [] }));
+  for (const hole of rings.filter((r) => ringArea(r) < 0)) {
+    const [[x0, y0], [x1, y1]] = hole;
+    const [dx, dy] = [Math.sign(x1 - x0), Math.sign(y1 - y0)];
+    const p = [x0 + dx * 0.5 + dy * 0.5, y0 + dy * 0.5 - dx * 0.5];
+    const owner = outers.filter((o) => pointInRing(p, o.ring)).sort((a, b) => a.area - b.area)[0];
+    owner?.holes.push(hole);
+  }
+  const geo = (ring) => ring.map(([x, y]) => vertexLonLat(x, y));
+  const properties = {
+    scenario: state.meta.name,
+    minutes: Math.round((t - state.timeOffset) * 100) / 100,
+    area_ha: Math.round(((cells * cellSize ** 2) / 1e4) * 100) / 100,
+    cells,
+    note: "Burned cells outlined on the grid; vertices placed by bilinear interpolation of the scenario's corner coordinates",
+  };
+  if (replayActive()) properties.time_utc = new Date(state.replay.start + t * 60000).toISOString();
+  return {
+    type: "Feature",
+    properties,
+    geometry: { type: "MultiPolygon", coordinates: outers.map((o) => [geo(o.ring), ...o.holes.map(geo)]) },
+  };
+}
+
+$("geojson").onclick = () => {
+  if (!state.sim || !state.meta?.corners) return;
+  const feature = perimeterGeoJSON();
+  const blob = new Blob([JSON.stringify({ type: "FeatureCollection", features: [feature] })], {
+    type: "application/geo+json",
+  });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${state.meta.name.replace(/[^\w.-]+/g, "_")}-${Math.round(feature.properties.minutes)}min.geojson`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
 
 // ---- render loop ------------------------------------------------------------------------
 
@@ -1070,8 +1512,11 @@ function render() {
   if ((layer === 4 || layer === 5) && Math.abs(state.sim.time - state.layerTime) >= DYNAMIC_LAYER_MINUTES) {
     refreshLayer();
   }
-  const baseline = $("compare").checked ? state.baseline : null;
-  const image = state.renderer.draw(state.sim, 45, baseline, +$("contours").value);
+  // A past view (the scrubber) has no baseline at that time to compare with.
+  const at = state.scrubT;
+  const baseline = $("compare").checked && at === null ? state.baseline : null;
+  const image = state.renderer.draw(state.sim, 45, baseline, +$("contours").value, at);
+  state.shownBurned = countBurned(viewTime());
   if (replayActive()) overlayReplay(image);
   offctx.putImageData(image, 0, 0);
   if (state.view3d) state.terrain.update(state.land, image);
@@ -1098,18 +1543,25 @@ function compose() {
     ctx.globalAlpha = 1;
   }
   if (replayActive()) drawReplayVectors(scale);
+  updateMapInfo();
 }
 
 function updateStats() {
   const s = state.sim.stats();
-  $("stat-time").textContent = clock(Math.max(0, s.time - state.timeOffset));
+  const since = (t) => clock(Math.max(0, t - state.timeOffset));
+  const label = replayActive() ? "since ignition" : "elapsed";
+  const past = state.scrubT !== null;
+  $("stat-time").textContent = since(past ? state.scrubT : s.time);
+  $("stat-time-label").textContent = past ? `${label}, of ${since(s.time)} (past view)` : label;
+  $("scrub-out").value = past ? since(state.scrubT) : "now";
   if (replayActive()) updateReplayStats();
   $("stat-clock-wrap").hidden = state.startHour === null;
   if (state.startHour !== null) {
     const m = Math.floor(state.startHour * 60 + s.time) % 1440;
     $("stat-clock").textContent = `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   }
-  $("stat-area").textContent = Math.round(s.areaHa).toLocaleString();
+  const areaHa = past ? (state.shownBurned * state.land.cellSize ** 2) / 1e4 : s.areaHa;
+  $("stat-area").textContent = Math.round(areaHa).toLocaleString();
   $("stat-spots").textContent = s.spotFires.toLocaleString();
   $("stat-crown").textContent = `${(((s.crowning + s.torching) * state.land.cellSize ** 2) / 1e4).toFixed(0)} ha`;
   $("stat-out").hidden = !(s.out && s.areaHa > 0);
@@ -1150,7 +1602,7 @@ function step(now) {
     // while a slider is being dragged.
     if (replayActive()) state.weatherDirty = false; // the replay's schedule rules
     if (state.weatherDirty && now - state.weatherAppliedAt > 250) {
-      setWeather(weather());
+      applyControlsWeather();
       state.weatherDirty = false;
       state.weatherAppliedAt = now;
     }
@@ -1166,6 +1618,17 @@ function step(now) {
     else if (state.viewDirty && !state.view3d) compose();
     if (state.view3d) state.terrain.frame();
     state.dirty = state.viewDirty = false;
+  } else if (state.spinSim && state.renderer) {
+    // A replay spinning up: the bare landscape, drawn once (and on layer changes).
+    if (state.dirty) {
+      const image = state.renderer.draw(state.spinSim, 45);
+      offctx.putImageData(image, 0, 0);
+      if (state.view3d) state.terrain.update(state.land, image);
+      state.spinFrames++;
+    }
+    if (!state.view3d && (state.dirty || state.viewDirty)) compose();
+    if (state.view3d) state.terrain.frame();
+    state.dirty = state.viewDirty = false;
   }
 }
 
@@ -1179,11 +1642,12 @@ async function main() {
   requestAnimationFrame(frame); // before the first load, so a failed load can be recovered from
   try {
     state.engine = await loadEngine("simfire.wasm");
-    await loadScenario(await scenarioOptions());
+    await scenarioOptions();
   } catch (err) {
     showError(`Failed to start: ${err.message}`);
     throw err;
   }
+  if (!(await openHash())) await openScenario($("scenario").value);
 }
 
 main();

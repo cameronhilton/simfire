@@ -62,6 +62,9 @@
               <option value="180">3 h / s</option>
             </select>
           </label>
+          <label title="Show the map as it was at an earlier time, from the arrival times (a view: the run stays where it is). Drag to the right end, or play, to go back to now.">View time <output id="scrub-out">now</output>
+            <input id="scrub" type="range" min="0" max="1000" value="1000" />
+          </label>
           <div class="row">
             <button id="snapshot" title="Save this moment (s)">Snapshot</button>
             <button id="restore" title="Return to the snapshot (b)" disabled>Restore</button>
@@ -109,6 +112,14 @@
           <label id="exag-row" hidden>Vertical exaggeration <output id="exag-out">1.5×</output>
             <input id="exag" type="range" min="1" max="3" step="0.1" value="1.5" />
           </label>
+        </section>
+
+        <section>
+          <h2>Share</h2>
+          <div class="row">
+            <button id="copy-link" title="Copy a link that rebuilds this run: scenario, weather, model options, seed and every ignition, line and weather change with its time">Copy link</button>
+            <button id="geojson" title="Download the burned area at the time shown as GeoJSON (needs a georeferenced scenario)">GeoJSON</button>
+          </div>
         </section>
 
         <section>
@@ -177,6 +188,16 @@
         <canvas id="map"></canvas>
         <canvas id="map3d" hidden></canvas>
         <div id="hover" hidden></div>
+        <div id="mapinfo" hidden>
+          <div id="north">
+            <svg id="north-arrow" viewBox="-10 -14 20 28" width="20" height="28" aria-hidden="true">
+              <path d="M0 -13 L7 9 L0 4 Z" fill="#e6e3dc" />
+              <path d="M0 -13 L-7 9 L0 4 Z" fill="#8f8c86" />
+            </svg>
+            <span id="north-label">N</span>
+          </div>
+          <div id="scalebar"><i id="scalebar-bar"></i><span id="scalebar-label"></span></div>
+        </div>
         <div id="ramp" hidden>
           <span id="ramp-title"></span>
           <i></i>
