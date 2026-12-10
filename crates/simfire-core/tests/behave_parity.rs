@@ -1,5 +1,7 @@
 //! Compares the Rust surface fire model with the USFS behave library (BehavePlus engine)
-//! over 12,720 combinations of fuel model, moisture, wind, slope, direction and canopy.
+//! over 12,720 combinations of fuel model, moisture, wind, slope, direction and canopy with
+//! Rothermel's wind limit off (the BehavePlus default), and 19,080 with it on
+//! (`SimConfig::wind_limit`, which the engine passes straight to `Fuelbed::spread`).
 //! Reference data: tests/data/behave_reference.csv, produced by tools/behave_oracle.
 
 use simfire_core::{FuelCatalog, Fuelbed, Moisture};
@@ -20,13 +22,29 @@ fn close(a: f64, b: f64, rel: f64) -> bool {
 fn matches_behave_reference() {
     let catalog = FuelCatalog::standard();
     let csv = include_str!("data/behave_reference.csv");
-    let mut checked = 0;
+    let (mut checked, mut limit_on, mut limited) = (0, 0, 0);
     let mut failures = Vec::new();
     for line in csv.lines().skip(1) {
         let v: Vec<f64> = line.split(',').map(|s| s.parse().unwrap()).collect();
-        let [fm, mi, wind, slope, dir, cc, ch, ros, heading, lw, flame] = v[..] else {
-            panic!()
+        let [
+            fm,
+            mi,
+            wind,
+            slope,
+            dir,
+            cc,
+            ch,
+            ros,
+            heading,
+            lw,
+            flame,
+            limit,
+            exceeded,
+        ] = v[..]
+        else {
+            panic!("expected 13 columns: {line}")
         };
+        let wind_limit = limit == 1.0;
         let model = catalog.get(fm as u8).expect("standard model");
         let bed = Fuelbed::new(model, &SCENARIOS[mi as usize]);
         let waf = bed.wind_adjustment_factor(cc, ch);
@@ -35,9 +53,21 @@ fn matches_behave_reference() {
             dir.to_radians(),
             slope / 100.0,
             0.0,
-            false,
+            wind_limit,
         );
         let mut ok = close(s.ros_head, ros, 1e-6) && close(s.flame_length(s.ros_head), flame, 1e-5);
+        if wind_limit {
+            limit_on += 1;
+            // The cap binds exactly when behave says so: effective wind above 0.9 x I_R.
+            let cap = 0.9 * s.reaction_intensity;
+            let binds = exceeded == 1.0;
+            limited += binds as usize;
+            ok &= if binds {
+                close(s.effective_wind, cap, 1e-9)
+            } else {
+                s.effective_wind <= cap * (1.0 + 1e-9)
+            };
+        }
         if ros > 1e-6 {
             ok &= close(s.length_to_width, lw, 1e-6);
             let dh = (s.heading.to_degrees() - heading).rem_euclid(360.0);
@@ -54,7 +84,10 @@ fn matches_behave_reference() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 12_720);
+    assert_eq!(checked, 12_720 + 19_080);
+    assert_eq!(limit_on, 19_080);
+    // The limit-on cases must exercise the cap, not just pass through it.
+    assert_eq!(limited, 2_763, "cases where behave applied the wind limit");
     assert!(
         failures.is_empty(),
         "{} of {checked} mismatches, first:\n{}",

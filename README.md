@@ -22,8 +22,9 @@ exploration and reinforcement learning.
 - **Physics validated against BehavePlus.** Rothermel (1972) surface fire with Albini (1976)
   multi-size-class weighting, dynamic herbaceous curing, wind adjustment factors and elliptical
   fire shape. This is a port of the USFS [`behave`](https://github.com/firelab/behave) engine and
-  matches it on **12,720 test cases** (every standard fuel model × moisture × wind × slope ×
-  direction × canopy combination). All 13 Anderson and 40 Scott & Burgan fuel models are included.
+  matches it on **31,800 test cases** (every standard fuel model × moisture × wind × slope ×
+  direction × canopy combination, with Rothermel's wind limit off and on). All 13 Anderson and
+  40 Scott & Burgan fuel models are included.
 - **Event-driven minimum-travel-time spread.** Each cell records the fire's arrival time,
   processed in time order on a multi-ring neighbor stencil
   ([engine.rs](crates/simfire-core/src/engine.rs)), so there are no octagon artifacts and step
