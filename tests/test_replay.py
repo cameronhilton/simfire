@@ -297,3 +297,15 @@ def test_calibration_knobs_scale_wind_and_shift_humidity():
         weather.apply(sims[off], _rainy_weather(t0, 30, range(0)), t0, rh_offset=off)
         sims[off].advance(24 * 60)
     assert sims[20.0].dead_moisture(0).mean() > sims[0.0].dead_moisture(0).mean() + 0.02
+
+
+def test_bundle_scenario_name_is_a_slug(tmp_path):
+    import shutil
+
+    for f in ("landfire.tif", "weather.json"):
+        shutil.copy(POST / f, tmp_path / f)
+    rec = json.loads((POST / "fire.json").read_text())
+    rec["name"] = "Mt. St. Helena / North"
+    (tmp_path / "fire.json").write_text(json.dumps(rec))
+    _, scn, _ = replay.load_bundle(tmp_path)
+    assert scn.name == "mt-st-helena-north-2024" == fires.slug(scn.name)

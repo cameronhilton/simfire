@@ -420,7 +420,7 @@ def load_bundle(directory) -> tuple[Any, Any, Any]:
     if (d / "scenario.json").exists():
         scn = Scenario.load(d)
     elif (d / "landfire.tif").exists():
-        scn = Scenario.from_geotiff(d / "landfire.tif", name=f"{fire.name.lower()}-{fire.year}")
+        scn = Scenario.from_geotiff(d / "landfire.tif", name=fires.slug(f"{fire.name}-{fire.year}"))
     wx = None
     if (d / "weather.json").exists():
         wx = weather.HourlyWeather.from_open_meteo(json.loads((d / "weather.json").read_text()))
