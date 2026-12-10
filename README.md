@@ -67,7 +67,7 @@ In the browser (the same engine compiled to WebAssembly, ~180 KB, no dependencie
 ```bash
 tools/build_web.sh                                   # needs: rustup target add wasm32-unknown-unknown
 uv run simfire export-web --scenario scenarios/julian --ignite-lonlat=-116.585,33.095
-python -m http.server -d web 8000                    # open http://localhost:8000
+python3 -m http.server -d web 8765                   # open http://localhost:8765
 ```
 
 Click to ignite, drag to cut dozer or hand lines, lay wet lines or drop retardant, steer the

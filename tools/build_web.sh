@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the browser viewer: compile simfire-wasm and copy it next to web/index.html.
-# Serve with:  python -m http.server -d web 8000   (then open http://localhost:8000)
+# Serve with:  python3 -m http.server -d web 8765   (then open http://localhost:8765)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v cargo >/dev/null 2>&1 || PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
