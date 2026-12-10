@@ -240,7 +240,11 @@ Ideas from Cameron, plus additions. Effort: S, M or L.
   - Outputs: spread rate, flame length, fireline intensity, crown state, arrival-time isochrones every N hours, spotting heatmap, burn probability.
   - Opacity sliders and an identify tool (the hover panel already does this).
 - **Day/night lighting** (S). Tie the hillshade sun to the moisture model's clock: shadows sweep across the terrain and the fire glows at night.
-- **Smoke plume** (M). A simple Gaussian/Briggs-rise plume from intensity and wind, drawn as a translucent layer; later a sky view.
+- **Smoke** (S–M), cheapest first:
+  - Particles emitted in proportion to fireline intensity, carried by the wind, with Briggs plume rise. Draw them as soft sprites in the 3D view.
+  - A 2D stable-fluids advection–diffusion grid (Stam 1999) in a WebGL shader, for a ground-level smoke and visibility layer.
+  - A Gaussian plume for a PM2.5 estimate downwind. Real smoke forecasting (BlueSky, HYSPLIT) is out of scope.
+- **Point-cloud forest** (M). Use LANDFIRE canopy height, base height and cover to place instanced tree sprites or points on the 3D terrain, with crowns that light up on crown fire. Then add real LiDAR: USGS 3DEP point clouds (public COPC/EPT tiles), streamed for a small area so the view can be orbited in full 3D.
 - **Time-lapse export** (S). A GIF or MP4 straight from the viewer, with an overlaid clock and stats.
 
 ### Resources on the map (fun and useful)
@@ -255,6 +259,12 @@ Ideas from Cameron, plus additions. Effort: S, M or L.
   - Aircraft tracks for tankers and helicopters are available from ADS-B archives, e.g. OpenSky (check licensing).
   - Replaying real drops along real tracks, beside the simulation, would show where suppression mattered.
 - **Incident-commander game mode** (§3.5) builds on this: a budget of crews and aircraft, and a timer.
+
+### Differentiable fire (research)
+- **Gradients through the spread** (M–L). The minimum-travel-time arrival field is a shortest path over spread rates, so arrival times are differentiable almost everywhere with respect to rates, and through Rothermel to wind, moisture and fuel. The gradient follows each cell's fastest path, so it can be computed by backtracking the solver's predecessor tree (an adjoint). Burned area is a step function of arrival time; relax it with a sigmoid.
+  - **Calibration** (the best use). Fit moisture, wind adjustment and fuel-map corrections to observed perimeters by gradient descent instead of grid search. Replay currently under-predicts the Post Fire by about half, which is exactly the kind of error to fit.
+  - **Line placement.** Treat line as a continuous "line strength" field that scales spread rates down, and minimize relaxed burned area under a length budget. This is a smooth counterpart of the min-cut planner.
+- **Learned surrogate** (M, after `simfire dataset`). A network trained on pre-run fires that predicts the arrival field in one pass. The engine is already fast, so the case for one is batched GPU ensembles and a ready-made differentiable model, not raw speed.
 
 ### More ideas
 - **Shareable scenario links** (S, from §5 honorable mentions): bundle, seed, weather, actions in the URL; the viewer replays exactly.
