@@ -10,8 +10,8 @@ SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0). It p
 | `crates/simfire-py/` | PyO3 bindings, built as `simfire._core` |
 | `crates/simfire-wasm/` | C-ABI WebAssembly build of the engine for the browser viewer |
 | `web/` | static browser viewer. `tools/build_web.sh` builds `web/simfire.wasm` (untracked build output); serve with `python3 -m http.server -d web 8765` |
-| `python/simfire/` | Python API, scenarios, units, CLI (`simfire fetch`, `simfire run`, `simfire rl-baselines`), viz, `data/` (LANDFIRE and friends), `rl/` (Gymnasium/PettingZoo envs and baseline policies) |
-| `tests/` | pytest suite (Python side) |
+| `python/simfire/` | Python API, scenarios, units, CLI (`simfire fetch`, `run`, `replay`, `rl-baselines`), viz, `replay.py` (historical fire replay and skill scores), `data/` (LANDFIRE, WFIGS perimeters, Open-Meteo weather), `rl/` (Gymnasium/PettingZoo envs, baselines, PPO and behavior cloning) |
+| `tests/` | pytest suite (Python side). `drift_suite.py` and `data/drift_reference.json` pin whole-fire results; `data/replay_post_2024/` is a checked-in replay fixture |
 | `crates/simfire-core/tests/` | Rust integration tests, including BehavePlus parity |
 | `tools/` | gate script, web build, fuel-table generator, behave oracle |
 | `out/`, `logs/`, `target/` | scratch output, git-ignored. Never commit generated runs |
@@ -31,6 +31,7 @@ tools/check.sh                # the gate; see below
 tools/check.sh          # full gate: cargo fmt/clippy/test, ruff, extension build, pytest -m "not network"
 tools/check.sh --fast   # Rust and ruff only, for quick iteration
 ```
+- The full gate takes a few minutes, mostly the drift suite (about 110 s of pytest as of 2026-12-09). Iterate with `--fast` or `uv run pytest tests/<file>`, then run the full gate once at the end.
 - Run the full gate before calling a change done or committing it. The last line reads `GATE GREEN` or `GATE RED: <steps>`.
 - A "green" claim quotes the real counts the gate prints (e.g. `rust tests: 8 passed, 0 failed`, pytest's summary line). An exit code alone doesn't count.
 - If the gate is red on files you didn't touch, say so and leave them alone. Don't "fix" another session's in-progress code to get your change through.
@@ -39,8 +40,8 @@ tools/check.sh --fast   # Rust and ruff only, for quick iteration
 - A test that can't run must fail loudly. Don't skip, xfail or loosen an assertion to get green without saying so in the commit.
 
 ## Engineering rules
-1. **Physics changes need evidence.** Any change to fire behavior (`surface.rs`, `fuel.rs`, spread math in `engine.rs`) keeps `crates/simfire-core/tests/behave_parity.rs` passing against its `behave_reference.csv`. If a change is meant to move results, explain why in the commit and add a test that pins the new behavior.
-2. **Generated files are generated.** `crates/simfire-core/src/fuel_table.rs` comes from `tools/gen_fuel_table.py`, and `behave_reference.csv` comes from `tools/behave_oracle/`. Change the generator and regenerate. Never hand-edit the output.
+1. **Physics changes need evidence.** Any change to fire behavior (`surface.rs`, `fuel.rs`, spread math in `engine.rs`) keeps `crates/simfire-core/tests/behave_parity.rs` passing against its `behave_reference.csv`. If a change is meant to move results, explain why in the commit and add a test that pins the new behavior. The drift suite (`tests/test_drift.py`) pins whole-fire results, from the engine through the replay pipeline. If a change is meant to move them, regenerate with `uv run python tests/drift_suite.py --update`, and say in the commit what moved and why. Never regenerate just to get green.
+2. **Generated files are generated.** `crates/simfire-core/src/fuel_table.rs` comes from `tools/gen_fuel_table.py`, `behave_reference.csv` comes from `tools/behave_oracle/`, and `tests/data/drift_reference.json` comes from `tests/drift_suite.py --update`. Change the generator and regenerate. Never hand-edit the output.
 3. **Units:** the engine uses SI (meters, minutes, m/s wind) at its boundaries. Imperial units appear only inside the Rothermel math, with named conversion constants. Python callers convert with `simfire.units` (`mph()`, `kmh()`).
 4. **Determinism:** a run is reproducible from (scenario, seed, actions). Don't add unseeded randomness, wall-clock time or iteration-order dependence (e.g. `HashMap` iteration) to the engine.
 5. **Network stays out of the default suite.** Tests that hit external services carry `@pytest.mark.network`. Real-data runs use cached scenario bundles.
