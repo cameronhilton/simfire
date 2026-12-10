@@ -37,6 +37,9 @@ const state = {
   pan: null,
   hover: null,
   dirty: true,
+  // View-only changes (pan, zoom, resize, a stroke in progress) recompose the cached
+  // raster instead of re-rendering it through the engine.
+  viewDirty: true,
   weatherDirty: false,
   weatherAppliedAt: 0,
   fuelLabels: new Map(),
@@ -325,7 +328,7 @@ function resize() {
   const { clientWidth: w, clientHeight: h } = canvas;
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
-  state.dirty = true;
+  state.viewDirty = true;
 }
 new ResizeObserver(() => {
   const first = canvas.width === 0;
@@ -338,7 +341,7 @@ function fitView() {
   const { width: w, height: h } = state.land;
   const scale = Math.min(cw / w, ch / h) * 0.96;
   state.view = { scale, ox: (cw - w * scale) / 2, oy: (ch - h * scale) / 2 };
-  state.dirty = true;
+  state.viewDirty = true;
 }
 
 function toCell(e) {
@@ -368,12 +371,15 @@ canvas.addEventListener("wheel", (e) => {
   const rect = canvas.getBoundingClientRect();
   const [px, py] = [(e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr];
   const v = state.view;
-  const k = Math.exp(-e.deltaY * 0.0015);
+  // Normalize line/page deltas to pixels; trackpad pinch arrives as ctrl+wheel with
+  // small deltas, so it gets a steeper rate.
+  const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? canvas.clientHeight : 1);
+  const k = Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.003));
   const scale = Math.min(64, Math.max(0.2, v.scale * k));
   v.ox = px - ((px - v.ox) * scale) / v.scale;
   v.oy = py - ((py - v.oy) * scale) / v.scale;
   v.scale = scale;
-  state.dirty = true;
+  state.viewDirty = true;
 });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
@@ -399,7 +405,7 @@ canvas.addEventListener("pointermove", (e) => {
     const dpr = window.devicePixelRatio || 1;
     state.view.ox = state.pan.ox + (e.clientX - state.pan.x) * dpr;
     state.view.oy = state.pan.oy + (e.clientY - state.pan.y) * dpr;
-    state.dirty = true;
+    state.viewDirty = true;
     return;
   }
   const cell = toCell(e).map(Math.floor);
@@ -407,7 +413,7 @@ canvas.addEventListener("pointermove", (e) => {
     const last = state.stroke.at(-1);
     const c = clampCell(cell);
     if (c[0] !== last[0] || c[1] !== last[1]) state.stroke.push(c);
-    state.dirty = true;
+    state.viewDirty = true;
   }
   state.hover = inside(cell) ? cell : null;
   updateHover();
@@ -542,13 +548,19 @@ function flash(text) {
 // ---- render loop ------------------------------------------------------------------------
 
 function render() {
-  const { scale, ox, oy } = state.view;
   const layer = +$("layer").value;
   if ((layer === 4 || layer === 5) && Math.abs(state.sim.time - state.layerTime) >= DYNAMIC_LAYER_MINUTES) {
     refreshLayer();
   }
   const baseline = $("compare").checked ? state.baseline : null;
   offctx.putImageData(state.renderer.draw(state.sim, 45, baseline, +$("contours").value), 0, 0);
+  compose();
+  updateStats();
+}
+
+/** Draw the cached raster and any overlay at the current pan/zoom. Cheap. */
+function compose() {
+  const { scale, ox, oy } = state.view;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#0b0c0d";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -564,6 +576,9 @@ function render() {
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
+}
+
+function updateStats() {
   const s = state.sim.stats();
   $("stat-time").textContent = clock(s.time);
   $("stat-clock-wrap").hidden = state.startHour === null;
@@ -599,10 +614,9 @@ function frame(now) {
       state.weatherAppliedAt = now;
     }
     if (state.playing) advance(dt * +$("speed").value);
-    if (state.dirty) {
-      render();
-      state.dirty = false;
-    }
+    if (state.dirty) render();
+    else if (state.viewDirty) compose();
+    state.dirty = state.viewDirty = false;
   }
   requestAnimationFrame(frame);
 }
