@@ -60,6 +60,22 @@ def prefire_layers(fire_year: int) -> tuple[str, ...]:
     )
 
 
+#: Status polling starts at ``poll_interval`` and slows by this factor per poll, up to
+#: :data:`MAX_POLL_INTERVAL` seconds, so a long LFPS queue isn't polled every few seconds.
+POLL_BACKOFF = 1.5
+MAX_POLL_INTERVAL = 60.0
+
+
+def poll_delays(first: float, timeout: float):
+    """Seconds to wait before each status poll: ``first``, growing by :data:`POLL_BACKOFF`
+    up to :data:`MAX_POLL_INTERVAL`, until they add up to ``timeout``."""
+    delay, total = max(first, 0.5), 0.0
+    while total < timeout:
+        yield delay
+        total += delay
+        delay = min(delay * POLL_BACKOFF, MAX_POLL_INTERVAL)
+
+
 _TERMINAL_OK = {"Succeeded"}
 _TERMINAL_FAIL = {"Failed", "Cancelled", "Canceled", "TimedOut", "Deleted"}
 
@@ -153,6 +169,7 @@ def fetch(
         say(f"LANDFIRE job {job_id} submitted")
 
         deadline = time.monotonic() + timeout
+        delays = poll_delays(poll_interval, timeout)
         status: dict = {}
         while time.monotonic() < deadline:
             r = c.get(f"{BASE_URL}/job/status", params={"JobId": job_id})
@@ -166,7 +183,8 @@ def fetch(
                     m.get("description", "") for m in status.get("messages", [])[-5:]
                 )
                 raise LandfireError(f"LFPS job {job_id} {state}: {details}")
-            time.sleep(poll_interval)
+            remaining = max(deadline - time.monotonic(), 0.0)
+            time.sleep(min(next(delays, MAX_POLL_INTERVAL), remaining))
         else:
             raise LandfireError(f"LFPS job {job_id} did not finish within {timeout:.0f} s")
 

@@ -52,10 +52,33 @@ _MAX_DAYS_BEFORE, _MAX_DAYS_AFTER = 1, 120
 _SAME_GEOMETRY = 0.05
 
 _IRWIN_RE = re.compile(r"^\{?[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}?$")
+_IRWIN_CANONICAL = re.compile(r"^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$")
+_SLUG_SEP = re.compile(r"[^a-z0-9]+")
 
 
 class FireDataError(RuntimeError):
     pass
+
+
+def canonical_irwin(text: str) -> str:
+    """The canonical (upper case, no braces) form of an IRWIN ID; raises on anything else.
+
+    IRWIN IDs name cache files, so a value from the network or the cache index is checked
+    before it gets near a path.
+    """
+    s = str(text).strip().strip("{}").upper()
+    if not _IRWIN_CANONICAL.match(s):
+        raise FireDataError(f"not an IRWIN ID: {text!r}")
+    return s
+
+
+def slug(text: str) -> str:
+    """A file-name-safe form of a fire name: lower case ASCII letters and digits joined by
+    single hyphens (no path separators, dots or spaces). Raises if nothing is left."""
+    s = _SLUG_SEP.sub("-", str(text).lower()).strip("-")
+    if not s:
+        raise FireDataError(f"no usable name in {text!r}")
+    return s
 
 
 def default_cache_dir() -> Path:
@@ -267,8 +290,9 @@ def find(name: str, *, year: int | None = None, state: str | None = None) -> lis
             )
             for f in data.get("features", []):
                 a = f["attributes"]
-                irwin = (a["poly_IRWINID"] or "").strip("{}").upper()
-                if not irwin:
+                try:
+                    irwin = canonical_irwin(a["poly_IRWINID"] or "")
+                except FireDataError:
                     continue
                 e = found.setdefault(
                     irwin,
@@ -368,23 +392,25 @@ def fetch(
     year: int | None = None,
     state: str | None = None,
     cache_dir: str | Path | None = None,
+    refresh: bool = False,
     progress=None,
 ) -> FireRecord:
     """Fetch (or load from cache) the perimeters of a fire given by name or IRWIN ID.
 
     A name that matches several incidents picks the largest; narrow it with ``year`` and
-    ``state`` (e.g. ``"CA"``).
+    ``state`` (e.g. ``"CA"``). ``refresh`` ignores the cache (name lookup and record) and
+    downloads again, replacing the cached copy.
     """
     say = progress or (lambda msg: None)
     cache = Path(cache_dir) if cache_dir else default_cache_dir()
     if _IRWIN_RE.match(fire.strip()):
-        irwin = fire.strip().strip("{}").upper()
+        irwin = canonical_irwin(fire)
     else:
         index_path = cache / "index.json"
         index = json.loads(index_path.read_text()) if index_path.exists() else {}
         key = f"{fire.strip().upper()}|{year or ''}|{_state_code(state) or ''}"
-        if key in index:
-            irwin = index[key]
+        if key in index and not refresh:
+            irwin = canonical_irwin(index[key])
         else:
             matches = find(fire, year=year, state=state)
             if not matches:
@@ -401,7 +427,7 @@ def fetch(
             cache.mkdir(parents=True, exist_ok=True)
             index_path.write_text(json.dumps(index, indent=2))
     path = cache / f"{irwin}.json"
-    if path.exists():
+    if path.exists() and not refresh:
         return FireRecord.load(path)
     with http_client(timeout=120) as c:
         for layer in (DAILY, FINAL):
