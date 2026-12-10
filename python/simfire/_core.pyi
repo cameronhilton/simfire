@@ -81,6 +81,7 @@ class Simulation:
         cloud_cover: float = 0.0,
         diurnal: Diurnal | None = None,
         foliar_moisture: float = 1.0,
+        precipitation: float = 0.0,  # rain rate, mm/h (wets fuels with moisture_model)
         wind_grid: WindGrid | None = None,
         wind_limit: bool = False,
         wetline_factor: float = 0.25,
@@ -117,6 +118,7 @@ class Simulation:
         cloud_cover: float = 0.0,
         diurnal: Diurnal | None = None,
         foliar_moisture: float = 1.0,
+        precipitation: float = 0.0,  # rain rate, mm/h (wets fuels with moisture_model)
         wind_grid: WindGrid | None = None,
     ) -> None: ...
     def schedule_weather(
@@ -131,6 +133,7 @@ class Simulation:
         cloud_cover: float = 0.0,
         diurnal: Diurnal | None = None,
         foliar_moisture: float = 1.0,
+        precipitation: float = 0.0,  # rain rate, mm/h (wets fuels with moisture_model)
         wind_grid: WindGrid | None = None,
     ) -> None: ...
     def apply_treatment(self, cells: list[tuple[int, int]], kind: str) -> None: ...

@@ -219,6 +219,24 @@ def test_fuel_moisture_model_follows_the_day():
         Simulation(land, relative_humidity=120.0)
 
 
+def test_rain_wets_fuels_and_they_dry_back():
+    kw = dict(wind_speed=mph(8), wind_from=270, moisture=Moisture.dry(), cloud_cover=1.0)
+    sim = Simulation(flat(), moisture_model=True, **kw)
+    sim.ignite(10, 30)
+    sim.advance(30)
+    dry = sim.dead_moisture(0).mean()
+    sim.schedule_weather(60, precipitation=2.0, **kw)  # mm/h
+    sim.schedule_weather(240, **kw)
+    sim.advance(210)  # rain from 60 to 240
+    wet, burned = sim.dead_moisture(0).mean(), sim.burned_cells
+    assert wet > 0.3 > dry
+    sim.advance(360)
+    assert sim.dead_moisture(0).mean() < dry + 0.01
+    assert sim.burned_cells > burned
+    with pytest.raises(ValueError):
+        sim.set_weather(wind_speed=0.0, wind_from=0.0, precipitation=-1.0)
+
+
 @pytest.mark.parametrize("fuel", [102, 145])  # GR2 grass, SH5 brush
 def test_results_converge_across_cell_sizes(fuel):
     # The same fire on 30, 10 and 5 m grids: burned area agrees within 3% and the head fire
