@@ -12,7 +12,10 @@ replay fixture, offline), serves it on a free local port and drives it in headle
 * scenario names are URL-encoded in fetches (N12);
 * viewer basics (N17): the scale bar and north arrow show; the time scrubber draws a past
   time and returns to live; a run link (ignition, line, weather change, snapshot/restore)
-  opened in a new page rebuilds the same run, in plain and replay mode; a hashchange
+  opened in a new page rebuilds the same run, in plain and replay mode; hostile links
+  (half-cell, string or huge line points, an unknown tool or control, a huge run time, a
+  cell off the grid, an oversize payload, a decompression bomb) show an error instead of
+  hanging, and the page stays usable; a hashchange
   switches scenario; the replay draws the landscape while its fuels spin up; the burned
   area downloads as GeoJSON polygons; a stale or mismatched `simfire.wasm` (ABI version)
   shows the rebuild message;
@@ -31,6 +34,7 @@ instead; it must serve the scenarios named below), --headed.
 from __future__ import annotations
 
 import argparse
+import base64
 import functools
 import http.server
 import json
@@ -40,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -169,6 +174,56 @@ def same_run(a: dict, b: dict) -> bool:
         and (a["spots"], a["cells"], a["actions"]) == (b["spots"], b["cells"], b["actions"])
         and abs(a["sum"] - b["sum"]) <= 1e-9 * max(1.0, abs(a["sum"]))
     )
+
+
+def run_payload(run: dict | None = None, *, deflate: bool = False, raw: bytes | None = None) -> str:
+    """A `#run=` payload: the run as JSON (or `raw` bytes), plain ("j") or deflated ("z")."""
+    body = raw if raw is not None else json.dumps(run).encode()
+    if deflate:
+        c = zlib.compressobj(9, zlib.DEFLATED, -15)
+        body = c.compress(body) + c.flush()
+    return ("z" if deflate else "j") + base64.urlsafe_b64encode(body).decode().rstrip("=")
+
+
+def bad_links(name: str) -> dict[str, str]:
+    """Hostile or broken run links, each of which must be refused with an error."""
+
+    def run(actions=(), t=600.0, controls=None) -> dict:
+        return {"v": 1, "s": f"bundle:{name}", "c": controls or {}, "a": list(actions), "t": t}
+
+    line = lambda *xy, tool="dozer": ["l", 5, tool, 10, 10, *xy]  # noqa: E731
+    return {
+        "half-cell line point": run_payload(run([line(0.5, 0)])),
+        "string line point": run_payload(run([line("a", 0)])),
+        "huge line delta": run_payload(run([line(1e9, 0)])),
+        "unknown tool": run_payload(run([line(1, 0, tool="napalm")])),
+        "huge run time": run_payload(run(t=1e300)),
+        "unknown control id": run_payload(run(controls={"error": "x"})),
+        "ignition off the grid": run_payload(run([["i", 5, 500, 500]])),
+        "oversize link": "j" + "A" * 300_000,
+        "decompression bomb": run_payload(raw=b" " * 4_000_000, deflate=True),
+    }
+
+
+def refuses_link(browser, base: str, payload: str, watch) -> tuple[bool, str]:
+    """Open a bad link in a fresh page: it must show an error, stay responsive (a hung page
+    fails the in-page polling below) and end with a scenario loaded and a live loop."""
+    page = browser.new_page()
+    watch(page)
+    try:
+        page.goto(f"{base}#run={payload}")
+        page.wait_for_function(
+            "() => !document.querySelector('#error').hidden && window.simfire?.sim"
+            " && !simfire.rebuilding",
+            timeout=20000,
+        )
+        err = (page.text_content("#error") or "").strip()
+        ok = "Could not open the shared run" in err and loop_alive(page)
+        return ok, err[:90]
+    except Exception as e:  # a hang shows up as a timeout
+        return False, f"{type(e).__name__}: {str(e).splitlines()[0][:80]}"
+    finally:
+        page.close(run_before_unload=False)
 
 
 def loop_alive(page) -> bool:
@@ -335,6 +390,11 @@ def run_checks(url: str, headed: bool) -> bool:
             f"{len(link)} chars, {want['time']:.0f} min, {want['areaHa']:.2f} ha,"
             f" actions {want['actions']}" + ("" if same_run(got, want) else f"; rebuilt {got}"),
         )
+
+        # Hostile or broken links are refused with an error, and the page stays usable.
+        for label, payload in bad_links(PROC).items():
+            ok, detail = refuses_link(browser, link.split("#")[0], payload, watch)
+            check(f"bad run link refused: {label}", ok, detail)
 
         # A hashchange switches scenario, to a procedural key or a bundle name.
         page.evaluate("() => { location.hash = 'proc:7'; }")

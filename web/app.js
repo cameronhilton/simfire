@@ -1,5 +1,5 @@
 // SimFire browser viewer: the Rust engine (WebAssembly) on a pan/zoom canvas.
-import { loadEngine, MOISTURE, Renderer, Simulation } from "./engine.js";
+import { loadEngine, MOISTURE, Renderer, Simulation, TREATMENT } from "./engine.js";
 import { Terrain3D } from "./terrain3d.js";
 
 const $ = (id) => document.getElementById(id);
@@ -352,6 +352,10 @@ async function openHash() {
     } catch (err) {
       setPlaying(false);
       showError(`Could not open the shared run: ${err.message}`);
+      // Opened at start: nothing is loaded yet, so load the selected scenario to stay usable.
+      if (!state.land) {
+        await loadScenario($("scenario").value).catch((e) => showError(`Failed to load scenario: ${e.message}`));
+      }
     }
     return true;
   }
@@ -573,6 +577,7 @@ function igniteAt(cell) {
 
 /** Treat the cells along a drawn polyline (grid points) with `tool`, and log it. */
 function applyLine(points, tool) {
+  points = points.map(clampCell); // drawn strokes are clamped already, links validated
   setLive();
   state.sim.treat(rasterize(points, tool === "retardant" ? 1 : 0), tool);
   logAction(["l", state.sim.time, tool, ...deltas(points)]);
@@ -632,13 +637,18 @@ function rasterize(points, radius) {
       }
     }
   };
-  let [x0, y0] = points[0];
+  // Integer cells on the grid, so the walk below reaches each end point: a fractional or
+  // non-numeric point would otherwise step past it forever.
+  const cell = (p) => clampCell(p.map((v) => (Number.isFinite(v) ? Math.trunc(v) : 0)));
+  let [x0, y0] = cell(points[0]);
   add(x0, y0);
-  for (const [x1, y1] of points.slice(1)) {
+  for (const point of points.slice(1)) {
+    const [x1, y1] = cell(point);
     const [dx, dy] = [Math.abs(x1 - x0), -Math.abs(y1 - y0)];
     const [sx, sy] = [x0 < x1 ? 1 : -1, y0 < y1 ? 1 : -1];
     let err = dx + dy;
-    while (x0 !== x1 || y0 !== y1) {
+    // Each pass moves at least one axis a cell closer: max(|dx|, |dy|) passes reach the end.
+    for (let left = Math.max(dx, -dy) + 1; left > 0 && (x0 !== x1 || y0 !== y1); left--) {
       const e2 = 2 * err;
       const stepX = e2 >= dy;
       const stepY = e2 <= dx;
@@ -1205,6 +1215,14 @@ function countBurned(t) {
 const RUN_FORMAT = 1;
 const RUN_CONTROLS = [...WEATHER_IDS, "spotting", "crown", "accel", "moisture-model", "start-hour", "month", "seed", "replay-mode"];
 const REBUILD_CHUNK_MINUTES = 120; // per yield to the page while rebuilding
+// A link is untrusted input: decodeRun rejects anything past these limits, and applyRun
+// checks its cells against the grid once the scenario is loaded.
+const MAX_LINK_CHARS = 256 * 1024; // the encoded payload
+const MAX_RUN_BYTES = 1024 * 1024; // its JSON, after inflating
+const MAX_RUN_ACTIONS = 5000;
+const MAX_LINE_POINTS = 50000; // over all lines
+const MAX_RUN_MINUTES = 60 * 24 * 60; // 60 days: the longest replays, spin-up included
+const MAX_GRID_CELLS = 1 << 16; // cells per side, before the grid is known
 
 function controlValue(id) {
   const el = $(id);
@@ -1241,6 +1259,30 @@ async function pipeBytes(bytes, stream) {
   return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 }
 
+/** Inflate deflate-raw `bytes`, refusing output past `limit` bytes (a decompression bomb). */
+async function inflateCapped(bytes, limit) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) {
+      await reader.cancel();
+      throw new Error(`the link inflates past ${limit.toLocaleString()} bytes`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
 function toBase64Url(bytes) {
   let bin = "";
   for (let k = 0; k < bytes.length; k += 0x8000) bin += String.fromCharCode(...bytes.subarray(k, k + 0x8000));
@@ -1262,16 +1304,89 @@ async function encodeRun() {
 }
 
 async function decodeRun(payload) {
+  if (payload.length > MAX_LINK_CHARS) {
+    throw new Error(`the link is over ${MAX_LINK_CHARS.toLocaleString()} characters`);
+  }
   let bytes = fromBase64Url(payload.slice(1));
   if (payload[0] === "z") {
     if (typeof DecompressionStream !== "function") throw new Error("this browser can't inflate the link");
-    bytes = await pipeBytes(bytes, new DecompressionStream("deflate-raw"));
+    bytes = await inflateCapped(bytes, MAX_RUN_BYTES);
   } else if (payload[0] !== "j") {
     throw new Error("unknown link encoding");
   }
-  const run = JSON.parse(new TextDecoder().decode(bytes));
+  return validateRun(JSON.parse(new TextDecoder().decode(bytes)));
+}
+
+/** Whether `v` is a value control `id` can take (one of its options, a slider in range, ...). */
+function controlOk(id, v) {
+  const el = $(id);
+  if (el.type === "checkbox") return v === 0 || v === 1 || v === true || v === false;
+  if (el.tagName === "SELECT") {
+    return (typeof v === "string" || typeof v === "number") && [...el.options].some((o) => o.value === String(v));
+  }
+  if (typeof v !== "number" || !Number.isFinite(v)) return false;
+  if (el.type === "range") return v >= +el.min && v <= +el.max;
+  return Number.isInteger(v) && v >= 0 && v <= 0xffffffff; // the seed (a u32 in the engine)
+}
+
+/**
+ * Check a decoded run before anything acts on it: known controls with valid values, known
+ * actions and tools, finite nondecreasing times within run.t, integer cells. Throws
+ * "invalid link: ..." naming the first problem.
+ */
+function validateRun(run) {
+  const fail = (why) => {
+    throw new Error(`invalid link: ${why}`);
+  };
+  const isObject = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+  if (!isObject(run)) fail("not a run");
   if (run.v !== RUN_FORMAT) throw new Error(`link format ${run.v}, this page reads ${RUN_FORMAT}`);
+  if (typeof run.s !== "string" || run.s.length > 256) fail("no scenario");
+  if (!isObject(run.c)) fail("no controls");
+  for (const [id, v] of Object.entries(run.c)) {
+    if (!RUN_CONTROLS.includes(id)) fail(`unknown control ${JSON.stringify(id.slice(0, 40))}`);
+    if (!controlOk(id, v)) fail(`bad value for ${id}`);
+  }
+  const time = (t) => typeof t === "number" && Number.isFinite(t) && t >= 0;
+  if (!time(run.t) || run.t > MAX_RUN_MINUTES) fail(`run time must be 0 to ${MAX_RUN_MINUTES} minutes`);
+  if (!Array.isArray(run.a)) fail("no actions");
+  if (run.a.length > MAX_RUN_ACTIONS) fail(`over ${MAX_RUN_ACTIONS} actions`);
+  const onGrid = (v) => Number.isInteger(v) && v >= 0 && v < MAX_GRID_CELLS;
+  let last = 0;
+  let points = 0;
+  run.a.forEach((a, k) => {
+    const at = `action ${k + 1}`;
+    if (!Array.isArray(a)) fail(`${at} is not a list`);
+    if (!time(a[1]) || a[1] < last || a[1] > run.t) fail(`${at} has a bad time`);
+    last = a[1];
+    if (a[0] === "i") {
+      if (a.length !== 4 || !onGrid(a[2]) || !onGrid(a[3])) fail(`${at}: bad ignition cell`);
+    } else if (a[0] === "l") {
+      if (typeof a[2] !== "string" || !Object.hasOwn(TREATMENT, a[2])) fail(`${at}: unknown tool`);
+      const flat = a.slice(3);
+      if (flat.length < 2 || flat.length % 2 || !flat.every(Number.isInteger)) fail(`${at}: bad line points`);
+      points += flat.length / 2;
+      if (points > MAX_LINE_POINTS) fail(`over ${MAX_LINE_POINTS} line points`);
+      if (!undeltas(flat).every(([x, y]) => onGrid(x) && onGrid(y))) fail(`${at}: the line leaves the grid`);
+    } else if (a[0] === "w") {
+      if (a.length !== 2 + WEATHER_IDS.length || !WEATHER_IDS.every((id, j) => controlOk(id, a[2 + j]))) {
+        fail(`${at}: bad weather`);
+      }
+    } else {
+      fail(`${at}: unknown kind ${JSON.stringify(String(a[0]).slice(0, 20))}`);
+    }
+  });
   return run;
+}
+
+/** Throw unless every cell the run's actions touch is inside the loaded grid. */
+function checkRunCells(run) {
+  for (const [k, a] of run.a.entries()) {
+    const cells = a[0] === "i" ? [[a[2], a[3]]] : a[0] === "l" ? undeltas(a.slice(3)) : [];
+    if (!cells.every(inside)) {
+      throw new Error(`invalid link: action ${k + 1} is outside the ${state.land.width}×${state.land.height} grid`);
+    }
+  }
 }
 
 /** Reset to the run's scenario and controls, then replay its actions at their times. */
@@ -1287,6 +1402,7 @@ async function applyRun(run) {
   await state.ready;
   if (gen !== state.gen) return; // superseded
   if (!state.sim) throw new Error("the scenario did not start");
+  checkRunCells(run);
   const busy = $("busy");
   state.rebuilding = true;
   state.weatherDirty = false;
