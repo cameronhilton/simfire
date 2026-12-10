@@ -13,6 +13,11 @@
 //! [`crate::crown`]): the surface fire's rate in that direction decides it, so backing and
 //! flanking fires usually stay on the ground while the head fire runs through the canopy.
 //!
+//! New fires accelerate (Alexander 1985, as FARSITE's point-source acceleration): a fire
+//! that started `τ` minutes ago spreads at `1 - exp(-a τ)` of its equilibrium rate, and its
+//! intensity scales the same way. Every cell remembers when its fire (an ignition or a spot
+//! fire) started, and edge travel times integrate the accelerating rate exactly.
+//!
 //! Burning cells also launch embers (see [`crate::spotting`]). Each ember is a separate
 //! event that lands downwind and may start a new fire there, even across barriers. Every
 //! random draw is keyed by `(seed, cell)`, so a run stays reproducible and independent of
@@ -180,6 +185,9 @@ pub struct SimConfig {
     pub ember_spread_deg: f64,
     /// Minutes from an ember landing to a spot fire that spreads.
     pub spot_delay: f64,
+    /// Fire acceleration constant, 1/min (Alexander 1985; FARSITE's default for point
+    /// sources). 0 makes new fires spread at their equilibrium rate immediately.
+    pub acceleration: f64,
 }
 
 impl Default for SimConfig {
@@ -198,6 +206,7 @@ impl Default for SimConfig {
             ember_rate: 0.005,
             ember_spread_deg: 10.0,
             spot_delay: 5.0,
+            acceleration: 0.115,
         }
     }
 }
@@ -375,6 +384,8 @@ pub struct Simulation {
     source: Vec<u32>,
     stamp: Vec<u32>,
     flame_length: Vec<f32>,
+    /// When the fire that burned each cell started (its ignition or spot fire landing).
+    origin: Vec<f64>,
     /// Fireline intensity (kW/m) at the moment each cell ignited.
     intensity: Vec<f32>,
     crown_state: Vec<u8>,
@@ -423,6 +434,7 @@ impl Simulation {
             source: vec![u32::MAX; n],
             stamp: vec![0; n],
             flame_length: vec![0.0; n],
+            origin: vec![f64::INFINITY; n],
             intensity: vec![0.0; n],
             crown_state: vec![0; n],
             dwell: vec![0.0; n],
@@ -731,6 +743,72 @@ impl Simulation {
         cell
     }
 
+    /// Fraction of its equilibrium rate a fire reaches `age` minutes after it started.
+    #[inline]
+    fn accel_factor(&self, age: f64) -> f64 {
+        let a = self.config.acceleration;
+        if a <= 0.0 {
+            1.0
+        } else {
+            1.0 - (-a * age.max(0.0)).exp()
+        }
+    }
+
+    /// Flame length multiplier for a fire of `age`: intensity scales with the acceleration
+    /// factor, and flame length goes as intensity^0.46 (Byram) or ^(2/3) (Thomas, crown).
+    #[inline]
+    fn flame_scale(&self, crown: CrownState, age: f64) -> f64 {
+        let g = self.accel_factor(age);
+        if g >= 1.0 {
+            return 1.0;
+        }
+        match crown {
+            CrownState::Surface => g.powf(0.46),
+            _ => g.powf(2.0 / 3.0),
+        }
+    }
+
+    /// Distance, in minutes at the equilibrium rate, that a fire covers between ages `t0`
+    /// and `t1` (the integral of the acceleration factor).
+    fn accel_distance(&self, t0: f64, t1: f64) -> f64 {
+        let a = self.config.acceleration;
+        if a <= 0.0 {
+            return t1 - t0;
+        }
+        let (t0, t1) = (t0.max(0.0), t1.max(0.0));
+        (t1 - t0) - ((-a * t0).exp() - (-a * t1).exp()) / a
+    }
+
+    /// Minutes an accelerating fire of `age` needs to cover `base` equilibrium minutes:
+    /// solves `accel_distance(age, age + x) = base` by Newton's method, starting from the
+    /// upper bound `base + e^(-a age) / a` (the function is convex, so it converges
+    /// monotonically).
+    fn accelerated(&self, base: f64, age: f64) -> f64 {
+        let a = self.config.acceleration;
+        if a <= 0.0 || !base.is_finite() || base <= 0.0 {
+            return base;
+        }
+        let e0 = (-a * age.max(0.0)).exp();
+        if e0 < 1e-9 {
+            return base;
+        }
+        let mut x = base + e0 / a;
+        for _ in 0..60 {
+            let ex = (-a * x).exp();
+            let f = x - e0 * (1.0 - ex) / a - base;
+            let df = 1.0 - e0 * ex;
+            if df <= 0.0 {
+                break;
+            }
+            let step = f / df;
+            x -= step;
+            if step.abs() <= 1e-12 * (1.0 + x) {
+                break;
+            }
+        }
+        x
+    }
+
     /// 20-ft wind (speed m/s, from-direction degrees) at cell `i`.
     fn wind_at(&self, i: usize) -> (f64, f64) {
         match &self.weather.wind_grid {
@@ -859,6 +937,10 @@ impl Simulation {
     /// barrier cells are open only if the source's flame length in that direction is long
     /// enough to breach the barrier.
     #[inline]
+    ///
+    /// Returns the time at the *equilibrium* rate; callers convert it with
+    /// [`Self::accelerated`]. `age` is the age of `a`'s fire at departure, which scales the
+    /// flame length used for breaching.
     fn travel(
         &self,
         a: usize,
@@ -866,6 +948,7 @@ impl Simulation {
         k: usize,
         sp: &impl Fn(usize) -> CellSpread,
         width: &impl Fn(usize) -> f32,
+        age: f64,
     ) -> f64 {
         let (dx, dy) = STENCIL[k];
         let w = self.land.width() as i64;
@@ -892,11 +975,12 @@ impl Simulation {
         if ra <= 0.0 || rb <= 0.0 {
             return f64::INFINITY;
         }
-        if crossing > 0.0
-            && (sa.behavior_at(azimuth).flame_length as f64) * self.config.breach_factor
-                < crossing as f64
-        {
-            return f64::INFINITY;
+        if crossing > 0.0 {
+            let ba = sa.behavior_at(azimuth);
+            let flame = ba.flame_length as f64 * self.flame_scale(ba.crown, age);
+            if flame * self.config.breach_factor < crossing as f64 {
+                return f64::INFINITY;
+            }
         }
         let half = 0.5 * self.land.cell_size() * ((dx * dx + dy * dy) as f64).sqrt();
         half / ra as f64 + half / rb as f64
@@ -912,6 +996,7 @@ impl Simulation {
 
     fn burn(&mut self, i: usize, t: f64, src: Option<usize>) {
         self.arrival[i] = t;
+        self.origin[i] = src.map_or(t, |a| self.origin[a]);
         self.burned_cells += 1;
         let s = self.spread[i];
         let azimuth = match src {
@@ -928,8 +1013,12 @@ impl Simulation {
             }
             None => s.heading,
         };
-        let b = s.behavior_at(azimuth);
+        let mut b = s.behavior_at(azimuth);
         let ros = b.ros;
+        let age = t - self.origin[i];
+        b.intensity *= self.accel_factor(age) as f32;
+        b.flame_length *= self.flame_scale(b.crown, age) as f32;
+        b.surface_flame_length *= self.flame_scale(CrownState::Surface, age) as f32;
         self.flame_length[i] = b.flame_length;
         self.intensity[i] = (b.intensity as f64 * KW_PER_M_PER_BTU_FT_S) as f32;
         self.crown_state[i] = b.crown as u8;
@@ -953,7 +1042,8 @@ impl Simulation {
             if self.arrival[b].is_finite() {
                 continue;
             }
-            let cand = t + self.travel(i, b, k, &sp, &width);
+            let base = self.travel(i, b, k, &sp, &width, age);
+            let cand = t + self.accelerated(base, age);
             if cand < self.tentative[b] {
                 pushes.push((b, cand));
             }
@@ -991,19 +1081,25 @@ impl Simulation {
                 continue;
             }
             let kk = opposite(k);
-            let new_t = self.travel(a, b, kk, &cur, &cur_width);
+            let origin = self.origin[a];
+            let age_now = now - origin;
+            let new_t = self.travel(a, b, kk, &cur, &cur_width, age_now);
             if new_t.is_infinite() {
                 continue;
             }
-            let old_t = self.travel(a, b, kk, old_spread, old_width);
+            // Progress is measured in equilibrium-rate minutes, so it carries across both
+            // the change of conditions and the fire's acceleration.
+            let old_t = self.travel(a, b, kk, old_spread, old_width, self.arrival[a] - origin);
             let remaining = if old_t.is_infinite() {
                 1.0
             } else if self.source[b] == a as u32 && self.tentative[b].is_finite() {
-                ((self.tentative[b] - now) / old_t).clamp(0.0, 1.0)
+                let left = self.accel_distance(age_now, self.tentative[b] - origin);
+                (left / old_t).clamp(0.0, 1.0)
             } else {
-                (1.0 - (now - self.arrival[a]) / old_t).clamp(0.0, 1.0)
+                let done = self.accel_distance(self.arrival[a] - origin, age_now);
+                (1.0 - done / old_t).clamp(0.0, 1.0)
             };
-            let cand = now + remaining * new_t;
+            let cand = now + self.accelerated(remaining * new_t, age_now);
             if cand < best.0 {
                 best = (cand, a as u32);
             }

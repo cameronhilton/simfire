@@ -345,7 +345,7 @@ struct PySimulation(Simulation);
 #[pymethods]
 impl PySimulation {
     #[new]
-    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0))]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         landscape: &PyLandscape,
@@ -368,6 +368,7 @@ impl PySimulation {
         ember_rate: f64,
         ember_spread_deg: f64,
         spot_delay: f64,
+        acceleration: f64,
     ) -> PyResult<Self> {
         let weather = make_weather(
             &landscape.0,
@@ -392,6 +393,7 @@ impl PySimulation {
             ember_rate,
             ember_spread_deg,
             spot_delay,
+            acceleration,
         };
         Ok(Self(Simulation::new(landscape.0.clone(), weather, config)))
     }

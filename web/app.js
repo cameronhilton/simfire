@@ -223,6 +223,7 @@ function resetSimulation() {
   state.sim = new Simulation(state.engine, state.land, weather(), {
     spotting: $("spotting").checked,
     crownFire: $("crown").checked,
+    acceleration: $("accel").checked,
     seed: +$("seed").value,
   });
   const ig = state.meta.ignition;

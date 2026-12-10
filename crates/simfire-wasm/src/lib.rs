@@ -149,6 +149,7 @@ pub unsafe extern "C" fn sim_new(
     spotting: u32,
     crown_fire: u32,
     seed: u32,
+    acceleration: f64,
 ) -> *mut Simulation {
     let weather = unsafe {
         make_weather(
@@ -163,6 +164,7 @@ pub unsafe extern "C" fn sim_new(
         spotting: spotting != 0,
         crown_fire: crown_fire != 0,
         seed: seed as u64,
+        acceleration: acceleration.max(0.0),
         ..Default::default()
     };
     let land = unsafe { (*land).0.clone() };
@@ -495,7 +497,7 @@ mod tests {
             let land = landscape_procedural(64, 48, 1, 600.0);
             assert_eq!((landscape_width(land), landscape_height(land)), (64, 48));
             let m = [0.06, 0.07, 0.08, 0.6, 0.9];
-            let sim = sim_new(land, 5.0, 270.0, m.as_ptr(), 25.0, 1.0, 1, 1, 0);
+            let sim = sim_new(land, 5.0, 270.0, m.as_ptr(), 25.0, 1.0, 1, 1, 0, 0.115);
             let r = renderer_new(land);
             // Find a burnable cell near the middle and burn for an hour.
             let lit = (20..44).any(|x| sim_ignite(sim, x, 24) == 1);

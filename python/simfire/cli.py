@@ -60,6 +60,7 @@ def _run(args: argparse.Namespace) -> int:
         air_temperature=args.air_temp,
         spotting=not args.no_spotting,
         crown_fire=not args.no_crown_fire,
+        acceleration=0.0 if args.no_acceleration else 0.115,
         foliar_moisture=args.foliar_moisture / 100,
         seed=args.seed,
     )
@@ -120,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--air-temp", type=float, default=25.0, help="air temperature, °C")
     r.add_argument("--no-spotting", action="store_true", help="disable ember spotting")
     r.add_argument("--no-crown-fire", action="store_true", help="keep fire on the surface")
+    r.add_argument("--no-acceleration", action="store_true", help="new fires start at full rate")
     r.add_argument("--foliar-moisture", type=float, default=100.0, help="foliar moisture, %%")
     r.add_argument("--hours", type=float, default=6.0)
     r.add_argument("--frame-minutes", type=float, default=10.0)

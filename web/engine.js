@@ -99,7 +99,7 @@ export class Landscape {
 
 /** Weather: { windMph, windFrom, moisture: [5], airTemp °C, foliar fraction }. */
 export class Simulation {
-  constructor(engine, landscape, weather, { spotting = true, crownFire = true, seed = 0 } = {}) {
+  constructor(engine, landscape, weather, { spotting = true, crownFire = true, acceleration = true, seed = 0 } = {}) {
     this.engine = engine;
     this.landscape = landscape;
     const m = new Float64Array(weather.moisture);
@@ -114,6 +114,7 @@ export class Simulation {
         spotting ? 1 : 0,
         crownFire ? 1 : 0,
         seed >>> 0,
+        acceleration ? 0.115 : 0,
       ),
     );
   }
