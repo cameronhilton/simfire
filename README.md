@@ -62,6 +62,18 @@ uv run simfire run --scenario scenarios/julian --ignite-lonlat=-116.585,33.095 \
     --wind-mph 25 --wind-from 45 --moisture very-dry --hours 8 --out julian.gif
 ```
 
+In the browser (the same engine compiled to WebAssembly, ~180 KB, no dependencies):
+
+```bash
+tools/build_web.sh                                   # needs: rustup target add wasm32-unknown-unknown
+uv run simfire export-web --scenario scenarios/julian --ignite-lonlat=-116.585,33.095
+python -m http.server -d web 8000                    # open http://localhost:8000
+```
+
+Click to ignite, drag to cut dozer or hand lines, lay wet lines or drop retardant, steer the
+wind with the compass, and use Snapshot/Restore to try a different plan from the same moment.
+Procedural landscapes work without any exported data.
+
 From Python:
 
 ```python
@@ -91,6 +103,8 @@ with the meteorological "from" direction. Row 0 is north.
 |---|---|
 | `crates/simfire-core` | Rust engine: fuels, surface fire, landscape, spread, procedural terrain |
 | `crates/simfire-py` | PyO3 bindings (`simfire._core`) |
+| `crates/simfire-wasm` | C-ABI WebAssembly build of the engine and renderer for `web/` |
+| `web` | Browser viewer (vanilla JS, no build step beyond `tools/build_web.sh`) |
 | `python/simfire` | Python API: scenarios, LANDFIRE client, rendering, CLI |
 | `tools/behave_oracle` | Generates the BehavePlus reference data used by the parity test |
 | `docs/PLAN.md` | Modernization plan and roadmap |
@@ -105,7 +119,7 @@ uv run pytest -m network  # live LANDFIRE test
 
 ## Roadmap
 
-Next up: a browser viewer (WebAssembly + MapLibre), Gymnasium
+Next up: Gymnasium
 and PettingZoo environments with PPO baselines (replacing SimHarness), historical fire replay
 (BurnMD, WFIGS) and calibration. See [docs/PLAN.md](docs/PLAN.md).
 
