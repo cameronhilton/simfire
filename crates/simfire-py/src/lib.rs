@@ -384,8 +384,6 @@ fn make_weather(
     })
 }
 
-/// A fire spread simulation. Times are minutes; wind is 20-ft open wind in m/s with the
-/// meteorological "from" direction in degrees.
 /// (speed, direction) grids.
 type WindArrays<'py> = (Bound<'py, PyArray2<f32>>, Bound<'py, PyArray2<f32>>);
 
@@ -468,6 +466,8 @@ impl PyTerrainWind {
     }
 }
 
+/// A fire spread simulation. Times are minutes; wind is 20-ft open wind in m/s with the
+/// meteorological "from" direction in degrees.
 #[pyclass(name = "Simulation", module = "simfire._core", from_py_object)]
 #[derive(Clone)]
 struct PySimulation(Simulation);

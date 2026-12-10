@@ -315,3 +315,12 @@ def test_results_converge_across_cell_sizes(fuel):
         assert abs(head - sim.rate_of_spread[cy, cx] * 45) <= cs
         areas.append(sim.burned_area_ha)
     assert max(areas) / min(areas) < 1.03, areas
+
+
+def test_core_classes_have_docstrings():
+    # A Rust item inserted between a doc comment and its #[pyclass] silently drops the doc.
+    from simfire import _core
+
+    for cls in (_core.Simulation, _core.TerrainWind):
+        assert cls.__doc__ and cls.__doc__.strip(), cls.__name__
+    assert "fire spread simulation" in _core.Simulation.__doc__
