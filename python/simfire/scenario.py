@@ -192,6 +192,45 @@ class Scenario:
             land, meta["name"], meta.get("crs"), tuple(t) if t else None, meta.get("metadata", {})
         )
 
+    def export_web(self, directory: str | Path, *, ignition: tuple[int, int] | None = None) -> Path:
+        """Write the scenario for the browser viewer (``web/``) and list it in ``index.json``.
+
+        Writes ``<name>.bin`` (fuel as uint8 padded to 4 bytes, then elevation, canopy cover,
+        canopy height, canopy base height and canopy bulk density as little-endian float32)
+        and ``<name>.json`` (shape, cell size, corner coordinates, suggested ignition).
+        """
+        d = Path(directory)
+        d.mkdir(parents=True, exist_ok=True)
+        land = self.landscape
+        h, w = land.shape
+        fuel = np.zeros(-(-h * w // 4) * 4, np.uint8)
+        fuel[: h * w] = land.fuel.ravel()
+        layers = [getattr(land, b).astype("<f4").ravel() for b in BANDS[1:]]
+        (d / f"{self.name}.bin").write_bytes(fuel.tobytes() + b"".join(a.tobytes() for a in layers))
+        corners = None
+        if self.crs and self.transform:
+            # Outer corners NW, NE, SE, SW as (lon, lat).
+            corners = [
+                self.cell_to_lonlat(x - 0.5, y - 0.5) for x, y in ((0, 0), (w, 0), (w, h), (0, h))
+            ]
+        meta = {
+            "format": "simfire-web/1",
+            "name": self.name,
+            "width": w,
+            "height": h,
+            "cell_size": land.cell_size,
+            "corners": corners,
+            "ignition": list(ignition) if ignition else None,
+        }
+        (d / f"{self.name}.json").write_text(json.dumps(meta, indent=2))
+        index_path = d / "index.json"
+        index = json.loads(index_path.read_text()) if index_path.exists() else []
+        index = [e for e in index if e.get("name") != self.name] + [
+            {"name": self.name, "width": w, "height": h}
+        ]
+        index_path.write_text(json.dumps(index, indent=2))
+        return d / f"{self.name}.json"
+
     # ---- georeferencing ---------------------------------------------------------------
 
     def _transformer(self, inverse: bool):

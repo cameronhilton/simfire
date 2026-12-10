@@ -264,6 +264,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simfire-wasm"
+version = "3.0.0-alpha.1"
+dependencies = [
+ "simfire-core",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

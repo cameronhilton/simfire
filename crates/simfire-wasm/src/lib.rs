@@ -1,0 +1,522 @@
+//! SimFire for the browser: a small C-ABI over `simfire-core` plus a raster renderer.
+//!
+//! Build with `tools/build_web.sh` (target `wasm32-unknown-unknown`). JavaScript owns the
+//! handles returned here and must free each exactly once. Pointer arguments must point
+//! into this module's memory (allocate with [`alloc`]) and be valid for the stated length.
+//! The colors match `python/simfire/viz.py`.
+#![allow(clippy::missing_safety_doc)]
+
+use std::sync::Arc;
+
+use simfire_core::procgen::{ProcgenParams, generate};
+use simfire_core::{FuelCatalog, Landscape, Moisture, SimConfig, Simulation, Treatment, Weather};
+
+// ---- memory ---------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub extern "C" fn alloc(len: usize) -> *mut u8 {
+    let mut v = Vec::<u8>::with_capacity(len.max(1));
+    let p = v.as_mut_ptr();
+    std::mem::forget(v);
+    p
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
+    unsafe { drop(Vec::from_raw_parts(ptr, 0, len.max(1))) };
+}
+
+unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
+// ---- landscapes -----------------------------------------------------------------------
+
+/// A shared landscape handle.
+pub struct Land(Arc<Landscape>);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn landscape_procedural(
+    width: u32,
+    height: u32,
+    seed: u32,
+    relief: f64,
+) -> *mut Land {
+    let p = ProcgenParams {
+        width: width.max(8) as usize,
+        height: height.max(8) as usize,
+        seed: seed as u64,
+        relief,
+        ..Default::default()
+    };
+    Box::into_raw(Box::new(Land(Arc::new(generate(&p)))))
+}
+
+/// Build a landscape from row-major layers; the float layers may be null (zeros).
+/// Returns null if the layers are invalid.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn landscape_new(
+    width: u32,
+    height: u32,
+    cell_size: f64,
+    fuel: *const u8,
+    elevation: *const f32,
+    canopy_cover: *const f32,
+    canopy_height: *const f32,
+    canopy_base_height: *const f32,
+    canopy_bulk_density: *const f32,
+) -> *mut Land {
+    let n = width as usize * height as usize;
+    let layer = |p: *const f32| unsafe {
+        let s = slice(p, n);
+        if s.is_empty() {
+            vec![0.0; n]
+        } else {
+            s.to_vec()
+        }
+    };
+    let fuel = unsafe { slice(fuel, n) }.to_vec();
+    let land = Landscape::new(
+        width as usize,
+        height as usize,
+        cell_size,
+        fuel,
+        layer(elevation),
+        Some(layer(canopy_cover)),
+        Some(layer(canopy_height)),
+    )
+    .and_then(|l| l.with_crown_fuels(layer(canopy_base_height), layer(canopy_bulk_density)));
+    match land {
+        Ok(l) => Box::into_raw(Box::new(Land(Arc::new(l)))),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn landscape_free(land: *mut Land) {
+    if !land.is_null() {
+        unsafe { drop(Box::from_raw(land)) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn landscape_width(land: *const Land) -> u32 {
+    unsafe { (*land).0.width() as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn landscape_height(land: *const Land) -> u32 {
+    unsafe { (*land).0.height() as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn landscape_cell_size(land: *const Land) -> f64 {
+    unsafe { (*land).0.cell_size() }
+}
+
+/// Writes the fuel model's "CODE: name" as UTF-8 into `out` (up to `cap` bytes); returns
+/// the length written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fuel_label(number: u32, out: *mut u8, cap: usize) -> usize {
+    let label = match u8::try_from(number)
+        .ok()
+        .and_then(|n| FuelCatalog::standard().get(n).copied())
+    {
+        Some(fm) => format!("{}: {}", fm.code, fm.name),
+        None => format!("fuel {number}"),
+    };
+    let n = label.len().min(cap);
+    unsafe { std::ptr::copy_nonoverlapping(label.as_ptr(), out, n) };
+    n
+}
+
+// ---- simulations ----------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn sim_new(
+    land: *const Land,
+    wind_speed: f64,
+    wind_from: f64,
+    moisture: *const f64,
+    air_temperature: f64,
+    foliar_moisture: f64,
+    spotting: u32,
+    crown_fire: u32,
+    seed: u32,
+) -> *mut Simulation {
+    let weather = unsafe {
+        make_weather(
+            wind_speed,
+            wind_from,
+            moisture,
+            air_temperature,
+            foliar_moisture,
+        )
+    };
+    let config = SimConfig {
+        spotting: spotting != 0,
+        crown_fire: crown_fire != 0,
+        seed: seed as u64,
+        ..Default::default()
+    };
+    let land = unsafe { (*land).0.clone() };
+    Box::into_raw(Box::new(Simulation::new(land, weather, config)))
+}
+
+/// `moisture` points at 5 fractions: 1-h, 10-h, 100-h dead, live herb, live woody.
+unsafe fn make_weather(
+    wind_speed: f64,
+    wind_from: f64,
+    moisture: *const f64,
+    air_temperature: f64,
+    foliar_moisture: f64,
+) -> Weather {
+    let m = unsafe { slice(moisture, 5) };
+    let moisture = if m.len() == 5 {
+        Moisture::new(m[0], m[1], m[2], m[3], m[4])
+    } else {
+        Moisture::DRY
+    };
+    Weather {
+        wind_speed: wind_speed.max(0.0),
+        wind_from,
+        moisture,
+        air_temperature,
+        foliar_moisture,
+        wind_grid: None,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_free(sim: *mut Simulation) {
+    if !sim.is_null() {
+        unsafe { drop(Box::from_raw(sim)) };
+    }
+}
+
+/// An independent copy (for what-if branches).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_clone(sim: *const Simulation) -> *mut Simulation {
+    Box::into_raw(Box::new(unsafe { (*sim).clone() }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_set_weather(
+    sim: *mut Simulation,
+    wind_speed: f64,
+    wind_from: f64,
+    moisture: *const f64,
+    air_temperature: f64,
+    foliar_moisture: f64,
+) {
+    let w = unsafe {
+        make_weather(
+            wind_speed,
+            wind_from,
+            moisture,
+            air_temperature,
+            foliar_moisture,
+        )
+    };
+    unsafe { (*sim).set_weather(w) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_ignite(sim: *mut Simulation, x: u32, y: u32) -> u32 {
+    unsafe { (*sim).ignite(x as usize, y as usize) as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_advance(sim: *mut Simulation, minutes: f64) {
+    unsafe { (*sim).advance(minutes) };
+}
+
+/// Treat `n` cells given as (x, y) u32 pairs. `kind`: 1 handline, 2 wetline,
+/// 3 retardant, 4 dozer line.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_apply_treatment(
+    sim: *mut Simulation,
+    xy: *const u32,
+    n: usize,
+    kind: u32,
+) {
+    let Some(kind) = u8::try_from(kind).ok().and_then(Treatment::from_u8) else {
+        return;
+    };
+    let (pairs, _) = unsafe { slice(xy, 2 * n) }.as_chunks::<2>();
+    let cells: Vec<(usize, usize)> = pairs
+        .iter()
+        .map(|&[x, y]| (x as usize, y as usize))
+        .collect();
+    unsafe { (*sim).apply_treatment(&cells, kind) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_time(sim: *const Simulation) -> f64 {
+    unsafe { (*sim).time() }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_burned_area_ha(sim: *const Simulation) -> f64 {
+    unsafe { (*sim).burned_area_m2() / 1e4 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_spot_fires(sim: *const Simulation) -> u32 {
+    unsafe { (*sim).spot_fires() as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_is_extinguished(sim: *const Simulation) -> u32 {
+    unsafe { (*sim).is_extinguished() as u32 }
+}
+
+/// Count of burned cells that torched (`state` 1) or crowned (`state` 2).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_crown_cells(sim: *const Simulation, state: u32) -> u32 {
+    unsafe { (*sim).crown_state() }
+        .iter()
+        .filter(|&&s| s as u32 == state)
+        .count() as u32
+}
+
+/// Writes 10 values describing cell (x, y) into `out`: fuel model, elevation m, slope
+/// degrees, canopy cover, canopy base height m, arrival min (inf if unburned), flame
+/// length m, fireline intensity kW/m, crown state, treatment.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_cell_info(sim: *const Simulation, x: u32, y: u32, out: *mut f64) {
+    let sim = unsafe { &*sim };
+    let land = sim.landscape();
+    if x as usize >= land.width() || y as usize >= land.height() {
+        return;
+    }
+    let i = land.index(x as usize, y as usize);
+    let v = [
+        land.fuel()[i] as f64,
+        land.elevation()[i] as f64,
+        (land.tan_slope()[i] as f64).atan().to_degrees(),
+        land.canopy_cover()[i] as f64,
+        land.canopy_base_height()[i] as f64,
+        sim.arrival()[i],
+        sim.flame_length()[i] as f64,
+        sim.fireline_intensity()[i] as f64,
+        sim.crown_state()[i] as f64,
+        sim.treatment()[i] as f64,
+    ];
+    unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len()) };
+}
+
+// ---- rendering ------------------------------------------------------------------------
+
+/// Cached landscape colors and hillshade, plus an RGBA frame buffer.
+pub struct Renderer {
+    width: usize,
+    base: Vec<[f32; 3]>,
+    shade: Vec<f32>,
+    frame: Vec<u8>,
+}
+
+const FIRE_RAMP: [[f32; 3]; 5] = [
+    [255.0, 250.0, 200.0],
+    [255.0, 214.0, 90.0],
+    [255.0, 140.0, 30.0],
+    [220.0, 60.0, 20.0],
+    [120.0, 24.0, 12.0],
+];
+const CHAR: [f32; 3] = [44.0, 38.0, 36.0];
+const EMBER_GLOW: [f32; 3] = [150.0, 40.0, 15.0];
+
+fn treatment_color(t: u8) -> Option<[u8; 3]> {
+    Some(match t {
+        1 => [255, 236, 160],
+        2 => [70, 160, 255],
+        3 => [220, 40, 120],
+        4 => [255, 255, 255],
+        _ => return None,
+    })
+}
+
+/// Fuel model -> color, as `viz.fuel_palette()`.
+fn fuel_palette() -> [[f32; 3]; 256] {
+    const FAMILIES: [(u8, u8, [f32; 3]); 10] = [
+        (1, 3, [201.0, 196.0, 120.0]),
+        (4, 7, [128.0, 136.0, 76.0]),
+        (8, 10, [64.0, 104.0, 66.0]),
+        (11, 13, [139.0, 112.0, 80.0]),
+        (101, 109, [206.0, 198.0, 118.0]),
+        (121, 124, [176.0, 172.0, 98.0]),
+        (141, 149, [122.0, 132.0, 72.0]),
+        (161, 165, [84.0, 118.0, 72.0]),
+        (181, 189, [58.0, 98.0, 62.0]),
+        (201, 204, [136.0, 104.0, 74.0]),
+    ];
+    let mut lut = [[70.0; 3]; 256];
+    for (lo, hi, color) in FAMILIES {
+        let n = (hi - lo + 1) as f32;
+        for code in lo..=hi {
+            let k = (code - lo) as f32;
+            let shade = 1.08 - 0.16 * (k / (n - 1.0).max(1.0));
+            lut[code as usize] = color.map(|c| (c * shade).clamp(0.0, 255.0).floor());
+        }
+    }
+    for (code, color) in [
+        (0, [70.0, 70.0, 70.0]),
+        (91, [96.0, 96.0, 102.0]),
+        (92, [236.0, 240.0, 246.0]),
+        (93, [196.0, 186.0, 128.0]),
+        (98, [66.0, 108.0, 168.0]),
+        (99, [168.0, 158.0, 146.0]),
+    ] {
+        lut[code] = color;
+    }
+    lut
+}
+
+/// Lambertian hillshade in [0, 1] (light from the northwest), as `viz.hillshade()`.
+fn hillshade(land: &Landscape) -> Vec<f32> {
+    let (w, h, c) = (land.width(), land.height(), land.cell_size());
+    let z = |x: usize, y: usize| land.elevation()[y * w + x] as f64 * 1.5;
+    // np.gradient: central differences inside, one-sided at the edges.
+    let grad = |a: f64, b: f64, span: usize| (b - a) / (span as f64 * c);
+    let (az, alt) = ((360.0f64 - 315.0 + 90.0).to_radians(), 40f64.to_radians());
+    let mut out = vec![0.0; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
+            let gx = if x1 > x0 {
+                grad(z(x0, y), z(x1, y), x1 - x0)
+            } else {
+                0.0
+            };
+            let gy = if y1 > y0 {
+                grad(z(x, y0), z(x, y1), y1 - y0)
+            } else {
+                0.0
+            };
+            let slope = gx.hypot(gy).atan();
+            let aspect = (-gx).atan2(gy);
+            let s = alt.sin() * slope.cos() + alt.cos() * slope.sin() * (az - aspect).cos();
+            out[y * w + x] = s.clamp(0.0, 1.0) as f32;
+        }
+    }
+    out
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_new(land: *const Land) -> *mut Renderer {
+    let land = unsafe { &(*land).0 };
+    let lut = fuel_palette();
+    let shade = hillshade(land);
+    let base = land
+        .fuel()
+        .iter()
+        .zip(&shade)
+        .map(|(&f, &s)| lut[f as usize].map(|c| (c * (0.45 + 0.75 * s)).clamp(0.0, 255.0)))
+        .collect();
+    Box::into_raw(Box::new(Renderer {
+        width: land.width(),
+        base,
+        shade,
+        frame: vec![255; land.len() * 4],
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_free(r: *mut Renderer) {
+    if !r.is_null() {
+        unsafe { drop(Box::from_raw(r)) };
+    }
+}
+
+/// Draw the simulation into the renderer's RGBA frame and return a pointer to it
+/// (`4 * width * height` bytes, valid until the next call or `renderer_free`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_draw(
+    r: *mut Renderer,
+    sim: *const Simulation,
+    ember_minutes: f64,
+) -> *const u8 {
+    let (r, sim) = unsafe { (&mut *r, &*sim) };
+    debug_assert_eq!(r.width, sim.landscape().width());
+    let now = sim.time();
+    let state = sim.burn_state();
+    let (arrival, crown, treat) = (sim.arrival(), sim.crown_state(), sim.treatment());
+    for i in 0..r.base.len() {
+        let mut px = r.base[i];
+        let age = now - arrival[i];
+        match state[i] {
+            2 => {
+                let darken = match crown[i] {
+                    2 => 0.45,
+                    1 => 0.7,
+                    _ => 1.0,
+                };
+                let ch = CHAR.map(|c| c * (0.55 + 0.6 * r.shade[i]) * darken);
+                px = ch;
+                if age < ember_minutes * 4.0 {
+                    let k = (1.0 - (age / (ember_minutes * 4.0)).clamp(0.0, 1.0)) as f32;
+                    for c in 0..3 {
+                        px[c] = (ch[c] + k * k * EMBER_GLOW[c]).min(255.0);
+                    }
+                }
+            }
+            1 => {
+                let k = (age / ember_minutes).clamp(0.0, 1.0) as f32;
+                let idx = k * (FIRE_RAMP.len() - 1) as f32;
+                let lo = (idx.floor() as usize).min(FIRE_RAMP.len() - 1);
+                let hi = (lo + 1).min(FIRE_RAMP.len() - 1);
+                let t = idx - lo as f32;
+                for c in 0..3 {
+                    px[c] = FIRE_RAMP[lo][c] * (1.0 - t) + FIRE_RAMP[hi][c] * t;
+                }
+            }
+            _ => {}
+        }
+        let rgb = treatment_color(treat[i]).unwrap_or(px.map(|c| c as u8));
+        r.frame[4 * i..4 * i + 3].copy_from_slice(&rgb);
+    }
+    r.frame.as_ptr()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c_api_round_trip() {
+        unsafe {
+            let land = landscape_procedural(64, 48, 1, 600.0);
+            assert_eq!((landscape_width(land), landscape_height(land)), (64, 48));
+            let m = [0.06, 0.07, 0.08, 0.6, 0.9];
+            let sim = sim_new(land, 5.0, 270.0, m.as_ptr(), 25.0, 1.0, 1, 1, 0);
+            let r = renderer_new(land);
+            // Find a burnable cell near the middle and burn for an hour.
+            let lit = (20..44).any(|x| sim_ignite(sim, x, 24) == 1);
+            assert!(lit);
+            sim_advance(sim, 60.0);
+            assert!(sim_burned_area_ha(sim) > 0.0);
+            let branch = sim_clone(sim);
+            let line: Vec<u32> = (0..48).flat_map(|y| [50, y]).collect();
+            sim_apply_treatment(branch, line.as_ptr(), 48, 4);
+            let mut info = [0.0; 10];
+            sim_cell_info(branch, 50, 10, info.as_mut_ptr());
+            assert_eq!(info[9], 4.0);
+            let frame = std::slice::from_raw_parts(renderer_draw(r, sim, 45.0), 64 * 48 * 4);
+            assert!(frame.chunks(4).all(|p| p[3] == 255));
+            let mut buf = [0u8; 64];
+            let n = fuel_label(102, buf.as_mut_ptr(), buf.len());
+            assert!(std::str::from_utf8(&buf[..n]).unwrap().starts_with("GR2"));
+            renderer_free(r);
+            sim_free(branch);
+            sim_free(sim);
+            landscape_free(land);
+        }
+    }
+}

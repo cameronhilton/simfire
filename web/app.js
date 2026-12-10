@@ -1,0 +1,525 @@
+// SimFire browser viewer: the Rust engine (WebAssembly) on a pan/zoom canvas.
+import { loadEngine, MOISTURE, Renderer, Simulation } from "./engine.js";
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("map");
+const ctx = canvas.getContext("2d");
+const offscreen = document.createElement("canvas");
+const offctx = offscreen.getContext("2d");
+
+const PROCEDURAL = [
+  { key: "proc:0", label: "Procedural hills (seed 0)", seed: 0, size: 384 },
+  { key: "proc:7", label: "Procedural hills (seed 7)", seed: 7, size: 384 },
+  { key: "proc:21", label: "Procedural mountains (seed 21)", seed: 21, size: 448, relief: 1100 },
+];
+const LINE_COLORS = {
+  dozer: "#ffffff",
+  handline: "#ffeca0",
+  wetline: "#46a0ff",
+  retardant: "#dc2878",
+};
+const CROWN = ["surface", "torching", "crowning"];
+const TREATMENTS = ["none", "hand line", "wet line", "retardant", "dozer line"];
+
+const state = {
+  engine: null,
+  land: null,
+  meta: null,
+  renderer: null,
+  sim: null,
+  snapshot: null,
+  playing: false,
+  tool: "ignite",
+  view: { scale: 1, ox: 0, oy: 0 },
+  stroke: null, // cells of the line being drawn
+  pan: null,
+  hover: null,
+  dirty: true,
+  weatherDirty: false,
+  weatherAppliedAt: 0,
+  fuelLabels: new Map(),
+};
+
+// ---- controls ---------------------------------------------------------------------------
+
+function weather() {
+  return {
+    windMph: +$("wind").value,
+    windFrom: +$("dir").value,
+    moisture: MOISTURE[$("moisture").value],
+    airTemp: +$("temp").value,
+    foliar: +$("foliar").value / 100,
+  };
+}
+
+function syncOutputs() {
+  $("wind-out").value = `${$("wind").value} mph`;
+  $("dir-out").value = `${$("dir").value}°`;
+  $("temp-out").value = `${$("temp").value} °C`;
+  $("foliar-out").value = `${$("foliar").value}%`;
+  drawCompass();
+}
+
+for (const id of ["wind", "dir", "moisture", "temp", "foliar"]) {
+  $(id).addEventListener("input", () => {
+    syncOutputs();
+    state.weatherDirty = true;
+  });
+}
+
+function setPlaying(on) {
+  state.playing = on;
+  $("play").textContent = on ? "Pause" : "Play";
+}
+
+$("play").onclick = () => setPlaying(!state.playing);
+$("step").onclick = () => {
+  state.sim.advance(60);
+  state.dirty = true;
+};
+$("reset").onclick = () => resetSimulation();
+$("snapshot").onclick = () => {
+  state.snapshot?.free();
+  state.snapshot = state.sim.clone();
+  $("restore").disabled = false;
+};
+$("restore").onclick = () => {
+  if (!state.snapshot) return;
+  state.sim.free();
+  state.sim = state.snapshot.clone();
+  state.weatherDirty = true; // replay the moment under the current weather controls
+  state.dirty = true;
+};
+
+function selectTool(tool) {
+  state.tool = tool;
+  for (const b of document.querySelectorAll(".tools button")) {
+    b.classList.toggle("active", b.dataset.tool === tool);
+  }
+}
+for (const b of document.querySelectorAll(".tools button")) {
+  b.onclick = () => selectTool(b.dataset.tool);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input, select")) return;
+  const tools = ["ignite", "dozer", "handline", "wetline", "retardant"];
+  if (e.key === " ") {
+    e.preventDefault();
+    setPlaying(!state.playing);
+  } else if (e.key >= "1" && e.key <= "5") selectTool(tools[+e.key - 1]);
+  else if (e.key === "r") $("reset").click();
+  else if (e.key === "s") $("snapshot").click();
+  else if (e.key === "b") $("restore").click();
+});
+
+// ---- compass ----------------------------------------------------------------------------
+
+const compass = $("compass");
+function drawCompass() {
+  const c = compass.getContext("2d");
+  const { width: w, height: h } = compass;
+  const r = w / 2 - 14;
+  c.clearRect(0, 0, w, h);
+  c.save();
+  c.translate(w / 2, h / 2);
+  c.strokeStyle = "#3a3e44";
+  c.lineWidth = 1.5;
+  c.beginPath();
+  c.arc(0, 0, r, 0, 2 * Math.PI);
+  c.stroke();
+  c.fillStyle = "#8f8c86";
+  c.font = "11px system-ui";
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  ["N", "E", "S", "W"].forEach((t, i) => {
+    const a = (i * Math.PI) / 2;
+    c.fillText(t, Math.sin(a) * (r + 9), -Math.cos(a) * (r + 9));
+  });
+  // Arrow from the upwind edge through the center, pointing downwind.
+  const from = (+$("dir").value * Math.PI) / 180;
+  const k = Math.min(1, +$("wind").value / 30);
+  const [ux, uy] = [Math.sin(from), -Math.cos(from)];
+  c.strokeStyle = c.fillStyle = "#ff8c1e";
+  c.lineWidth = 2 + 2 * k;
+  c.beginPath();
+  c.moveTo(ux * r * 0.85, uy * r * 0.85);
+  c.lineTo(-ux * r * 0.6, -uy * r * 0.6);
+  c.stroke();
+  const [tx, ty] = [-ux * r * 0.85, -uy * r * 0.85];
+  c.beginPath();
+  c.moveTo(tx, ty);
+  c.lineTo(tx + ux * 12 - uy * 7, ty + uy * 12 + ux * 7);
+  c.lineTo(tx + ux * 12 + uy * 7, ty + uy * 12 - ux * 7);
+  c.fill();
+  c.restore();
+}
+
+function compassPick(e) {
+  const rect = compass.getBoundingClientRect();
+  const x = e.clientX - rect.left - rect.width / 2;
+  const y = e.clientY - rect.top - rect.height / 2;
+  const deg = Math.round(((Math.atan2(x, -y) * 180) / Math.PI + 360) % 360);
+  $("dir").value = deg;
+  $("dir").dispatchEvent(new Event("input"));
+}
+compass.addEventListener("pointerdown", (e) => {
+  compass.setPointerCapture(e.pointerId);
+  compassPick(e);
+});
+compass.addEventListener("pointermove", (e) => {
+  if (compass.hasPointerCapture(e.pointerId)) compassPick(e);
+});
+
+// ---- scenarios --------------------------------------------------------------------------
+
+async function scenarioOptions() {
+  const select = $("scenario");
+  const add = (value, label) => select.add(new Option(label, value));
+  try {
+    const r = await fetch("scenarios/index.json");
+    if (r.ok) {
+      for (const s of await r.json()) add(`bundle:${s.name}`, `${s.name} (${s.width}×${s.height})`);
+    }
+  } catch {
+    // No exported scenarios: procedural only.
+  }
+  for (const p of PROCEDURAL) add(p.key, p.label);
+  select.onchange = () => loadScenario(select.value);
+  return select.value;
+}
+
+async function loadScenario(key) {
+  setPlaying(false);
+  for (const k of ["sim", "snapshot", "renderer", "land"]) {
+    state[k]?.free();
+    state[k] = null;
+  }
+  $("restore").disabled = true;
+  const engine = state.engine;
+  if (key.startsWith("bundle:")) {
+    const name = key.slice(7);
+    const meta = await (await fetch(`scenarios/${name}.json`)).json();
+    const buffer = await (await fetch(`scenarios/${name}.bin`)).arrayBuffer();
+    state.meta = meta;
+    state.land = engine.bundleLandscape(meta, buffer);
+  } else {
+    const p = PROCEDURAL.find((s) => s.key === key);
+    state.meta = { name: p.label, corners: null, ignition: null };
+    state.land = engine.proceduralLandscape(p.size, p.size, p.seed, p.relief ?? 600);
+  }
+  state.renderer = new Renderer(engine, state.land);
+  offscreen.width = state.land.width;
+  offscreen.height = state.land.height;
+  resetSimulation();
+  fitView();
+}
+
+function resetSimulation() {
+  state.sim?.free();
+  state.snapshot?.free();
+  state.snapshot = null;
+  $("restore").disabled = true;
+  state.sim = new Simulation(state.engine, state.land, weather(), {
+    spotting: $("spotting").checked,
+    crownFire: $("crown").checked,
+    seed: +$("seed").value,
+  });
+  const ig = state.meta.ignition;
+  if (ig) state.sim.ignite(ig[0], ig[1]);
+  setPlaying(false);
+  state.dirty = true;
+}
+
+// ---- view -------------------------------------------------------------------------------
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const { clientWidth: w, clientHeight: h } = canvas;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  state.dirty = true;
+}
+new ResizeObserver(() => {
+  const first = canvas.width === 0;
+  resize();
+  if (first && state.land) fitView();
+}).observe(canvas);
+
+function fitView() {
+  const { width: cw, height: ch } = canvas;
+  const { width: w, height: h } = state.land;
+  const scale = Math.min(cw / w, ch / h) * 0.96;
+  state.view = { scale, ox: (cw - w * scale) / 2, oy: (ch - h * scale) / 2 };
+  state.dirty = true;
+}
+
+function toCell(e) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const { scale, ox, oy } = state.view;
+  return [
+    ((e.clientX - rect.left) * dpr - ox) / scale,
+    ((e.clientY - rect.top) * dpr - oy) / scale,
+  ];
+}
+
+function clampCell([x, y]) {
+  return [
+    Math.min(state.land.width - 1, Math.max(0, x)),
+    Math.min(state.land.height - 1, Math.max(0, y)),
+  ];
+}
+
+function inside([x, y]) {
+  return x >= 0 && y >= 0 && x < state.land.width && y < state.land.height;
+}
+
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const [px, py] = [(e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr];
+  const v = state.view;
+  const k = Math.exp(-e.deltaY * 0.0015);
+  const scale = Math.min(64, Math.max(0.2, v.scale * k));
+  v.ox = px - ((px - v.ox) * scale) / v.scale;
+  v.oy = py - ((py - v.oy) * scale) / v.scale;
+  v.scale = scale;
+  state.dirty = true;
+});
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+canvas.addEventListener("pointerdown", (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  if (e.button === 2 || e.button === 1 || e.shiftKey) {
+    state.pan = { x: e.clientX, y: e.clientY, ox: state.view.ox, oy: state.view.oy };
+    return;
+  }
+  const cell = toCell(e).map(Math.floor);
+  if (state.tool !== "ignite") {
+    // Lines may start just off the map; clamp so the stroke still begins at the edge.
+    state.stroke = [clampCell(cell)];
+    return;
+  }
+  if (!inside(cell)) return;
+  if (state.sim.ignite(cell[0], cell[1])) state.dirty = true;
+  else flash(`Can't ignite here: ${fuelLabel(state.sim.cellInfo(...cell).fuel)}`);
+});
+
+canvas.addEventListener("pointermove", (e) => {
+  if (state.pan) {
+    const dpr = window.devicePixelRatio || 1;
+    state.view.ox = state.pan.ox + (e.clientX - state.pan.x) * dpr;
+    state.view.oy = state.pan.oy + (e.clientY - state.pan.y) * dpr;
+    state.dirty = true;
+    return;
+  }
+  const cell = toCell(e).map(Math.floor);
+  if (state.stroke) {
+    const last = state.stroke.at(-1);
+    const c = clampCell(cell);
+    if (c[0] !== last[0] || c[1] !== last[1]) state.stroke.push(c);
+    state.dirty = true;
+  }
+  state.hover = inside(cell) ? cell : null;
+  updateHover();
+});
+
+canvas.addEventListener("pointerleave", () => {
+  state.hover = null;
+  updateHover();
+});
+
+canvas.addEventListener("pointerup", () => {
+  state.pan = null;
+  if (!state.stroke) return;
+  const cells = rasterize(state.stroke, state.tool === "retardant" ? 1 : 0);
+  state.sim.treat(cells, state.tool);
+  state.stroke = null;
+  state.dirty = true;
+});
+
+/** Cells along a polyline (Bresenham), optionally thickened by `radius` cells. */
+function rasterize(points, radius) {
+  const seen = new Set();
+  const out = [];
+  const add = (x, y) => {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const [cx, cy] = [x + dx, y + dy];
+        if (!inside([cx, cy])) continue;
+        const k = cy * state.land.width + cx;
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push([cx, cy]);
+        }
+      }
+    }
+  };
+  let [x0, y0] = points[0];
+  add(x0, y0);
+  for (const [x1, y1] of points.slice(1)) {
+    const [dx, dy] = [Math.abs(x1 - x0), -Math.abs(y1 - y0)];
+    const [sx, sy] = [x0 < x1 ? 1 : -1, y0 < y1 ? 1 : -1];
+    let err = dx + dy;
+    while (x0 !== x1 || y0 !== y1) {
+      const e2 = 2 * err;
+      const stepX = e2 >= dy;
+      const stepY = e2 <= dx;
+      if (stepX) {
+        err += dy;
+        x0 += sx;
+      }
+      // Split diagonal steps in two so lines are 4-connected: fire can't slip through.
+      if (stepX && stepY) add(x0, y0);
+      if (stepY) {
+        err += dx;
+        y0 += sy;
+      }
+      add(x0, y0);
+    }
+  }
+  return out;
+}
+
+// ---- hover readout ----------------------------------------------------------------------
+
+function fuelLabel(n) {
+  if (!state.fuelLabels.has(n)) state.fuelLabels.set(n, state.engine.fuelLabel(n));
+  return state.fuelLabels.get(n);
+}
+
+function clock(minutes) {
+  const m = Math.floor(minutes);
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+}
+
+function lonLat(x, y) {
+  const c = state.meta.corners;
+  if (!c) return null;
+  const [u, v] = [(x + 0.5) / state.land.width, (y + 0.5) / state.land.height];
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const top = [lerp(c[0][0], c[1][0], u), lerp(c[0][1], c[1][1], u)];
+  const bottom = [lerp(c[3][0], c[2][0], u), lerp(c[3][1], c[2][1], u)];
+  return [lerp(top[0], bottom[0], v), lerp(top[1], bottom[1], v)];
+}
+
+function updateHover() {
+  const el = $("hover");
+  if (!state.hover || !state.sim) {
+    el.hidden = true;
+    return;
+  }
+  const [x, y] = state.hover;
+  const c = state.sim.cellInfo(x, y);
+  const rows = [
+    ["Fuel", fuelLabel(c.fuel)],
+    ["Elevation", `${c.elevation.toFixed(0)} m`],
+    ["Slope", `${c.slope.toFixed(0)}°`],
+  ];
+  if (c.cover > 0) rows.push(["Canopy", `${(c.cover * 100).toFixed(0)}%, base ${c.cbh.toFixed(1)} m`]);
+  if (Number.isFinite(c.arrival)) {
+    rows.push(
+      ["Burned at", clock(c.arrival)],
+      ["Flame length", `${c.flame.toFixed(1)} m`],
+      ["Intensity", `${(c.intensity / 1000).toFixed(1)} MW/m`],
+      ["Fire type", CROWN[c.crown]],
+    );
+  }
+  if (c.treatment > 0) rows.push(["Treatment", TREATMENTS[c.treatment]]);
+  const ll = lonLat(x, y);
+  rows.push(["Cell", ll ? `${ll[1].toFixed(4)}, ${ll[0].toFixed(4)}` : `${x}, ${y}`]);
+  const dl = document.createElement("dl");
+  for (const [k, v] of rows) {
+    const dt = document.createElement("dt");
+    const dd = document.createElement("dd");
+    dt.textContent = k;
+    dd.textContent = v;
+    dl.append(dt, dd);
+  }
+  el.replaceChildren(dl);
+  el.hidden = false;
+}
+
+let flashTimer = 0;
+function flash(text) {
+  const el = $("hover");
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(updateHover, 1500);
+}
+
+// ---- render loop ------------------------------------------------------------------------
+
+function render() {
+  const { scale, ox, oy } = state.view;
+  offctx.putImageData(state.renderer.draw(state.sim), 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#0b0c0d";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = scale < 1;
+  ctx.setTransform(scale, 0, 0, scale, ox, oy);
+  ctx.drawImage(offscreen, 0, 0);
+  if (state.stroke) {
+    ctx.strokeStyle = LINE_COLORS[state.tool];
+    ctx.lineWidth = state.tool === "retardant" ? 3 : 1;
+    ctx.globalAlpha = 0.8;
+    ctx.beginPath();
+    state.stroke.forEach(([x, y], i) => ctx[i ? "lineTo" : "moveTo"](x + 0.5, y + 0.5));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  const s = state.sim.stats();
+  $("stat-time").textContent = clock(s.time);
+  $("stat-area").textContent = Math.round(s.areaHa).toLocaleString();
+  $("stat-spots").textContent = s.spotFires.toLocaleString();
+  $("stat-crown").textContent = `${(((s.crowning + s.torching) * state.land.cellSize ** 2) / 1e4).toFixed(0)} ha`;
+  $("stat-out").hidden = !(s.out && s.areaHa > 0);
+  if (state.hover) updateHover();
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (state.sim) {
+    // Recomputing spread for every cell takes ~100+ ms on big scenarios: rate-limit it
+    // while a slider is being dragged.
+    if (state.weatherDirty && now - state.weatherAppliedAt > 250) {
+      state.sim.setWeather(weather());
+      state.weatherDirty = false;
+      state.weatherAppliedAt = now;
+    }
+    if (state.playing) {
+      state.sim.advance(dt * +$("speed").value);
+      state.dirty = true;
+    }
+    if (state.dirty) {
+      render();
+      state.dirty = false;
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---- start ------------------------------------------------------------------------------
+
+// Exposed for the browser console and automated checks.
+window.simfire = state;
+
+async function main() {
+  syncOutputs();
+  try {
+    state.engine = await loadEngine("simfire.wasm");
+    await loadScenario(await scenarioOptions());
+  } catch (err) {
+    $("error").textContent = `Failed to start: ${err.message}`;
+    $("error").hidden = false;
+    throw err;
+  }
+  requestAnimationFrame(frame);
+}
+
+main();

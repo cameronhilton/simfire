@@ -85,6 +85,16 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _export_web(args: argparse.Namespace) -> int:
+    from simfire.scenario import Scenario
+
+    scn = Scenario.load(args.scenario)
+    ignition = _ignition(scn, args) if (args.ignite or args.ignite_lonlat) else None
+    path = scn.export_web(args.out, ignition=ignition)
+    print(f"{scn.name}: {scn.landscape.width}x{scn.landscape.height} -> {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="simfire", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -116,6 +126,14 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--scale", type=int, default=2)
     r.add_argument("--out", default="fire.gif")
     r.set_defaults(func=_run)
+
+    e = sub.add_parser("export-web", help="export a scenario for the browser viewer (web/)")
+    e.add_argument("--scenario", required=True, help="scenario directory")
+    eg = e.add_mutually_exclusive_group()
+    eg.add_argument("--ignite", help="suggested ignition cell as x,y")
+    eg.add_argument("--ignite-lonlat", help="suggested ignition point as lon,lat")
+    e.add_argument("--out", default="web/scenarios", help="viewer scenario directory")
+    e.set_defaults(func=_export_web)
 
     args = p.parse_args(argv)
     return args.func(args)

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SimFire</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>SimFire</h1>
+      <select id="scenario" aria-label="Scenario"></select>
+      <div class="stats" aria-live="polite">
+        <span><b id="stat-time">0:00</b> elapsed</span>
+        <span><b id="stat-area">0</b> ha</span>
+        <span><b id="stat-spots">0</b> spot fires</span>
+        <span><b id="stat-crown">0</b> crown fire</span>
+        <span id="stat-out" hidden>out</span>
+      </div>
+    </header>
+
+    <main>
+      <aside>
+        <section>
+          <h2>Time</h2>
+          <div class="row">
+            <button id="play" class="primary" title="Play / pause (space)">Play</button>
+            <button id="step" title="Advance one hour">+1 h</button>
+            <button id="reset" title="Clear the fire and lines (r)">Reset</button>
+          </div>
+          <label>Speed
+            <select id="speed">
+              <option value="5">5 min / s</option>
+              <option value="15">15 min / s</option>
+              <option value="30" selected>30 min / s</option>
+              <option value="60">1 h / s</option>
+              <option value="180">3 h / s</option>
+            </select>
+          </label>
+          <div class="row">
+            <button id="snapshot" title="Save this moment (s)">Snapshot</button>
+            <button id="restore" title="Return to the snapshot (b)" disabled>Restore</button>
+          </div>
+        </section>
+
+        <section>
+          <h2>Tools</h2>
+          <div class="tools" role="radiogroup">
+            <button data-tool="ignite" class="active" title="Click to ignite (1)">Ignite</button>
+            <button data-tool="dozer" title="Drag a dozer line, 4 m (2)">Dozer</button>
+            <button data-tool="handline" title="Drag a hand line, 1 m (3)">Hand line</button>
+            <button data-tool="wetline" title="Drag a wet line (4)">Wet line</button>
+            <button data-tool="retardant" title="Drag a 3-cell retardant drop (5)">Retardant</button>
+          </div>
+          <p class="hint">Scroll to zoom, right-drag or shift-drag to pan.</p>
+        </section>
+
+        <section>
+          <h2>Weather</h2>
+          <div class="wind">
+            <canvas id="compass" width="112" height="112" aria-label="Wind direction"></canvas>
+            <div>
+              <label>Wind <output id="wind-out">15 mph</output>
+                <input id="wind" type="range" min="0" max="50" value="15" />
+              </label>
+              <label>From <output id="dir-out">270°</output>
+                <input id="dir" type="range" min="0" max="359" value="270" />
+              </label>
+            </div>
+          </div>
+          <label>Fuel moisture
+            <select id="moisture">
+              <option>very dry</option>
+              <option selected>dry</option>
+              <option>moderate</option>
+              <option>wet</option>
+            </select>
+          </label>
+          <label>Air temperature <output id="temp-out">25 °C</output>
+            <input id="temp" type="range" min="0" max="45" value="25" />
+          </label>
+          <label>Foliar moisture <output id="foliar-out">100%</output>
+            <input id="foliar" type="range" min="70" max="140" value="100" />
+          </label>
+        </section>
+
+        <section>
+          <h2>Model <small>(applies on reset)</small></h2>
+          <label class="check"><input id="spotting" type="checkbox" checked /> Ember spotting</label>
+          <label class="check"><input id="crown" type="checkbox" checked /> Crown fire</label>
+          <label>Seed <input id="seed" type="number" min="0" value="0" /></label>
+        </section>
+      </aside>
+
+      <div id="view">
+        <canvas id="map"></canvas>
+        <div id="hover" hidden></div>
+        <div id="legend">
+          <span><i style="background: #ffd65a"></i>Flaming front</span>
+          <span><i style="background: #2c2624"></i>Burned</span>
+          <span><i style="background: #141110"></i>Crowned</span>
+          <span><i style="background: #fff"></i>Dozer</span>
+          <span><i style="background: #ffeca0"></i>Hand line</span>
+          <span><i style="background: #46a0ff"></i>Wet line</span>
+          <span><i style="background: #dc2878"></i>Retardant</span>
+        </div>
+        <div id="error" hidden></div>
+      </div>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

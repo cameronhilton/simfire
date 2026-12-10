@@ -1,0 +1,213 @@
+// Thin wrapper over the simfire-wasm C ABI (crates/simfire-wasm/src/lib.rs).
+// Every handle returned here must be freed exactly once.
+
+export const MOISTURE = {
+  "very dry": [0.03, 0.04, 0.05, 0.3, 0.6],
+  dry: [0.06, 0.07, 0.08, 0.6, 0.9],
+  moderate: [0.09, 0.1, 0.11, 0.9, 1.2],
+  wet: [0.12, 0.13, 0.14, 1.2, 1.5],
+};
+
+export const TREATMENT = { handline: 1, wetline: 2, retardant: 3, dozer: 4 };
+
+export async function loadEngine(url = "simfire.wasm") {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status} (run tools/build_web.sh)`);
+  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+  return new Engine(instance.exports);
+}
+
+export class Engine {
+  constructor(exports) {
+    this.x = exports;
+  }
+
+  // Views must be recreated after any call that may grow memory.
+  bytes() {
+    return new Uint8Array(this.x.memory.buffer);
+  }
+
+  /** Copy a typed array into wasm memory; returns [ptr, byteLength]. */
+  copyIn(array) {
+    const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+    const ptr = this.x.alloc(bytes.length);
+    this.bytes().set(bytes, ptr);
+    return [ptr, bytes.length];
+  }
+
+  withBuffer(array, fn) {
+    const [ptr, len] = this.copyIn(array);
+    try {
+      return fn(ptr);
+    } finally {
+      this.x.dealloc(ptr, len);
+    }
+  }
+
+  proceduralLandscape(width, height, seed, relief = 600) {
+    return new Landscape(this, this.x.landscape_procedural(width, height, seed, relief));
+  }
+
+  /** Build a landscape from a `simfire export-web` bundle (meta JSON + ArrayBuffer). */
+  bundleLandscape(meta, buffer) {
+    const n = meta.width * meta.height;
+    const fuelBytes = Math.ceil(n / 4) * 4;
+    const fuel = new Uint8Array(buffer, 0, n);
+    const layer = (k) => new Float32Array(buffer, fuelBytes + k * n * 4, n);
+    const ptrs = [fuel, ...[0, 1, 2, 3, 4].map(layer)].map((a) => this.copyIn(a));
+    try {
+      const handle = this.x.landscape_new(
+        meta.width,
+        meta.height,
+        meta.cell_size,
+        ...ptrs.map(([p]) => p),
+      );
+      if (!handle) throw new Error(`${meta.name}: invalid landscape layers`);
+      return new Landscape(this, handle);
+    } finally {
+      for (const [p, len] of ptrs) this.x.dealloc(p, len);
+    }
+  }
+
+  fuelLabel(number) {
+    const cap = 96;
+    const ptr = this.x.alloc(cap);
+    try {
+      const len = this.x.fuel_label(number, ptr, cap);
+      return new TextDecoder().decode(this.bytes().slice(ptr, ptr + len));
+    } finally {
+      this.x.dealloc(ptr, cap);
+    }
+  }
+}
+
+export class Landscape {
+  constructor(engine, handle) {
+    this.engine = engine;
+    this.handle = handle;
+    const x = engine.x;
+    this.width = x.landscape_width(handle);
+    this.height = x.landscape_height(handle);
+    this.cellSize = x.landscape_cell_size(handle);
+  }
+
+  free() {
+    this.engine.x.landscape_free(this.handle);
+    this.handle = 0;
+  }
+}
+
+/** Weather: { windMph, windFrom, moisture: [5], airTemp °C, foliar fraction }. */
+export class Simulation {
+  constructor(engine, landscape, weather, { spotting = true, crownFire = true, seed = 0 } = {}) {
+    this.engine = engine;
+    this.landscape = landscape;
+    const m = new Float64Array(weather.moisture);
+    this.handle = engine.withBuffer(m, (mp) =>
+      engine.x.sim_new(
+        landscape.handle,
+        weather.windMph * 0.44704,
+        weather.windFrom,
+        mp,
+        weather.airTemp,
+        weather.foliar,
+        spotting ? 1 : 0,
+        crownFire ? 1 : 0,
+        seed >>> 0,
+      ),
+    );
+  }
+
+  static fromHandle(engine, landscape, handle) {
+    const s = Object.create(Simulation.prototype);
+    Object.assign(s, { engine, landscape, handle });
+    return s;
+  }
+
+  clone() {
+    return Simulation.fromHandle(this.engine, this.landscape, this.engine.x.sim_clone(this.handle));
+  }
+
+  free() {
+    this.engine.x.sim_free(this.handle);
+    this.handle = 0;
+  }
+
+  setWeather(w) {
+    const e = this.engine;
+    e.withBuffer(new Float64Array(w.moisture), (mp) =>
+      e.x.sim_set_weather(this.handle, w.windMph * 0.44704, w.windFrom, mp, w.airTemp, w.foliar),
+    );
+  }
+
+  ignite(x, y) {
+    return this.engine.x.sim_ignite(this.handle, x, y) === 1;
+  }
+
+  advance(minutes) {
+    this.engine.x.sim_advance(this.handle, minutes);
+  }
+
+  treat(cells, kind) {
+    if (!cells.length) return;
+    const xy = new Uint32Array(cells.length * 2);
+    cells.forEach(([x, y], i) => {
+      xy[2 * i] = x;
+      xy[2 * i + 1] = y;
+    });
+    this.engine.withBuffer(xy, (p) =>
+      this.engine.x.sim_apply_treatment(this.handle, p, cells.length, TREATMENT[kind]),
+    );
+  }
+
+  get time() {
+    return this.engine.x.sim_time(this.handle);
+  }
+
+  stats() {
+    const x = this.engine.x;
+    const h = this.handle;
+    return {
+      time: x.sim_time(h),
+      areaHa: x.sim_burned_area_ha(h),
+      spotFires: x.sim_spot_fires(h),
+      torching: x.sim_crown_cells(h, 1),
+      crowning: x.sim_crown_cells(h, 2),
+      out: x.sim_is_extinguished(h) === 1,
+    };
+  }
+
+  cellInfo(cx, cy) {
+    const e = this.engine;
+    const ptr = e.x.alloc(80);
+    try {
+      e.x.sim_cell_info(this.handle, cx, cy, ptr);
+      const v = new Float64Array(e.x.memory.buffer, ptr, 10);
+      const [fuel, elevation, slope, cover, cbh, arrival, flame, intensity, crown, treatment] = v;
+      return { fuel, elevation, slope, cover, cbh, arrival, flame, intensity, crown, treatment };
+    } finally {
+      e.x.dealloc(ptr, 80);
+    }
+  }
+}
+
+export class Renderer {
+  constructor(engine, landscape) {
+    this.engine = engine;
+    this.landscape = landscape;
+    this.handle = engine.x.renderer_new(landscape.handle);
+    this.image = new ImageData(landscape.width, landscape.height);
+  }
+
+  draw(sim, emberMinutes = 45) {
+    const ptr = this.engine.x.renderer_draw(this.handle, sim.handle, emberMinutes);
+    const n = this.landscape.width * this.landscape.height * 4;
+    this.image.data.set(new Uint8ClampedArray(this.engine.x.memory.buffer, ptr, n));
+    return this.image;
+  }
+
+  free() {
+    this.engine.x.renderer_free(this.handle);
+    this.handle = 0;
+  }
+}

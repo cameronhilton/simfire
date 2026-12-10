@@ -65,3 +65,23 @@ def test_save_load_keeps_crown_fuels(tmp_path):
     loaded = Scenario.load(scn.save(tmp_path / "s"))
     np.testing.assert_array_equal(loaded.landscape.canopy_base_height, land.canopy_base_height)
     np.testing.assert_array_equal(loaded.landscape.canopy_bulk_density, land.canopy_bulk_density)
+
+
+def test_export_web_layout(tmp_path):
+    import json
+
+    scn = Scenario.procedural(50, 30, seed=2)
+    path = scn.export_web(tmp_path, ignition=(10, 12))
+    meta = json.loads(path.read_text())
+    assert (meta["width"], meta["height"], meta["ignition"]) == (50, 30, [10, 12])
+    raw = (tmp_path / f"{scn.name}.bin").read_bytes()
+    n = 50 * 30
+    fuel_bytes = -(-n // 4) * 4
+    assert len(raw) == fuel_bytes + 5 * 4 * n
+    np.testing.assert_array_equal(
+        np.frombuffer(raw[:n], np.uint8).reshape(30, 50), scn.landscape.fuel
+    )
+    cbd = np.frombuffer(raw, "<f4", count=n, offset=fuel_bytes + 4 * 4 * n).reshape(30, 50)
+    np.testing.assert_array_equal(cbd, scn.landscape.canopy_bulk_density)
+    index = json.loads((tmp_path / "index.json").read_text())
+    assert [e["name"] for e in index] == [scn.name]

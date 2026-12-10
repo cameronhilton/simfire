@@ -11,3 +11,7 @@ dist/
 node_modules/
 web/dist/
 .DS_Store
+
+# Browser viewer build output and exported scenarios
+web/simfire.wasm
+web/scenarios/
