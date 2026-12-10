@@ -172,15 +172,15 @@ episodes on 64² cells (burnovers: episodes out of 30, 1 dozer / 3 crews):
 
 | Policy | 1 dozer: saved (ha) | 3 crews: saved (ha) | Burnovers |
 |---|---|---|---|
-| none (stand still) | 0.0 | 0.0 | 24 / 27 |
-| random | 1.9 | 1.2 | 26 / 29 |
-| direct attack (line 2 cells outside the edge) | 78.8 | 34.7 | 1 / 1 |
-| forecast contour | 30.6 | 13.2 | 0 / 6 |
-| min cut + replanning (MPC) | 78.8 | 35.8 | 1 / 1 |
+| none (stand still) | 0.0 | 0.0 | 22 / 28 |
+| random | 1.6 | 1.0 | 25 / 30 |
+| direct attack (line 2 cells outside the edge) | 89.6 | 27.9 | 0 / 0 |
+| forecast contour | 29.5 | 12.9 | 0 / 5 |
+| min cut + replanning (MPC) | 89.5 | 32.2 | 0 / 0 |
 
 The min-cut planner plans lines about two cells thick, so that no move of the engine's
-spread stencil can jump them. It rarely finds one it can finish in time (on 3–4% of steps)
-and otherwise falls back to direct attack, so the two score about the same.
+spread stencil can jump them. It rarely finds one it can finish in time and otherwise falls
+back to direct attack, so the two score about the same.
 
 `simfire rl-train` follows a standard recipe:
 
@@ -198,17 +198,19 @@ Baselines on the 40 held-out test seeds (2026-12-10):
 
 | Track | Random | Direct attack | Min cut (MPC) |
 |---|---|---|---|
-| 1 dozer, 64² | 1.1, 92% burnovers | 72.9 [49.8, 95.3], 0% | 72.9, 0% |
-| 3 crews, 64² | 1.0, 95% | 16.7 [14.3, 19.9], 0% | 16.7, 0% |
-| 1 dozer, 96² | 1.4, 82% | 87.4 [57.3, 121.4], 2% | 87.3, 2% |
+| 1 dozer, 64² | 1.2, 90% burnovers | 71.6 [50.0, 94.8], 0% | 71.5, 0% |
+| 3 crews, 64² | 0.8, 98% | 15.6 [13.1, 18.9], 2% | 15.6, 2% |
+| 1 dozer, 96² | 1.1, 80% | 73.0 [46.5, 107.3], 0% | 73.0, 0% |
 
-**The PPO results below are stale.** They were scored before the burnover check counted fronts that pass within a step (PLAN §10, N7), so their "no burnovers" is optimistic. Each policy is also **one training run**, so its CIs cover only episode noise and its normalized score has no CI (N11). Re-score the checkpoints with `simfire rl-bench`, and pool several seeds, before quoting them. The residual policy was trained on the 1-dozer, 64² track only. It matched the planners there and on 3 crews, and reached 0.88 of them on the larger map. Each cell is the IQM of ha saved [95% CI], with the normalized score in parentheses:
+These checkpoints were trained before the spread fixes of PLAN §10 N8 (spread after changing conditions; long stencil moves through barriers) and the N7 burnover check, and re-scored on the current engine without retraining. Each policy is **one training run**, so its CIs cover only episode noise (N11: pool several seeds before quoting a policy). The residual policy was trained on the 1-dozer, 64² track only. Each cell is the IQM of ha saved [95% CI], normalized score in parentheses, and the burnover rate:
 
 | Track | Direct attack | Old CNN, DAgger + PPO | ResNet, DAgger only | ResNet, DAgger + PPO |
 |---|---|---|---|---|
-| 1 dozer, 64² (trained) | 72.9 [49.8, 95.3] (1.00) | 74.0 (1.02) | 25.5 (0.34) | **76.6** [54.4, 96.1] (1.05) |
-| 3 crews, 64² | 16.7 [14.3, 19.9] (1.00) | 14.1 (0.83), 10% burnovers | 10.5 (0.60) | **16.2** [14.1, 18.9] (0.97) |
-| 1 dozer, 96² (larger map) | 87.5 [57.3, 121.4] (1.00) | 62.8 (0.71) | 30.9 (0.34) | **77.2** [58.5, 100.4] (0.88) |
+| 1 dozer, 64² (trained) | 71.6 [50.0, 94.8] (1.00), 0% | 55.1 (0.76), 2% | 23.7 (0.32), 2% | **71.1** [48.5, 91.6] (0.99), 8% |
+| 3 crews, 64² | 15.6 [13.1, 18.9] (1.00), 2% | 11.3 (0.71), 30% | 7.9 (0.48), 25% | **15.9** [13.8, 18.4] (1.02), 5% |
+| 1 dozer, 96² (larger map) | 73.0 [46.5, 107.3] (1.00), 0% | 51.8 (0.71), 5% | 27.9 (0.37), 2% | **73.2** [56.0, 92.6] (1.00), 0% |
+
+The ResNet policy matches direct attack within its CIs on all three tracks, but burns over more often than the planner it was cloned from; a retrain on the current engine is pending (N5, N11).
 
 Both PPO runs were 1M steps from their DAgger start (lr 1e-4, entropy 0.003). The ResNet run
 trains at about 700 steps/s on an M4 Pro, versus 370 for the old network.
