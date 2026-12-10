@@ -106,6 +106,7 @@ def test_weather_schedule_reduces_wind_to_20ft():
                 "wind_speed_10m": [1.15, 2.3, 11.5, 11.5],
                 "wind_direction_10m": [0, 90, 270, 270],
                 "cloud_cover": [0, 0, 50, 100],
+                "precipitation": [0, 0, 0, 0],
             }
         }
     )
@@ -132,10 +133,11 @@ def test_open_meteo_units_and_utc_offset_are_honored():
         "wind_direction_10m": [0, 90],
         "cloud_cover": [0, 0],
     }
+    rain = {"precipitation": [0.0, 0.1]}
     utc = weather.HourlyWeather.from_open_meteo(
         {
-            "hourly": {**base, "wind_speed_10m": [5.0, 10.0]},
-            "hourly_units": {"wind_speed_10m": "m/s"},
+            "hourly": {**base, **rain, "wind_speed_10m": [5.0, 10.0]},
+            "hourly_units": {"wind_speed_10m": "m/s", "precipitation": "mm"},
         }
     )
     local = weather.HourlyWeather.from_open_meteo(
@@ -144,20 +146,84 @@ def test_open_meteo_units_and_utc_offset_are_honored():
                 **base,
                 "time": ["2024-06-14T17:00", "2024-06-14T18:00"],
                 "wind_speed_10m": [18.0, 36.0],
+                "precipitation": [0.0, 0.1 / 25.4],
             },
-            "hourly_units": {"wind_speed_10m": "km/h"},
+            "hourly_units": {"wind_speed_10m": "km/h", "precipitation": "inch"},
             "utc_offset_seconds": -7 * 3600,
         }
     )
     assert local.times == utc.times
     assert local.wind_speed_10m == pytest.approx(utc.wind_speed_10m)
+    assert local.precipitation == pytest.approx(utc.precipitation)
     with pytest.raises(ValueError, match="unit"):
         weather.HourlyWeather.from_open_meteo(
             {
-                "hourly": {**base, "wind_speed_10m": [1, 2]},
+                "hourly": {**base, **rain, "wind_speed_10m": [1, 2]},
                 "hourly_units": {"wind_speed_10m": "bft"},
             }
         )
+    with pytest.raises(ValueError, match="unit"):
+        weather.HourlyWeather.from_open_meteo(
+            {
+                "hourly": {**base, **rain, "wind_speed_10m": [1, 2]},
+                "hourly_units": {"precipitation": "cm"},
+            }
+        )
+    # A response cached before rain was wired in is refused, not read as a dry fire.
+    with pytest.raises(ValueError, match="precipitation"):
+        weather.HourlyWeather.from_open_meteo({"hourly": {**base, "wind_speed_10m": [1, 2]}})
+
+
+def _rainy_weather(t0: dt.datetime, hours: int, rain_hours: range) -> weather.HourlyWeather:
+    """Calm, warm, dry weather with ``rain_hours`` (hours after t0) at 2 mm/h. Open-Meteo
+    labels each total with the end of its hour, so hour h's rain sits at index h + 1."""
+    precip = [0.0] * hours
+    for h in rain_hours:
+        precip[h + 1] = 2.0
+    return weather.HourlyWeather.from_open_meteo(
+        {
+            "hourly": {
+                "time": [
+                    (t0 + dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M") for h in range(hours)
+                ],
+                "temperature_2m": [30.0] * hours,
+                "relative_humidity_2m": [15.0] * hours,
+                "wind_speed_10m": [0.0] * hours,
+                "wind_direction_10m": [0.0] * hours,
+                "cloud_cover": [0.0] * hours,
+                "precipitation": precip,
+            },
+            "hourly_units": {"precipitation": "mm"},
+        }
+    )
+
+
+def test_open_meteo_rain_falls_in_the_hour_it_was_measured():
+    t0 = dt.datetime(2024, 6, 15, 0, tzinfo=UTC)
+    wx = _rainy_weather(t0, 6, range(2, 4))  # rain from 02:00 to 04:00
+    assert wx.precipitation.tolist() == [0, 0, 0, 2, 2, 0]
+    assert wx.precipitation_rate.tolist() == [0, 0, 2, 2, 0, 0]
+
+
+def test_rain_in_the_weather_wets_dead_fuels():
+    """Open-Meteo precipitation reaches the engine through weather.apply: fuels wet during
+    the rain hours and dry back after them, and a dry schedule stays dry."""
+    t0 = dt.datetime(2024, 6, 15, 0, tzinfo=UTC)
+    land = Landscape(np.full((10, 10), 102, np.uint8), np.zeros((10, 10), np.float32), 30.0)
+    rainy = Simulation(land, moisture_model=True)
+    dry = Simulation(land, moisture_model=True)
+    weather.apply(rainy, _rainy_weather(t0, 30, range(4, 8)), t0)
+    weather.apply(dry, _rainy_weather(t0, 30, range(0)), t0)
+    for sim in (rainy, dry):
+        sim.advance(4 * 60)
+    assert rainy.dead_moisture(0).mean() == pytest.approx(dry.dead_moisture(0).mean())
+    for sim in (rainy, dry):
+        sim.advance(4 * 60)  # through the four rain hours
+    assert rainy.dead_moisture(0).mean() > 0.25 > dry.dead_moisture(0).mean()
+    assert rainy.dead_moisture(1).mean() > dry.dead_moisture(1).mean() + 0.02
+    for sim in (rainy, dry):
+        sim.advance(16 * 60)
+    assert rainy.dead_moisture(0).mean() < dry.dead_moisture(0).mean() + 0.01
 
 
 def test_ignition_avoids_enclosed_pockets():

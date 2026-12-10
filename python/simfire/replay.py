@@ -4,10 +4,10 @@ A replay:
 
 1. frames the fire (all perimeters and the origin, padded) and loads LANDFIRE fuels from the
    newest version that predates the fire (:func:`simfire.data.landfire.prefire_layers`);
-2. puts hourly historical weather on the simulation's schedule
-   (:mod:`simfire.data.weather`), with the dead fuel moisture model on. The simulation
-   starts ``spinup_hours`` before ignition so dead fuels are conditioned by the days before
-   the fire rather than by a preset;
+2. puts hourly historical weather (wind, temperature, humidity, cloud and rain) on the
+   simulation's schedule (:mod:`simfire.data.weather`), with the dead fuel moisture model
+   on. The simulation starts ``spinup_hours`` before ignition so dead fuels are conditioned
+   by the days before the fire rather than by a preset;
 3. ignites at the reported point of origin at discovery time, or (``start="perimeter"``)
    burns the earliest perimeter at its mapped time;
 4. at each later perimeter time, compares the simulated burned area (cells reached by fire)
@@ -438,8 +438,9 @@ def web_block(
 
     Runs :func:`run` once, so the viewer ignites the cell a replay ignites and can show the
     offline skill scores next to its own. The weather rows are the schedule :func:`run`
-    puts on the simulation (:func:`simfire.data.weather.apply`): 20-ft wind in m/s, the
-    last hour at or before the simulation start at minute 0, then each later hour.
+    puts on the simulation (:func:`simfire.data.weather.apply`): 20-ft wind in m/s and the
+    rain rate in mm/h, the last hour at or before the simulation start at minute 0, then
+    each later hour.
     """
     from simfire.data import fires
 
@@ -455,6 +456,7 @@ def web_block(
         return (t - t0).total_seconds() / 60.0
 
     rows: list[list[float]] = []
+    rain = wx.precipitation_rate
     for i, t in enumerate(wx.times):
         row = [
             minutes(t),
@@ -463,6 +465,7 @@ def web_block(
             float(wx.temperature[i]),
             float(wx.relative_humidity[i]),
             float(wx.cloud_cover[i]) / 100.0,
+            float(rain[i]),
         ]
         if row[0] <= 0:
             rows = []  # only the last hour at or before the start applies
@@ -512,7 +515,17 @@ def web_block(
             preset.live_woody,
         ],
         "weather": {
-            "columns": ["minutes", "wind_20ft_ms", "wind_from_deg", "temp_c", "rh_pct", "cloud"],
+            # rain_mm_h was added after simfire-replay/1 first shipped; readers that take
+            # the first six columns still work, but ignore rain.
+            "columns": [
+                "minutes",
+                "wind_20ft_ms",
+                "wind_from_deg",
+                "temp_c",
+                "rh_pct",
+                "cloud",
+                "rain_mm_h",
+            ],
             "rows": rows,
             "source": wx.source,
         },
