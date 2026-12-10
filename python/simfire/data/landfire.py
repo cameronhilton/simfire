@@ -17,14 +17,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 import time
 import tomllib
 import zipfile
 from collections.abc import Sequence
-from io import BytesIO
 from pathlib import Path
 
-from simfire.data import cache_root, http_client
+from simfire.data import atomic_write, cache_root, http_client
 
 BASE_URL = "https://lfps.usgs.gov/api"
 
@@ -75,6 +75,10 @@ def poll_delays(first: float, timeout: float):
         total += delay
         delay = min(delay * POLL_BACKOFF, MAX_POLL_INTERVAL)
 
+
+#: Consecutive unusable status responses (HTTP error, non-JSON body, dropped connection)
+#: tolerated while polling; LFPS occasionally answers one poll with a 502 or an HTML page.
+MAX_BAD_POLLS = 5
 
 _TERMINAL_OK = {"Succeeded"}
 _TERMINAL_FAIL = {"Failed", "Cancelled", "Canceled", "TimedOut", "Deleted"}
@@ -171,18 +175,27 @@ def fetch(
         deadline = time.monotonic() + timeout
         delays = poll_delays(poll_interval, timeout)
         status: dict = {}
+        bad = 0
         while time.monotonic() < deadline:
-            r = c.get(f"{BASE_URL}/job/status", params={"JobId": job_id})
-            status = r.json()
-            state = status.get("status")
-            say(f"LANDFIRE job {job_id}: {state}")
-            if state in _TERMINAL_OK:
-                break
-            if state in _TERMINAL_FAIL:
-                details = "; ".join(
-                    m.get("description", "") for m in status.get("messages", [])[-5:]
-                )
-                raise LandfireError(f"LFPS job {job_id} {state}: {details}")
+            status, problem = _poll(c, job_id)
+            if problem:
+                bad += 1
+                say(f"LANDFIRE job {job_id}: bad status response ({problem}), retrying")
+                if bad >= MAX_BAD_POLLS:
+                    raise LandfireError(
+                        f"LFPS job {job_id}: {bad} bad status responses in a row, last: {problem}"
+                    )
+            else:
+                bad = 0
+                state = status.get("status")
+                say(f"LANDFIRE job {job_id}: {state}")
+                if state in _TERMINAL_OK:
+                    break
+                if state in _TERMINAL_FAIL:
+                    details = "; ".join(
+                        m.get("description", "") for m in status.get("messages", [])[-5:]
+                    )
+                    raise LandfireError(f"LFPS job {job_id} {state}: {details}")
             remaining = max(deadline - time.monotonic(), 0.0)
             time.sleep(min(next(delays, MAX_POLL_INTERVAL), remaining))
         else:
@@ -191,18 +204,63 @@ def fetch(
         url = status.get("outputFile")
         if not url:
             raise LandfireError(f"LFPS job {job_id} succeeded but returned no output file")
-        r = c.get(url, timeout=300)
-        r.raise_for_status()
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(BytesIO(r.content)) as z:
-        names = [n for n in z.namelist() if n.lower().endswith(".tif")]
-        if not names:
-            raise LandfireError(f"LFPS output for job {job_id} contains no GeoTIFF")
-        tmp = tif.with_suffix(".part")
-        tmp.write_bytes(z.read(names[0]))
-        tmp.replace(tif)
-    (out_dir / "request.json").write_text(
-        json.dumps({"job_id": job_id, "layers": list(layers), "bbox": list(bbox)}, indent=2)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=out_dir) as zf:
+            _download(c, url, zf)
+            with zipfile.ZipFile(zf) as z:
+                names = [n for n in z.namelist() if n.lower().endswith(".tif")]
+                if not names:
+                    raise LandfireError(f"LFPS output for job {job_id} contains no GeoTIFF")
+                _extract_atomic(z, names[0], tif)
+    atomic_write(
+        out_dir / "request.json",
+        json.dumps({"job_id": job_id, "layers": list(layers), "bbox": list(bbox)}, indent=2),
     )
     return tif
+
+
+def _poll(client, job_id: str) -> tuple[dict, str | None]:
+    """One job status request: (status JSON, None), or ({}, what went wrong) for a response
+    worth retrying rather than failing the whole job on."""
+    import httpx
+
+    try:
+        r = client.get(f"{BASE_URL}/job/status", params={"JobId": job_id})
+    except httpx.TransportError as e:
+        return {}, f"{type(e).__name__}: {e}"
+    if r.status_code >= 400:
+        return {}, f"HTTP {r.status_code}"
+    try:
+        status = r.json()
+    except ValueError:
+        return {}, f"not JSON: {r.text[:80]!r}"
+    if not isinstance(status, dict):
+        return {}, f"unexpected JSON: {str(status)[:80]}"
+    return status, None
+
+
+_CHUNK = 1 << 20
+
+
+def _download(client, url: str, out) -> None:
+    """Stream ``url`` into the binary file ``out`` (LFPS zips run to hundreds of MB, so the
+    body is never held in memory)."""
+    with client.stream("GET", url, timeout=300) as r:
+        r.raise_for_status()
+        for chunk in r.iter_bytes(_CHUNK):
+            out.write(chunk)
+    out.flush()
+    out.seek(0)
+
+
+def _extract_atomic(z: zipfile.ZipFile, member: str, dest: Path) -> None:
+    """Copy one zip member to ``dest`` in chunks through a temporary file and a rename."""
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as f, z.open(member) as src:
+            while chunk := src.read(_CHUNK):
+                f.write(chunk)
+        os.replace(tmp, dest)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise

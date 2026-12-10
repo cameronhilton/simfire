@@ -35,7 +35,7 @@ from typing import Any
 
 import numpy as np
 
-from simfire.data import cache_root, http_client
+from simfire.data import atomic_write, cache_root, http_client
 
 ARCGIS = "https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services"
 DAILY = f"{ARCGIS}/WFIGS_Daily_Perimeters_Public/FeatureServer/0"
@@ -191,10 +191,7 @@ class FireRecord:
         )
 
     def save(self, path: str | Path) -> Path:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.to_json()))
-        return path
+        return atomic_write(path, json.dumps(self.to_json()))
 
     @classmethod
     def load(cls, path: str | Path) -> FireRecord:
@@ -424,8 +421,7 @@ def fetch(
                     f"{m['acres']:,.0f} ac, discovered {m['discovery']:%Y-%m-%d}"
                 )
             index[key] = irwin
-            cache.mkdir(parents=True, exist_ok=True)
-            index_path.write_text(json.dumps(index, indent=2))
+            atomic_write(index_path, json.dumps(index, indent=2))
     path = cache / f"{irwin}.json"
     if path.exists() and not refresh:
         return FireRecord.load(path)
