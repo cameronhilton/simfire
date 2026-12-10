@@ -1,0 +1,20 @@
+# behave oracle
+
+Generates `crates/simfire-core/tests/data/behave_reference.csv`: surface fire outputs from the
+USFS [`behave`](https://github.com/firelab/behave) library (the BehavePlus engine, public
+domain) for every standard fuel model × 4 moisture scenarios × 4 winds × 3 slopes × 3 wind
+directions × 2 canopy settings (12,720 cases). `cargo test` compares the Rust model against it.
+
+```bash
+git clone --depth 1 https://github.com/firelab/behave /tmp/behave
+B=/tmp/behave/src/behave
+c++ -std=c++17 -O2 -w -I$B oracle.cpp $(ls $B/*.cpp | grep -v client.cpp) -o /tmp/oracle
+/tmp/oracle > ../../crates/simfire-core/tests/data/behave_reference.csv
+```
+
+The fuel table `crates/simfire-core/src/fuel_table.rs` is generated from the same source:
+
+```bash
+python tools/gen_fuel_table.py /tmp/behave/src/behave/fuelModels.cpp > crates/simfire-core/src/fuel_table.rs
+cargo fmt
+```

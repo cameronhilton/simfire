@@ -1,0 +1,17 @@
+//! SimFire core: a fast, deterministic wildfire spread engine.
+//!
+//! * [`surface`] - Rothermel/Albini surface fire behavior (validated against USFS behave)
+//! * [`landscape`] - gridded fuels, terrain and canopy
+//! * [`engine`] - event-driven minimum-travel-time fire spread with mitigations
+
+pub mod engine;
+pub mod fuel;
+mod fuel_table;
+pub mod landscape;
+pub mod procgen;
+pub mod surface;
+
+pub use engine::{BurnState, SimConfig, Simulation, Treatment, Weather};
+pub use fuel::{FuelCatalog, FuelModel, Moisture};
+pub use landscape::{Landscape, LandscapeError};
+pub use surface::{Fuelbed, Spread};
