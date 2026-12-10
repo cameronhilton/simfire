@@ -22,8 +22,10 @@ MOISTURE = {
 
 
 def _fetch(args: argparse.Namespace) -> int:
+    from simfire.data import fires
+
     scn = Scenario.from_landfire(
-        args.bbox, name=args.name, progress=lambda m: print(m, file=sys.stderr)
+        args.bbox, name=fires.slug(args.name), progress=lambda m: print(m, file=sys.stderr)
     )
     out = scn.save(args.out)
     h, w = scn.landscape.shape
@@ -51,17 +53,41 @@ def _ignition(scn: Scenario, args: argparse.Namespace) -> tuple[int, int]:
     return int(xs[k]), int(ys[k])
 
 
+def month_day(text: str) -> float:
+    """Day of the year (1-365) for ``MM-DD``, counted in a non-leap year; Feb 29 is day 59.5,
+    between Feb 28 and Mar 1. An argparse type: bad input is a usage error."""
+    try:
+        month, day = (int(v) for v in text.split("-"))
+        # Validate against a leap year so Feb 29 is accepted.
+        doy = datetime.date(2024, month, day).timetuple().tm_yday
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"expected MM-DD, got {text!r}") from e
+    if month == 2 and day == 29:
+        return 59.5
+    return float(doy - 1 if month > 2 else doy)
+
+
+def positive_int(text: str) -> int:
+    """An argparse type for counts that must be at least 1."""
+    try:
+        n = int(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"expected a whole number, got {text!r}") from e
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {n}")
+    return n
+
+
 def _moisture_kwargs(args: argparse.Namespace) -> dict:
     """Keyword arguments for the dead fuel moisture model, if it is on."""
     if not args.moisture_model:
         return {}
-    month, day = (int(v) for v in args.date.split("-"))
     kw: dict = {
         "moisture_model": True,
         "relative_humidity": args.rh,
         "cloud_cover": args.cloud / 100,
         "start_hour": args.start_hour,
-        "day_of_year": float(datetime.date(2025, month, day).timetuple().tm_yday),
+        "day_of_year": args.date,
     }
     if args.diurnal:
         tmin, tmax, rhmin, rhmax = (float(v) for v in args.diurnal.split(","))
@@ -114,7 +140,10 @@ def _export_web(args: argparse.Namespace) -> int:
         return _export_web_replay(args)
     if not args.scenario:
         raise SystemExit("export-web needs --scenario or --replay")
+    from simfire.data import fires
+
     scn = Scenario.load(args.scenario)
+    scn.name = fires.slug(scn.name)
     ignition = _ignition(scn, args) if (args.ignite or args.ignite_lonlat) else None
     path = scn.export_web(args.out, ignition=ignition)
     print(f"{scn.name}: {scn.landscape.width}x{scn.landscape.height} -> {path}")
@@ -138,19 +167,21 @@ def _export_web_replay(args: argparse.Namespace) -> int:
     elif src.suffix == ".json" and src.exists():
         fire = fires.FireRecord.load(src)
     else:  # an IRWIN ID or incident name (needs the network unless cached)
-        fire = fires.fetch(args.replay, year=args.year, state=args.state, progress=say)
+        fire = fires.fetch(
+            args.replay, year=args.year, state=args.state, refresh=args.refresh, progress=say
+        )
     if args.scenario:
         scn = Scenario.load(args.scenario)
     if scn is None:
         layers = landfire.prefire_layers(fire.year)
         scn = Scenario.from_landfire(
             fire.bbox(pad_km=args.pad_km),
-            name=f"{fire.name.lower()}-{fire.year}",
+            name=fires.slug(f"{fire.name}-{fire.year}"),
             layers=layers,
             progress=say,
         )
-    if args.name:
-        scn.name = args.name
+    # The name becomes viewer file names and a URL.
+    scn.name = fires.slug(args.name or scn.name)
     cfg = replay.ReplayConfig(
         moisture=args.moisture,
         spinup_hours=args.spinup_hours,
@@ -425,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument(
         "--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"), required=True
     )
-    f.add_argument("--name", default="landfire")
+    f.add_argument("--name", default="landfire", help="scenario name (slugified)")
     f.add_argument("--out", required=True, help="scenario directory to create")
     f.set_defaults(func=_fetch)
 
@@ -457,7 +488,9 @@ def main(argv: list[str] | None = None) -> int:
         help="daily temperature (°C) and humidity (%%) cycle; overrides --air-temp and --rh",
     )
     r.add_argument("--start-hour", type=float, default=13.0, help="local solar time at start")
-    r.add_argument("--date", default="07-15", help="MM-DD of the run (sun position)")
+    r.add_argument(
+        "--date", type=month_day, default="07-15", help="MM-DD of the run (sun position)"
+    )
     r.add_argument("--hours", type=float, default=6.0)
     r.add_argument("--frame-minutes", type=float, default=10.0)
     r.add_argument("--scale", type=int, default=2)
@@ -479,7 +512,10 @@ def main(argv: list[str] | None = None) -> int:
         help="a fire directory (fire.json, optional landfire.tif and weather.json, as in "
         "tests/data/replay_post_2024), a saved fire JSON, or a WFIGS incident name or IRWIN ID",
     )
-    er.add_argument("--name", help="viewer scenario name (default: <fire>-<year>)")
+    er.add_argument("--name", help="viewer scenario name (default: <fire>-<year>), slugified")
+    er.add_argument(
+        "--refresh", action="store_true", help="download the WFIGS perimeters again (not cached)"
+    )
     er.add_argument("--year", type=int, default=2024, help="discovery year (to pick by name)")
     er.add_argument("--state", default="CA", help="state of origin (to pick by name)")
     er.add_argument("--pad-km", type=float, default=3.0, help="minimum margin around the fire")
@@ -526,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--spinup-hours", type=float, default=240.0, help="fuel conditioning")
     rp.add_argument("--max-hours", type=float, help="score perimeters up to this many hours")
     rp.add_argument("--seed", type=int, default=0, help="ember seed (first of --seeds)")
-    rp.add_argument("--seeds", type=int, default=1, help="run this many ember seeds")
+    rp.add_argument("--seeds", type=positive_int, default=1, help="run this many ember seeds")
     rp.add_argument("--no-spotting", action="store_true")
     rp.add_argument("--no-crown-fire", action="store_true")
     rp.add_argument("--json", help="write the scores as JSON here")
@@ -538,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--size", type=int, default=64)
     b.add_argument("--resource", choices=["crew", "dozer"], default="dozer")
     b.add_argument("--agents", type=int, default=1)
-    b.add_argument("--seeds", type=int, default=20)
+    b.add_argument("--seeds", type=positive_int, default=20)
     b.add_argument("--seed-start", type=int, default=0, help="first evaluation seed")
     b.add_argument("--checkpoint", help="also score a PPO checkpoint from rl-train")
     b.set_defaults(func=_rl_baselines)
@@ -546,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
     bb = sub.add_parser("rl-bench", help="benchmark policies on fixed tracks and held-out seeds")
     bb.add_argument("--checkpoint", action="append", help="PPO checkpoint (repeatable)")
     bb.add_argument("--tracks", nargs="+", help="subset of tracks (default: all)")
-    bb.add_argument("--seeds", type=int, default=40, help="test episodes per track")
+    bb.add_argument("--seeds", type=positive_int, default=40, help="test episodes per track")
     bb.add_argument("--json", help="also write the scores as JSON")
     bb.set_defaults(func=_rl_bench)
 
@@ -577,8 +613,82 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--out", default="out/ppo/dozer.pt")
     t.set_defaults(func=_rl_train)
 
+    subparsers = {"run": r, "export-web": e, "replay": rp}
     args = p.parse_args(argv)
+    if args.cmd in subparsers:
+        _reject_ignored(subparsers[args.cmd], args)
     return args.func(args)
+
+
+#: Options each command would silently ignore, as (options, condition under which they are
+#: ignored, reason). Each check fires only when an option differs from its default.
+_IGNORED: dict[str, list[tuple[tuple[str, ...], object, str]]] = {
+    "run": [
+        (("size",), lambda a: a.scenario, "--size sets the procedural landscape; --scenario given"),
+        (
+            ("rh", "cloud", "diurnal", "start_hour", "date"),
+            lambda a: not a.moisture_model,
+            "only the dead fuel moisture model uses these; add --moisture-model",
+        ),
+    ],
+    "export-web": [
+        (
+            (
+                "name",
+                "refresh",
+                "year",
+                "state",
+                "pad_km",
+                "start",
+                "moisture",
+                "spinup_hours",
+                "max_hours",
+                "seed",
+                "no_spotting",
+                "no_crown_fire",
+            ),
+            lambda a: not a.replay,
+            "these configure --replay",
+        ),
+        (
+            ("ignite", "ignite_lonlat"),
+            lambda a: a.replay,
+            "a replay ignites at the fire's origin or first perimeter",
+        ),
+    ],
+    "replay": [
+        (("only",), lambda a: not a.set, "--only picks fires from --set"),
+        (
+            ("fire", "year", "state", "scenario", "pad_km", "start"),
+            lambda a: a.set,
+            "--set fixes each fire, its LANDFIRE box and its start",
+        ),
+        (
+            ("save_scenario",),
+            lambda a: a.scenario,
+            "--save-scenario saves the LANDFIRE download; --scenario skips it",
+        ),
+    ],
+}
+
+
+def _reject_ignored(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Exit with a usage error if an option was given that this combination would ignore."""
+    for names, ignored_if, why in _IGNORED.get(args.cmd, []):
+        if not ignored_if(args):  # type: ignore[operator]
+            continue
+        given = [n for n in names if getattr(args, n) != _default(parser, n)]
+        if given:
+            flags = ", ".join("--" + n.replace("_", "-") for n in given)
+            parser.error(f"{flags} would be ignored: {why}")
+
+
+def _default(parser: argparse.ArgumentParser, dest: str):
+    """An option's default as parsed (argparse converts string defaults with ``type``)."""
+    action = next(a for a in parser._actions if a.dest == dest)
+    if isinstance(action.default, str) and callable(action.type):
+        return action.type(action.default)
+    return action.default
 
 
 if __name__ == "__main__":
