@@ -148,8 +148,11 @@ with the meteorological "from" direction. Row 0 is north.
 environment (several resources, shared reward). They replace SimHarness. Each step, a crew
 or dozer moves or builds line at its production rate while the fire advances. The reward is
 the hectares saved compared with the same fire and no action, and a burnover ends the
-episode with a penalty. Observations are fire, line, spread rate, terrain and resource
-channels plus the wind.
+episode with a penalty. A resource is burned over if it walks into flames, or if the fire
+reaches any cell on its path during the step (a fast front can cross and burn out within
+one step). The fixed horizon ends an episode with `terminated=True`. Observations are fire,
+line, spread rate, terrain and resource channels, plus the wind and the fraction of the
+episode elapsed.
 
 ```python
 from simfire.rl import FireEnv
@@ -164,15 +167,19 @@ hectares saved at the horizon, compared with no action.
 
 `simfire rl-baselines` scores the classical baselines that a learned policy has to beat,
 and `simfire rl-train` trains PPO (on Apple GPUs via MPS; needs the `train` extra). Over 30
-episodes on 64² cells:
+episodes on 64² cells (burnovers: episodes out of 30, 1 dozer / 3 crews):
 
 | Policy | 1 dozer: saved (ha) | 3 crews: saved (ha) | Burnovers |
 |---|---|---|---|
-| none (stand still) | 0.0 | 0.0 | most episodes |
-| random | 2.3 | 2.2 | most episodes |
-| direct attack (line 2 cells outside the edge) | 78.8 | 34.7 | 0 |
+| none (stand still) | 0.0 | 0.0 | 24 / 27 |
+| random | 1.9 | 1.2 | 26 / 29 |
+| direct attack (line 2 cells outside the edge) | 78.8 | 34.7 | 1 / 1 |
 | forecast contour | 30.6 | 13.2 | 0 / 6 |
-| min cut + replanning (MPC) | 78.6 | 37.2 | 0 |
+| min cut + replanning (MPC) | 78.8 | 35.8 | 1 / 1 |
+
+The min-cut planner plans lines about two cells thick, so that no move of the engine's
+spread stencil can jump them. It rarely finds one it can finish in time (on 3–4% of steps)
+and otherwise falls back to direct attack, so the two score about the same.
 
 `simfire rl-train` follows a standard recipe:
 
@@ -184,14 +191,17 @@ The network is a small IMPALA-style residual CNN with GroupNorm, SiLU and coordi
 
 During training, the greedy policy is scored on held-out validation seeds. The best checkpoint is saved as `<out>.best.pt`, and all statistics go to TensorBoard (`tensorboard --logdir logs/tb`).
 
-`simfire rl-bench` grades checkpoints on fixed tracks and test seeds. It reports the interquartile mean (IQM) of hectares saved with a 95% bootstrap CI, the burnover rate, and a score normalized so that random play is 0 and the best planner is 1 (Agarwal et al. 2021).
+`simfire rl-bench` grades checkpoints on fixed tracks and test seeds. It reports the interquartile mean (IQM) of hectares saved with a 95% bootstrap CI, the burnover rate, a score normalized so that random play is 0 and the best planner is 1 (Agarwal et al. 2021) with its CI, and the difference from direct attack with a CI paired by episode. A policy can be several training runs, pooled with `--checkpoint NAME='runs/*.best.pt'`: the bootstrap then resamples runs as well as episodes, so the CIs cover run-to-run variance. GPU/MPS training is not bitwise reproducible, so train several seeds and pool them. Checkpoints record the device they were trained on.
 
-On 40 held-out test seeds, the residual policy was trained on the 1-dozer, 64² track only.
-It matches the planners there and on 3 crews, and reaches 0.88 of them on the larger map,
-with no burnovers counted anywhere (the counter misses a front that passes over a resource within one step, so these rates are optimistic until N7 is fixed). The confidence intervals are wide and overlap. Each cell is the
-IQM of ha saved [95% CI], with the normalized score in parentheses. Each policy is **one training
-run**: the CIs cover episode noise on the 40 test seeds, not run-to-run variance, and the
-normalized score is a point estimate (PLAN §10, N11):
+Baselines on the 40 held-out test seeds (2026-12-10):
+
+| Track | Random | Direct attack | Min cut (MPC) |
+|---|---|---|---|
+| 1 dozer, 64² | 1.1, 92% burnovers | 72.9 [49.8, 95.3], 0% | 72.9, 0% |
+| 3 crews, 64² | 1.0, 95% | 16.7 [14.3, 19.9], 0% | 16.7, 0% |
+| 1 dozer, 96² | 1.4, 82% | 87.4 [57.3, 121.4], 2% | 87.3, 2% |
+
+**The PPO results below are stale.** They were scored before the burnover check counted fronts that pass within a step (PLAN §10, N7), so their "no burnovers" is optimistic. Each policy is also **one training run**, so its CIs cover only episode noise and its normalized score has no CI (N11). Re-score the checkpoints with `simfire rl-bench`, and pool several seeds, before quoting them. The residual policy was trained on the 1-dozer, 64² track only. It matched the planners there and on 3 crews, and reached 0.88 of them on the larger map. Each cell is the IQM of ha saved [95% CI], with the normalized score in parentheses:
 
 | Track | Direct attack | Old CNN, DAgger + PPO | ResNet, DAgger only | ResNet, DAgger + PPO |
 |---|---|---|---|---|
