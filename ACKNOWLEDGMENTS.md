@@ -41,6 +41,13 @@ Fire Sciences Laboratory's [`behave`](https://github.com/firelab/behave) library
 public-domain engine of BehavePlus, and is tested against it case by case. Thank you to its
 authors and maintainers.
 
+The terrain wind solver (`crates/simfire-core/src/wind.rs`, opt-in) is a port of the
+conservation-of-mass solver in the Missoula Fire Sciences Laboratory's
+[WindNinja](https://github.com/firelab/windninja) (public domain under 17 U.S.C. 105, outside
+contributions BSD-3-Clause), and is tested against WindNinja's own output
+(`tools/windninja_oracle/`). Thank you to Jason Forthofer, Kyle Shannon, Bret Butler, Natalie
+Wagenbrenner and the WindNinja contributors.
+
 The source files cite the exact equations they implement. The main works are:
 
 - **Surface fire:**
@@ -89,6 +96,13 @@ The source files cite the exact equations they implement. The main works are:
 - **Wind:**
   - Lawson, B. D., and Armitage, O. B. (2008). *Weather guide for the Canadian Forest Fire
     Danger Rating System.* Natural Resources Canada.
+  - Forthofer, J. M., Butler, B. W., and Wagenbrenner, N. S. (2014). A comparison of three
+    approaches for simulating fine-scale surface winds in support of wildland fire management.
+    Part I. Model formulation and comparison against measurements. *International Journal of
+    Wildland Fire* 23(7): 969–981.
+  - Van Ulden, A. P., and Holtslag, A. A. M. (1985). Estimation of atmospheric boundary layer
+    parameters for diffusion applications. *Journal of Climate and Applied Meteorology* 24:
+    1196–1207 (the boundary-layer height and stability function WindNinja uses).
 
 ## Reinforcement learning
 
