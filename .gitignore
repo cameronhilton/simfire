@@ -16,3 +16,5 @@ web/dist/
 # Browser viewer build output and exported scenarios
 web/simfire.wasm
 web/scenarios/
+# Claude Code agent worktrees (local only)
+.claude/worktrees/
