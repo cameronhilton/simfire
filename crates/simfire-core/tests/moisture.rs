@@ -265,6 +265,9 @@ fn fingerprint(sim: &Simulation) -> u64 {
 fn no_rain_is_bit_identical_to_the_model_without_rain() {
     // Pinned on `v3` at c3d3e49, before precipitation existed (same scenario, no
     // `precipitation` field): adding rain must not move dry-weather results at all.
+    // Re-pinned for backlog N8 (piecewise edge progress across condition changes, long
+    // edges charged through the cells they cross): the same 7,225 cells burn, 1,369
+    // arrivals move, by +0.37 min on average and at most 5.9 min.
     let land = ridge(120, 61);
     let mut sim = Simulation::new(land, weather(5.0), config(10.0, 220.0));
     sim.ignite(10, 30);
@@ -276,7 +279,7 @@ fn no_rain_is_bit_identical_to_the_model_without_rain() {
     sim.advance(900.0);
     assert_eq!(fingerprint(&sim), PINNED_DRY_FINGERPRINT);
 }
-const PINNED_DRY_FINGERPRINT: u64 = 8_049_195_798_601_197_490;
+const PINNED_DRY_FINGERPRINT: u64 = 6_542_536_496_929_534_402;
 
 #[test]
 fn rain_schedule_is_independent_of_step_size() {

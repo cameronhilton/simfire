@@ -8,7 +8,9 @@
 //!
 //! Conditions change piecewise: on a weather change, a new treatment or a treatment wearing
 //! off, pending edges keep the fraction of the distance they already covered and finish at
-//! the new rate. Wet lines and retardant can expire after a set time
+//! the new rate. Each burned cell on the fire's edge records the progress of every outgoing
+//! edge up to the last change that touched it, so progress accumulates period by period
+//! under the conditions that held in each (a stall adds none). Wet lines and retardant can expire after a set time
 //! ([`SimConfig::wetline_duration`], [`SimConfig::retardant_duration`]); the expiry is an
 //! event at an exact time, so it too is independent of step size.
 //!
@@ -459,6 +461,15 @@ impl CellSpread {
     }
 }
 
+/// Progress of a burned cell's outgoing edges (one per [`STENCIL`] offset), as fractions
+/// of each edge's travel time, accumulated under the conditions of each period up to
+/// `since`.
+#[derive(Debug, Clone, Copy)]
+struct EdgeProgress {
+    since: f64,
+    done: [f64; STENCIL.len()],
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Event {
     time: f64,
@@ -531,6 +542,9 @@ pub struct Simulation {
     dwell: Vec<f32>,
     /// Burned cells that may still have unburned neighbors.
     frontier: Vec<u32>,
+    /// Edge progress of frontier cells. Only looked up by cell, never iterated, so its
+    /// hash order cannot affect a run.
+    progress: HashMap<u32, EdgeProgress>,
     heap: BinaryHeap<Event>,
     /// Embers in flight; `stamp` carries the key for the ember's ignition draw.
     embers: BinaryHeap<Event>,
@@ -591,6 +605,7 @@ impl Simulation {
             crown_state: vec![0; n],
             dwell: vec![0.0; n],
             frontier: Vec::new(),
+            progress: HashMap::new(),
             heap: BinaryHeap::new(),
             embers: BinaryHeap::new(),
             embers_launched: 0,
@@ -886,16 +901,11 @@ impl Simulation {
         }
         targets.sort_unstable();
         targets.dedup();
+        targets.retain(|&b| self.arrival[b].is_infinite());
         let old_spread = |c: usize| old.get(&c).map_or(self.spread[c], |o| o.0);
         let old_width = |c: usize| old.get(&c).map_or(self.barrier_width[c], |o| o.1);
-        let updates: Vec<_> = targets
-            .into_iter()
-            .filter(|&b| self.arrival[b].is_infinite())
-            .map(|b| (b, self.best_arrival(b, &old_spread, &old_width)))
-            .collect();
-        for (b, best) in updates {
-            self.set_tentative(b, best);
-        }
+        let checkpoints = self.checkpoints(&targets, &old_spread, &old_width);
+        self.retime(&targets, checkpoints);
     }
 
     /// Advance the simulation by `minutes`, processing every ignition in time order.
@@ -1432,11 +1442,27 @@ impl Simulation {
     /// `width(c)` gives the barrier width of cell `c` (0 if passable). Paths that cross
     /// barrier cells are open only if the source's flame length in that direction is long
     /// enough to breach the barrier.
-    #[inline]
+    ///
+    /// The path is charged by the cells it runs through, at each cell's rate in the edge's
+    /// direction:
+    /// - Adjacent and diagonal edges: half the length in `a`, half in `b`. A diagonal
+    ///   passes between two corner cells; it is open if either corner is open, needs a
+    ///   breach if both are barriers, and is blocked if neither is open and one is
+    ///   passable but cannot spread fire (rate 0: a wet line or retardant with factor 0, or
+    ///   fuel too wet to burn).
+    /// - Knight moves run a quarter of their length through each of four cells: `a`, the
+    ///   cell beside `a`, the cell beside `b`, then `b`. A passable intermediate cell is
+    ///   charged at its own rate, so a wet line or retardant slows the edge as much as it
+    ///   would slow fire entering the cell, and a rate of 0 blocks it. A barrier cell
+    ///   (breached, so the flames jump it) is charged at the rate of the endpoint beside
+    ///   it. Over uniform fuel this is the same as half the length in each endpoint.
+    /// - Breach jumps (`(0, 2)`, `(2, 2)`, ...) exist only to cross a barrier cell, which
+    ///   is charged to the endpoints as before.
     ///
     /// Returns the time at the *equilibrium* rate; callers convert it with
     /// [`Self::accelerated`]. `age` is the age of `a`'s fire at departure, which scales the
     /// flame length used for breaching.
+    #[inline]
     fn travel(
         &self,
         a: usize,
@@ -1451,11 +1477,37 @@ impl Simulation {
         let (ax, ay) = ((a as i64) % w, (a as i64) / w);
         let cell = |x: i64, y: i64| (y * w + x) as usize;
         let (sx, sy) = (dx.signum() as i64, dy.signum() as i64);
-        // Width of the barrier this edge has to cross (0 = none).
+        let azimuth = (dx as f32).atan2(-dy as f32);
+        let (sa, sb) = (sp(a), sp(b));
+        let (ra, rb) = (sa.ros_at(azimuth), sb.ros_at(azimuth));
+        if ra <= 0.0 || rb <= 0.0 {
+            return f64::INFINITY;
+        }
+        // Cells the path runs through between `a` and `b` (knight moves: beside `a`, then
+        // beside `b`), and the width of the barrier the edge has to cross (0 = none).
+        let mut between: Option<[usize; 2]> = None;
         let crossing = match (dx.abs(), dy.abs()) {
-            (1, 1) => width(cell(ax + sx, ay)).min(width(cell(ax, ay + sy))),
-            (2, 1) => width(cell(ax + sx, ay)).max(width(cell(ax + sx, ay + sy))),
-            (1, 2) => width(cell(ax, ay + sy)).max(width(cell(ax + sx, ay + sy))),
+            (1, 1) => {
+                let corners = [cell(ax + sx, ay), cell(ax, ay + sy)];
+                let open = |c: usize| width(c) <= 0.0 && sp(c).ros_at(azimuth) > 0.0;
+                if corners.iter().any(|&c| open(c)) {
+                    0.0
+                } else if corners.iter().any(|&c| width(c) <= 0.0) {
+                    return f64::INFINITY; // squeezes past a cell that cannot burn
+                } else {
+                    width(corners[0]).min(width(corners[1]))
+                }
+            }
+            (2, 1) => {
+                let c = [cell(ax + sx, ay), cell(ax + sx, ay + sy)];
+                between = Some(c);
+                width(c[0]).max(width(c[1]))
+            }
+            (1, 2) => {
+                let c = [cell(ax, ay + sy), cell(ax + sx, ay + sy)];
+                between = Some(c);
+                width(c[0]).max(width(c[1]))
+            }
             (0, 2) | (2, 0) | (2, 2) => {
                 let mid = width(cell(ax + sx, ay + sy));
                 if mid <= 0.0 {
@@ -1465,12 +1517,6 @@ impl Simulation {
             }
             _ => 0.0,
         };
-        let azimuth = (dx as f32).atan2(-dy as f32);
-        let (sa, sb) = (sp(a), sp(b));
-        let (ra, rb) = (sa.ros_at(azimuth), sb.ros_at(azimuth));
-        if ra <= 0.0 || rb <= 0.0 {
-            return f64::INFINITY;
-        }
         if crossing > 0.0 {
             let ba = sa.behavior_at(azimuth);
             let flame = ba.flame_length as f64 * self.flame_scale(ba.crown, age);
@@ -1478,8 +1524,23 @@ impl Simulation {
                 return f64::INFINITY;
             }
         }
-        let half = 0.5 * self.land.cell_size() * ((dx * dx + dy * dy) as f64).sqrt();
-        half / ra as f64 + half / rb as f64
+        let length = self.land.cell_size() * ((dx * dx + dy * dy) as f64).sqrt();
+        let Some([c1, c2]) = between else {
+            return 0.5 * length / ra as f64 + 0.5 * length / rb as f64;
+        };
+        let rate = |c: usize, beside: f32| {
+            if width(c) > 0.0 {
+                beside
+            } else {
+                sp(c).ros_at(azimuth)
+            }
+        };
+        let (r1, r2) = (rate(c1, ra), rate(c2, rb));
+        if r1 <= 0.0 || r2 <= 0.0 {
+            return f64::INFINITY;
+        }
+        let quarter = 0.25 * length;
+        quarter / ra as f64 + quarter / r1 as f64 + quarter / r2 as f64 + quarter / rb as f64
     }
 
     #[inline]
@@ -1526,6 +1587,13 @@ impl Simulation {
         };
         self.dwell[i] = s.residence.max(crossing);
         self.frontier.push(i as u32);
+        self.progress.insert(
+            i as u32,
+            EdgeProgress {
+                since: t,
+                done: [0.0; STENCIL.len()],
+            },
+        );
         self.launch_embers(i, t, &b);
 
         let sp = |c: usize| self.spread[c];
@@ -1556,14 +1624,80 @@ impl Simulation {
         }
     }
 
-    /// Best arrival time for unburned cell `b` given the current state at `self.now`,
-    /// preserving the progress made along each edge under the old conditions.
-    fn best_arrival(
+    /// Bring the edge progress of burned cell `a` up to `self.now` under the conditions
+    /// that held since its last checkpoint (`spread`, `width`). Each edge's progress grows
+    /// by the equilibrium-rate distance covered (which carries the fire's acceleration)
+    /// over that period's travel time; a blocked edge (infinite time) makes none.
+    fn checkpoint(
         &self,
-        b: usize,
-        old_spread: &impl Fn(usize) -> CellSpread,
-        old_width: &impl Fn(usize) -> f32,
-    ) -> (f64, u32) {
+        a: usize,
+        spread: &impl Fn(usize) -> CellSpread,
+        width: &impl Fn(usize) -> f32,
+    ) -> EdgeProgress {
+        let mut p = self
+            .progress
+            .get(&(a as u32))
+            .copied()
+            .unwrap_or(EdgeProgress {
+                since: self.arrival[a],
+                done: [0.0; STENCIL.len()],
+            });
+        let now = self.now;
+        if now <= p.since {
+            return p;
+        }
+        let origin = self.origin[a];
+        let age = p.since - origin;
+        let covered = self.accel_distance(age, now - origin);
+        for (k, done) in p.done.iter_mut().enumerate() {
+            let Some(b) = self.neighbor(a, k) else {
+                continue;
+            };
+            if self.arrival[b].is_finite() || *done >= 1.0 {
+                continue;
+            }
+            let t = self.travel(a, b, k, spread, width, age);
+            if t.is_finite() && t > 0.0 {
+                *done += covered / t;
+            }
+        }
+        p.since = now;
+        p
+    }
+
+    /// Checkpoints (see [`Self::checkpoint`]) for every burned neighbor of `targets`.
+    fn checkpoints(
+        &self,
+        targets: &[usize],
+        spread: &impl Fn(usize) -> CellSpread,
+        width: &impl Fn(usize) -> f32,
+    ) -> Vec<(u32, EdgeProgress)> {
+        let now = self.now;
+        let mut sources: Vec<usize> = targets
+            .iter()
+            .flat_map(|&b| (0..STENCIL.len()).filter_map(move |k| self.neighbor(b, k)))
+            .filter(|&a| self.arrival[a] <= now)
+            .collect();
+        sources.sort_unstable();
+        sources.dedup();
+        sources
+            .into_iter()
+            .map(|a| (a as u32, self.checkpoint(a, spread, width)))
+            .collect()
+    }
+
+    /// Store `checkpoints` and re-time the unburned `targets` under current conditions.
+    fn retime(&mut self, targets: &[usize], checkpoints: Vec<(u32, EdgeProgress)>) {
+        self.progress.extend(checkpoints);
+        let updates: Vec<_> = targets.iter().map(|&b| (b, self.best_arrival(b))).collect();
+        for (b, best) in updates {
+            self.set_tentative(b, best);
+        }
+    }
+
+    /// Best arrival time for unburned cell `b` under the current conditions, from each
+    /// burned neighbor's edge progress (checkpointed at `self.now`).
+    fn best_arrival(&self, b: usize) -> (f64, u32) {
         let now = self.now;
         let cur = |c: usize| self.spread[c];
         let cur_width = |c: usize| self.barrier_width[c];
@@ -1577,24 +1711,13 @@ impl Simulation {
                 continue;
             }
             let kk = opposite(k);
-            let origin = self.origin[a];
-            let age_now = now - origin;
+            let age_now = now - self.origin[a];
             let new_t = self.travel(a, b, kk, &cur, &cur_width, age_now);
             if new_t.is_infinite() {
                 continue;
             }
-            // Progress is measured in equilibrium-rate minutes, so it carries across both
-            // the change of conditions and the fire's acceleration.
-            let old_t = self.travel(a, b, kk, old_spread, old_width, self.arrival[a] - origin);
-            let remaining = if old_t.is_infinite() {
-                1.0
-            } else if self.source[b] == a as u32 && self.tentative[b].is_finite() {
-                let left = self.accel_distance(age_now, self.tentative[b] - origin);
-                (left / old_t).clamp(0.0, 1.0)
-            } else {
-                let done = self.accel_distance(self.arrival[a] - origin, age_now);
-                (1.0 - done / old_t).clamp(0.0, 1.0)
-            };
+            let done = self.progress.get(&(a as u32)).map_or(0.0, |p| p.done[kk]);
+            let remaining = (1.0 - done).clamp(0.0, 1.0);
             let cand = now + self.accelerated(remaining * new_t, age_now);
             if cand < best.0 {
                 best = (cand, a as u32);
@@ -1634,18 +1757,15 @@ impl Simulation {
             }
             if open {
                 keep.push(a as u32);
+            } else {
+                self.progress.remove(&(a as u32));
             }
         }
         self.frontier = keep;
         targets.sort_unstable();
         targets.dedup();
         let width = |c: usize| self.barrier_width[c];
-        let updates: Vec<_> = targets
-            .iter()
-            .map(|&b| (b, self.best_arrival(b, old_spread, &width)))
-            .collect();
-        for (b, best) in updates {
-            self.set_tentative(b, best);
-        }
+        let checkpoints = self.checkpoints(&targets, old_spread, &width);
+        self.retime(&targets, checkpoints);
     }
 }
