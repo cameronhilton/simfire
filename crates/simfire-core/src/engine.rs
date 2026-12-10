@@ -9,6 +9,10 @@
 //! Conditions change piecewise: on a weather change or a new treatment, pending edges
 //! keep the fraction of the distance they already covered and finish at the new rate.
 //!
+//! Where there is canopy fuel, each direction of spread can torch or crown (see
+//! [`crate::crown`]): the surface fire's rate in that direction decides it, so backing and
+//! flanking fires usually stay on the ground while the head fire runs through the canopy.
+//!
 //! Burning cells also launch embers (see [`crate::spotting`]). Each ember is a separate
 //! event that lands downwind and may start a new fire there, even across barriers. Every
 //! random draw is keyed by `(seed, cell)`, so a run stays reproducible and independent of
@@ -21,10 +25,13 @@ use std::sync::{Arc, OnceLock};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+use crate::crown::{Canopy, CrownFire, thomas_flame_length};
 use crate::fuel::{FuelCatalog, Moisture};
 use crate::landscape::Landscape;
 use crate::rng::Rng;
-use crate::spotting::{firebrand_ignition_probability, surface_fire_max_spot_distance};
+use crate::spotting::{
+    active_crown_max_spot_distance, firebrand_ignition_probability, surface_fire_max_spot_distance,
+};
 use crate::surface::{FT_PER_M, Fuelbed};
 
 const M_PER_FT: f64 = 0.3048;
@@ -77,6 +84,9 @@ const fn opposite(k: usize) -> usize {
     (k & !7) | ((k + 4) & 7)
 }
 
+/// Fuel model 10 (timber with litter and understory) is Rothermel's (1991) crown fuel.
+const CROWN_FUEL_MODEL: usize = 10;
+
 /// LANDFIRE "urban/developed" fuel code: on a 30 m grid, single-cell lines of it are roads.
 const NB_URBAN: u8 = 91;
 
@@ -90,6 +100,8 @@ pub struct Weather {
     pub moisture: Moisture,
     /// Air temperature, °C (drives firebrand ignition probability).
     pub air_temperature: f64,
+    /// Foliar moisture content of the canopy, fraction (1.0 = 100%).
+    pub foliar_moisture: f64,
     /// Optional per-cell wind (speed m/s, from-direction degrees) overriding the uniform wind.
     pub wind_grid: Option<Arc<(Vec<f32>, Vec<f32>)>>,
 }
@@ -101,6 +113,7 @@ impl Default for Weather {
             wind_from: 0.0,
             moisture: Moisture::default(),
             air_temperature: 25.0,
+            foliar_moisture: 1.0,
             wind_grid: None,
         }
     }
@@ -154,6 +167,8 @@ pub struct SimConfig {
     pub road_width: f64,
     /// Barrier width needed per meter of flame length for a barrier to hold.
     pub breach_factor: f64,
+    /// Let fires torch and crown where the landscape has canopy fuel.
+    pub crown_fire: bool,
     /// Launch embers from burning cells.
     pub spotting: bool,
     /// Seed for the stochastic parts of the model (spotting).
@@ -177,6 +192,7 @@ impl Default for SimConfig {
             dozer_width: 4.0,
             road_width: 8.0,
             breach_factor: 1.5,
+            crown_fire: true,
             spotting: true,
             seed: 0,
             ember_rate: 0.005,
@@ -184,6 +200,15 @@ impl Default for SimConfig {
             spot_delay: 5.0,
         }
     }
+}
+
+/// How a cell burned: on the surface, torching (passive crown fire) or crowning (active).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrownState {
+    Surface = 0,
+    Torching = 1,
+    Crowning = 2,
 }
 
 /// Burn state of a cell at the current time.
@@ -195,36 +220,107 @@ pub enum BurnState {
     Burned = 2,
 }
 
-/// Per-cell spread ellipse (SI units).
+/// Per-cell spread description (SI units): the surface fire ellipse plus, where there is
+/// canopy fuel, the crown fire ellipse and the Scott & Reinhardt thresholds.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct CellSpread {
-    /// Head fire rate of spread, m/min.
+    /// Surface head fire rate of spread, m/min (0 = cannot burn).
     ros: f32,
     heading: f32,
     ecc: f32,
-    /// Fireline intensity per unit spread rate, (BTU/ft/s) / (ft/min).
+    /// Surface fireline intensity per unit spread rate, (BTU/ft/s) / (ft/min).
     intensity_per_ros: f32,
     /// Flame residence time, min.
     residence: f32,
+    /// Active crown fire head rate, m/min (0 = no crown fuel).
+    crown_ros: f32,
+    crown_heading: f32,
+    crown_ecc: f32,
+    /// Surface spread rate (m/min) that starts torching, and that makes it fully crown.
+    r_initiation: f32,
+    r_sa: f32,
+    /// The canopy can carry an active crown fire.
+    active: bool,
+    /// Canopy fireline intensity per unit spread rate, (BTU/ft/s) / (ft/min).
+    canopy_intensity_per_ros: f32,
+}
+
+/// Fire behavior in one direction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Behavior {
+    /// Rate of spread, m/min.
+    ros: f32,
+    /// Flame length of the surface fire alone, m.
+    surface_flame_length: f32,
+    /// Fireline intensity, BTU/ft/s.
+    intensity: f32,
+    /// Flame length, m.
+    flame_length: f32,
+    crown: CrownState,
+}
+
+#[inline]
+fn ellipse(ros: f32, ecc: f32, heading: f32, azimuth: f32) -> f32 {
+    ros * (1.0 - ecc) / (1.0 - ecc * (azimuth - heading).cos())
 }
 
 impl CellSpread {
+    /// Rate of spread (m/min) in direction `azimuth`, including any crown fire.
     #[inline]
     fn ros_at(&self, azimuth: f32) -> f32 {
         if self.ros <= 0.0 {
             return 0.0;
         }
-        self.ros * (1.0 - self.ecc) / (1.0 - self.ecc * (azimuth - self.heading).cos())
+        self.behavior_at(azimuth).ros
     }
 
-    /// Byram flame length (m) for a fire spreading at `ros` m/min.
+    /// Fire behavior in direction `azimuth`. The fire torches where the surface rate in that
+    /// direction reaches R'initiation and crowns there if the canopy supports active crown
+    /// fire (Scott & Reinhardt 2001, evaluated per direction as in FARSITE).
     #[inline]
-    fn flame_length(&self, ros: f32) -> f32 {
-        let intensity = ros as f64 * FT_PER_M * self.intensity_per_ros as f64; // BTU/ft/s
-        if intensity < 1e-7 {
+    fn behavior_at(&self, azimuth: f32) -> Behavior {
+        let rs = if self.ros <= 0.0 {
             0.0
         } else {
-            (0.45 * intensity.powf(0.46) * M_PER_FT) as f32
+            ellipse(self.ros, self.ecc, self.heading, azimuth)
+        };
+        let (ros, ipr, crown) = if self.crown_ros > 0.0 && rs > 0.0 && rs >= self.r_initiation {
+            let rc = ellipse(self.crown_ros, self.crown_ecc, self.crown_heading, azimuth);
+            if self.active {
+                (
+                    rc,
+                    self.intensity_per_ros + self.canopy_intensity_per_ros,
+                    CrownState::Crowning,
+                )
+            } else {
+                let den = self.r_sa - self.r_initiation;
+                let cfb = if den > 1e-7 {
+                    ((rs - self.r_initiation) / den).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (
+                    rs + cfb * (rc - rs),
+                    self.intensity_per_ros + cfb * self.canopy_intensity_per_ros,
+                    CrownState::Torching,
+                )
+            }
+        } else {
+            (rs, self.intensity_per_ros, CrownState::Surface)
+        };
+        let byram = |i: f64| if i >= 1e-7 { 0.45 * i.powf(0.46) } else { 0.0 };
+        let surface_flame = byram(rs as f64 * FT_PER_M * self.intensity_per_ros as f64);
+        let intensity = ros as f64 * FT_PER_M * ipr as f64; // BTU/ft/s
+        let flame_ft = match crown {
+            CrownState::Surface => surface_flame,
+            _ => thomas_flame_length(intensity),
+        };
+        Behavior {
+            ros,
+            surface_flame_length: (surface_flame * M_PER_FT) as f32,
+            intensity: intensity as f32,
+            flame_length: (flame_ft * M_PER_FT) as f32,
+            crown,
         }
     }
 }
@@ -279,6 +375,9 @@ pub struct Simulation {
     source: Vec<u32>,
     stamp: Vec<u32>,
     flame_length: Vec<f32>,
+    /// Fireline intensity (kW/m) at the moment each cell ignited.
+    intensity: Vec<f32>,
+    crown_state: Vec<u8>,
     dwell: Vec<f32>,
     /// Burned cells that may still have unburned neighbors.
     frontier: Vec<u32>,
@@ -324,6 +423,8 @@ impl Simulation {
             source: vec![u32::MAX; n],
             stamp: vec![0; n],
             flame_length: vec![0.0; n],
+            intensity: vec![0.0; n],
+            crown_state: vec![0; n],
             dwell: vec![0.0; n],
             frontier: Vec::new(),
             heap: BinaryHeap::new(),
@@ -356,6 +457,14 @@ impl Simulation {
     /// Flame length (m) at the moment each cell ignited.
     pub fn flame_length(&self) -> &[f32] {
         &self.flame_length
+    }
+    /// Fireline intensity (kW/m) at the moment each cell ignited.
+    pub fn fireline_intensity(&self) -> &[f32] {
+        &self.intensity
+    }
+    /// How each burned cell burned, as a [`CrownState`] (0 for unburned cells).
+    pub fn crown_state(&self) -> &[u8] {
+        &self.crown_state
     }
     pub fn treatment(&self) -> &[u8] {
         &self.treatment
@@ -391,9 +500,10 @@ impl Simulation {
                 .all(|e| self.arrival[e.cell as usize].is_finite())
     }
 
-    /// Head fire rate of spread (m/min) under current conditions, per cell.
+    /// Head fire rate of spread (m/min) under current conditions, per cell, including
+    /// torching and crowning.
     pub fn rate_of_spread(&self) -> Vec<f32> {
-        self.spread.iter().map(|s| s.ros).collect()
+        self.spread.iter().map(|s| s.ros_at(s.heading)).collect()
     }
 
     /// Burn state of every cell at the current time.
@@ -579,13 +689,46 @@ impl Simulation {
             self.config.wind_limit,
         );
         let factor = self.treatment_factor(i);
-        CellSpread {
+        let mut cell = CellSpread {
             ros: (s.ros_head * M_PER_FT * factor) as f32,
             heading: s.heading as f32,
             ecc: s.eccentricity as f32,
             intensity_per_ros: (s.reaction_intensity * s.residence_time / 60.0) as f32,
             residence: s.residence_time as f32,
+            ..Default::default()
+        };
+        let canopy = Canopy {
+            cover: land.canopy_cover[i] as f64,
+            height: land.canopy_height[i] as f64,
+            base_height: land.canopy_base_height[i] as f64,
+            bulk_density: land.canopy_bulk_density[i] as f64,
+            foliar_moisture: self.weather.foliar_moisture,
+        };
+        if self.config.crown_fire && canopy.bulk_density > 0.0 && canopy.height > canopy.base_height
+        {
+            let c = CrownFire::new(
+                bed,
+                &s,
+                &self.beds[CROWN_FUEL_MODEL],
+                self.waf[i] as f64,
+                speed * FTPM_PER_MPS,
+                heading,
+                land.tan_slope[i] as f64,
+                land.upslope[i] as f64,
+                &canopy,
+                self.config.wind_limit,
+            );
+            if c.crown_ros > 0.0 {
+                cell.crown_ros = (c.crown_ros * M_PER_FT) as f32;
+                cell.crown_heading = c.crown_heading as f32;
+                cell.crown_ecc = c.crown_eccentricity as f32;
+                cell.r_initiation = (c.r_initiation * M_PER_FT) as f32;
+                cell.r_sa = (c.r_sa * M_PER_FT) as f32;
+                cell.active = c.active;
+                cell.canopy_intensity_per_ros = (c.canopy_hpa / 60.0) as f32;
+            }
         }
+        cell
     }
 
     /// 20-ft wind (speed m/s, from-direction degrees) at cell `i`.
@@ -607,26 +750,33 @@ impl Simulation {
 
     /// Launch embers from cell `i`, which ignited at `t`. Embers are released while the
     /// cell burns, fly downwind, and land up to the Albini maximum spotting distance.
-    fn launch_embers(&mut self, i: usize, t: f64) {
+    ///
+    /// Active crown fires loft embers through Albini's crown plume model; surface and
+    /// torching fires use his surface fire model with the surface flame length.
+    fn launch_embers(&mut self, i: usize, t: f64, b: &Behavior) {
         let cfg = &self.config;
-        let flame = self.flame_length[i] as f64;
-        if !cfg.spotting || cfg.ember_rate <= 0.0 || flame <= 0.0 {
+        if !cfg.spotting || cfg.ember_rate <= 0.0 || b.intensity <= 0.0 {
             return;
         }
         let (speed, from) = self.wind_at(i);
         let land = &self.land;
-        let fuel_depth = catalog()
-            .get(land.fuel[i])
-            .map_or(0.0, |f| f.depth / FT_PER_M);
-        let cover = (land.canopy_height[i] as f64).max(fuel_depth);
-        let d_max = surface_fire_max_spot_distance(flame, speed, cover);
+        let intensity_kw = b.intensity as f64 * KW_PER_M_PER_BTU_FT_S;
+        let d_max = if b.crown == CrownState::Crowning {
+            active_crown_max_spot_distance(land.canopy_height[i] as f64, intensity_kw, speed)
+        } else {
+            let fuel_depth = catalog()
+                .get(land.fuel[i])
+                .map_or(0.0, |f| f.depth / FT_PER_M);
+            let cover = (land.canopy_height[i] as f64).max(fuel_depth);
+            surface_fire_max_spot_distance(b.surface_flame_length as f64, speed, cover)
+        };
         let cs = land.cell_size();
         // Embers that land within the spread stencil add nothing the spread doesn't.
         let d_min = 2.5 * cs;
         if d_max <= d_min {
             return;
         }
-        let intensity_mw = (flame * FT_PER_M / 0.45).powf(1.0 / 0.46) * KW_PER_M_PER_BTU_FT_S / 1e3;
+        let intensity_mw = intensity_kw / 1e3;
         let mut rng = Rng::keyed(cfg.seed, i as u64, 0);
         let n = rng.poisson(cfg.ember_rate * intensity_mw);
         let downwind = (from + 180.0).to_radians();
@@ -743,7 +893,8 @@ impl Simulation {
             return f64::INFINITY;
         }
         if crossing > 0.0
-            && (sa.flame_length(ra) as f64) * self.config.breach_factor < crossing as f64
+            && (sa.behavior_at(azimuth).flame_length as f64) * self.config.breach_factor
+                < crossing as f64
         {
             return f64::INFINITY;
         }
@@ -763,7 +914,7 @@ impl Simulation {
         self.arrival[i] = t;
         self.burned_cells += 1;
         let s = self.spread[i];
-        let ros = match src {
+        let azimuth = match src {
             Some(a) => {
                 let (ax, ay) = (
                     (a % self.land.width()) as f32,
@@ -773,11 +924,15 @@ impl Simulation {
                     (i % self.land.width()) as f32,
                     (i / self.land.width()) as f32,
                 );
-                s.ros_at((bx - ax).atan2(ay - by))
+                (bx - ax).atan2(ay - by)
             }
-            None => s.ros,
+            None => s.heading,
         };
-        self.flame_length[i] = s.flame_length(ros);
+        let b = s.behavior_at(azimuth);
+        let ros = b.ros;
+        self.flame_length[i] = b.flame_length;
+        self.intensity[i] = (b.intensity as f64 * KW_PER_M_PER_BTU_FT_S) as f32;
+        self.crown_state[i] = b.crown as u8;
         // Display/observation dwell: the longer of flame residence and front crossing time.
         let crossing = if ros > 0.0 {
             self.land.cell_size() as f32 / ros
@@ -786,7 +941,7 @@ impl Simulation {
         };
         self.dwell[i] = s.residence.max(crossing);
         self.frontier.push(i as u32);
-        self.launch_embers(i, t);
+        self.launch_embers(i, t, &b);
 
         let sp = |c: usize| self.spread[c];
         let width = |c: usize| self.barrier_width[c];

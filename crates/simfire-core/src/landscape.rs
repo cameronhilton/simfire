@@ -48,6 +48,10 @@ pub struct Landscape {
     pub(crate) canopy_cover: Vec<f32>,
     /// Canopy height (m).
     pub(crate) canopy_height: Vec<f32>,
+    /// Canopy base height (m); with bulk density, enables crown fire.
+    pub(crate) canopy_base_height: Vec<f32>,
+    /// Canopy bulk density (kg/m³); 0 where there is no crown fuel.
+    pub(crate) canopy_bulk_density: Vec<f32>,
     /// Derived: tangent of slope (rise/run).
     pub(crate) tan_slope: Vec<f32>,
     /// Derived: azimuth of steepest ascent, radians clockwise from north.
@@ -98,11 +102,38 @@ impl Landscape {
             elevation,
             canopy_cover,
             canopy_height,
+            canopy_base_height: vec![0.0; n],
+            canopy_bulk_density: vec![0.0; n],
             tan_slope: vec![0.0; n],
             upslope: vec![0.0; n],
         };
         land.compute_terrain();
         Ok(land)
+    }
+
+    /// Add crown fuel layers: canopy base height (m) and canopy bulk density (kg/m³).
+    /// Without them (the default) the landscape cannot carry crown fire.
+    pub fn with_crown_fuels(
+        mut self,
+        base_height: Vec<f32>,
+        bulk_density: Vec<f32>,
+    ) -> Result<Self, LandscapeError> {
+        let n = self.len();
+        for (layer, len) in [
+            ("canopy_base_height", base_height.len()),
+            ("canopy_bulk_density", bulk_density.len()),
+        ] {
+            if len != n {
+                return Err(LandscapeError::ShapeMismatch {
+                    layer,
+                    expected: n,
+                    got: len,
+                });
+            }
+        }
+        self.canopy_base_height = base_height;
+        self.canopy_bulk_density = bulk_density;
+        Ok(self)
     }
 
     pub fn width(&self) -> usize {
@@ -131,6 +162,12 @@ impl Landscape {
     }
     pub fn canopy_height(&self) -> &[f32] {
         &self.canopy_height
+    }
+    pub fn canopy_base_height(&self) -> &[f32] {
+        &self.canopy_base_height
+    }
+    pub fn canopy_bulk_density(&self) -> &[f32] {
+        &self.canopy_bulk_density
     }
     pub fn tan_slope(&self) -> &[f32] {
         &self.tan_slope

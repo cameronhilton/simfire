@@ -1,7 +1,9 @@
 """Scenarios: a landscape plus where it is on Earth and where it came from.
 
 A saved scenario is a directory with ``landscape.tif`` (bands: fuel, elevation m,
-canopy cover fraction, canopy height m) and ``scenario.json`` (name, CRS, provenance).
+canopy cover fraction, canopy height m, canopy base height m, canopy bulk density kg/m³) and
+``scenario.json`` (name, CRS, provenance). Bundles from before crown fire have only the first
+four bands and load without crown fuels.
 """
 
 from __future__ import annotations
@@ -16,7 +18,14 @@ import numpy as np
 
 from simfire._core import Landscape, Simulation
 
-BANDS = ("fuel", "elevation", "canopy_cover", "canopy_height")
+BANDS = (
+    "fuel",
+    "elevation",
+    "canopy_cover",
+    "canopy_height",
+    "canopy_base_height",
+    "canopy_bulk_density",
+)
 
 #: Map LANDFIRE band-name fragments to scenario layers, with unit scaling to SI.
 _LANDFIRE_LAYERS = {
@@ -47,7 +56,7 @@ class Scenario:
     #: GDAL-style affine transform (a, b, c, d, e, f) of the cell grid, or None.
     transform: tuple[float, ...] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
-    #: Extra layers not used by the surface fire model yet (e.g. canopy base height).
+    #: Extra layers from the source data that the engine doesn't use (not saved).
     extra_layers: dict[str, np.ndarray] = field(default_factory=dict)
 
     # ---- construction -----------------------------------------------------------------
@@ -109,9 +118,11 @@ class Scenario:
             fuel = np.where(np.isfinite(fuel_raw), fuel_raw, 0).clip(0, 255).astype(np.uint8)
             elev = layers.pop("elevation")
             elev = np.where(np.isfinite(elev), elev, np.nanmean(elev)).astype(np.float32)
-            cc = np.nan_to_num(layers.pop("canopy_cover", np.zeros_like(elev))).astype(np.float32)
-            ch = np.nan_to_num(layers.pop("canopy_height", np.zeros_like(elev))).astype(np.float32)
-            land = Landscape(fuel, elev, float(abs(ds.res[0])), cc, ch)
+            canopy = [
+                np.nan_to_num(layers.pop(k, np.zeros_like(elev))).clip(min=0).astype(np.float32)
+                for k in BANDS[2:]
+            ]
+            land = Landscape(fuel, elev, float(abs(ds.res[0])), *canopy)
             return cls(
                 land,
                 name=name or Path(path).stem,
@@ -130,9 +141,7 @@ class Scenario:
         d = Path(directory)
         d.mkdir(parents=True, exist_ok=True)
         land = self.landscape
-        stack = np.stack(
-            [land.fuel.astype(np.float32), land.elevation, land.canopy_cover, land.canopy_height]
-        )
+        stack = np.stack([land.fuel.astype(np.float32), *(getattr(land, b) for b in BANDS[1:])])
         transform = (
             Affine(*self.transform)
             if self.transform
@@ -154,7 +163,7 @@ class Scenario:
             ds.write(stack)
             ds.descriptions = BANDS
         meta = {
-            "format": "simfire-scenario/1",
+            "format": "simfire-scenario/2",
             "name": self.name,
             "crs": self.crs,
             "transform": list(self.transform) if self.transform else None,
@@ -171,13 +180,12 @@ class Scenario:
         d = Path(directory)
         meta = json.loads((d / "scenario.json").read_text())
         with rasterio.open(d / "landscape.tif") as ds:
-            fuel, elev, cc, ch = ds.read()
+            fuel, *rest = ds.read()  # 4 bands (format 1) or 6 (format 2)
         land = Landscape(
             fuel.astype(np.uint8),
-            elev.astype(np.float32),
+            rest[0].astype(np.float32),
             float(meta["cell_size"]),
-            cc.astype(np.float32),
-            ch.astype(np.float32),
+            *(band.astype(np.float32) for band in rest[1:]),
         )
         t = meta.get("transform")
         return cls(

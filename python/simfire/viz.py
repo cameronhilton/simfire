@@ -80,7 +80,10 @@ def render(
     age = sim.time - arrival  # minutes since ignition (negative/inf if unburned)
 
     burned = state == 2
-    char = _CHAR * (0.55 + 0.6 * shade)
+    # Torched and crowned stands burn out blacker than surface fire leaves them.
+    crown = sim.crown_state
+    darken = np.where(crown == 2, 0.45, np.where(crown == 1, 0.7, 1.0))[..., None]
+    char = _CHAR * (0.55 + 0.6 * shade) * darken
     img = np.where(burned[..., None], char, img)
 
     # Embers: recently burned out cells glow dull red, fading to char.

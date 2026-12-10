@@ -129,6 +129,8 @@ pub fn generate(p: &ProcgenParams) -> Landscape {
     let mut fuel = vec![GR2; w * h];
     let mut cover = vec![0f32; w * h];
     let mut height_m = vec![0f32; w * h];
+    let mut base_m = vec![0f32; w * h];
+    let mut density = vec![0f32; w * h];
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
@@ -160,6 +162,10 @@ pub fn generate(p: &ProcgenParams) -> Landscape {
             if matches!(f, TU5 | TL3 | TL8) {
                 cover[i] = (0.45 + 0.3 * (n * 0.5 + 0.5)) as f32;
                 height_m[i] = (14.0 + 12.0 * rel) as f32;
+                // Timber-understory has ladder fuels (low crowns); litter stands are open.
+                let ladder = if f == TU5 { 1.5 } else { 4.0 };
+                base_m[i] = (ladder + 2.5 * (jitter / 0.08 * 0.5 + 0.5)) as f32;
+                density[i] = (0.08 + 0.10 * (n * 0.5 + 0.5)) as f32;
             }
         }
     }
@@ -176,6 +182,7 @@ pub fn generate(p: &ProcgenParams) -> Landscape {
             for yy in from.min(y)..=from.max(y) {
                 fuel[yy * w + x] = NB_URBAN;
                 cover[yy * w + x] = 0.0;
+                density[yy * w + x] = 0.0;
             }
             prev_y = Some(y);
         }
@@ -184,5 +191,7 @@ pub fn generate(p: &ProcgenParams) -> Landscape {
     land.fuel = fuel;
     land.canopy_cover = cover;
     land.canopy_height = height_m;
+    land.canopy_base_height = base_m;
+    land.canopy_bulk_density = density;
     land
 }

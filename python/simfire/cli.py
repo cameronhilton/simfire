@@ -59,6 +59,8 @@ def _run(args: argparse.Namespace) -> int:
         moisture=MOISTURE[args.moisture](),
         air_temperature=args.air_temp,
         spotting=not args.no_spotting,
+        crown_fire=not args.no_crown_fire,
+        foliar_moisture=args.foliar_moisture / 100,
         seed=args.seed,
     )
     x, y = _ignition(scn, args)
@@ -76,7 +78,8 @@ def _run(args: argparse.Namespace) -> int:
     dt = time.perf_counter() - t0
     print(
         f"{scn.name}: ignited ({x}, {y}); after {args.hours:g} h "
-        f"burned {sim.burned_area_ha:,.0f} ha, {sim.spot_fires} spot fires "
+        f"burned {sim.burned_area_ha:,.0f} ha, {sim.spot_fires} spot fires, "
+        f"{int((sim.crown_state == 2).sum())} crowning cells "
         f"({dt:.2f} s) -> {out}"
     )
     return 0
@@ -106,6 +109,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--moisture", choices=sorted(MOISTURE), default="dry")
     r.add_argument("--air-temp", type=float, default=25.0, help="air temperature, °C")
     r.add_argument("--no-spotting", action="store_true", help="disable ember spotting")
+    r.add_argument("--no-crown-fire", action="store_true", help="keep fire on the surface")
+    r.add_argument("--foliar-moisture", type=float, default=100.0, help="foliar moisture, %%")
     r.add_argument("--hours", type=float, default=6.0)
     r.add_argument("--frame-minutes", type=float, default=10.0)
     r.add_argument("--scale", type=int, default=2)

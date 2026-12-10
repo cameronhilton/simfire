@@ -115,13 +115,16 @@ struct PyLandscape(Arc<simfire_core::Landscape>);
 #[pymethods]
 impl PyLandscape {
     #[new]
-    #[pyo3(signature = (fuel, elevation, cell_size, canopy_cover=None, canopy_height=None))]
+    #[pyo3(signature = (fuel, elevation, cell_size, canopy_cover=None, canopy_height=None, canopy_base_height=None, canopy_bulk_density=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         fuel: PyReadonlyArray2<'_, u8>,
         elevation: PyReadonlyArray2<'_, f32>,
         cell_size: f64,
         canopy_cover: Option<PyReadonlyArray2<'_, f32>>,
         canopy_height: Option<PyReadonlyArray2<'_, f32>>,
+        canopy_base_height: Option<PyReadonlyArray2<'_, f32>>,
+        canopy_bulk_density: Option<PyReadonlyArray2<'_, f32>>,
     ) -> PyResult<Self> {
         let [h, w] = fuel.shape().try_into().expect("2-D");
         if elevation.shape() != [h, w] {
@@ -141,6 +144,16 @@ impl PyLandscape {
             canopy_height.as_ref().map(owned),
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let land = if canopy_base_height.is_some() || canopy_bulk_density.is_some() {
+            let zeros = || vec![0.0; w * h];
+            land.with_crown_fuels(
+                canopy_base_height.as_ref().map_or_else(zeros, owned),
+                canopy_bulk_density.as_ref().map_or_else(zeros, owned),
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?
+        } else {
+            land
+        };
         Ok(Self(Arc::new(land)))
     }
 
@@ -222,6 +235,26 @@ impl PyLandscape {
             self.0.canopy_height().to_vec(),
         )
     }
+    /// Canopy base height (m).
+    #[getter]
+    fn canopy_base_height<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        grid(
+            py,
+            self.0.height(),
+            self.0.width(),
+            self.0.canopy_base_height().to_vec(),
+        )
+    }
+    /// Canopy bulk density (kg/m³).
+    #[getter]
+    fn canopy_bulk_density<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        grid(
+            py,
+            self.0.height(),
+            self.0.width(),
+            self.0.canopy_bulk_density().to_vec(),
+        )
+    }
     /// Slope in degrees.
     #[getter]
     fn slope<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
@@ -266,12 +299,14 @@ fn parse_treatment(kind: &str) -> PyResult<Treatment> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_weather(
     land: &simfire_core::Landscape,
     wind_speed: f64,
     wind_from: f64,
     moisture: Option<PyMoisture>,
     air_temperature: f64,
+    foliar_moisture: f64,
     wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
 ) -> PyResult<Weather> {
     if !(wind_speed.is_finite() && wind_speed >= 0.0) {
@@ -296,6 +331,7 @@ fn make_weather(
         wind_from,
         moisture: moisture.map_or_else(Moisture::default, |m| m.0),
         air_temperature,
+        foliar_moisture,
         wind_grid,
     })
 }
@@ -309,7 +345,7 @@ struct PySimulation(Simulation);
 #[pymethods]
 impl PySimulation {
     #[new]
-    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0))]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         landscape: &PyLandscape,
@@ -317,6 +353,7 @@ impl PySimulation {
         wind_from: f64,
         moisture: Option<PyMoisture>,
         air_temperature: f64,
+        foliar_moisture: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
         wind_limit: bool,
         wetline_factor: f64,
@@ -325,6 +362,7 @@ impl PySimulation {
         dozer_width: f64,
         road_width: f64,
         breach_factor: f64,
+        crown_fire: bool,
         spotting: bool,
         seed: u64,
         ember_rate: f64,
@@ -337,6 +375,7 @@ impl PySimulation {
             wind_from,
             moisture,
             air_temperature,
+            foliar_moisture,
             wind_grid,
         )?;
         let config = SimConfig {
@@ -347,6 +386,7 @@ impl PySimulation {
             dozer_width,
             road_width,
             breach_factor,
+            crown_fire,
             spotting,
             seed,
             ember_rate,
@@ -380,13 +420,14 @@ impl PySimulation {
     }
 
     /// Change the weather now.
-    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, air_temperature=25.0, wind_grid=None))]
+    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, air_temperature=25.0, foliar_moisture=1.0, wind_grid=None))]
     fn set_weather(
         &mut self,
         wind_speed: f64,
         wind_from: f64,
         moisture: Option<PyMoisture>,
         air_temperature: f64,
+        foliar_moisture: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
     ) -> PyResult<()> {
         let w = make_weather(
@@ -395,6 +436,7 @@ impl PySimulation {
             wind_from,
             moisture,
             air_temperature,
+            foliar_moisture,
             wind_grid,
         )?;
         self.0.set_weather(w);
@@ -402,7 +444,8 @@ impl PySimulation {
     }
 
     /// Schedule a weather change at absolute time `at` (minutes).
-    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, air_temperature=25.0, wind_grid=None))]
+    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, air_temperature=25.0, foliar_moisture=1.0, wind_grid=None))]
+    #[allow(clippy::too_many_arguments)]
     fn schedule_weather(
         &mut self,
         at: f64,
@@ -410,6 +453,7 @@ impl PySimulation {
         wind_from: f64,
         moisture: Option<PyMoisture>,
         air_temperature: f64,
+        foliar_moisture: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
     ) -> PyResult<()> {
         let w = make_weather(
@@ -418,6 +462,7 @@ impl PySimulation {
             wind_from,
             moisture,
             air_temperature,
+            foliar_moisture,
             wind_grid,
         )?;
         self.0.schedule_weather(at, w);
@@ -495,6 +540,23 @@ impl PySimulation {
     fn flame_length<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
         let l = self.0.landscape();
         grid(py, l.height(), l.width(), self.0.flame_length().to_vec())
+    }
+    /// Fireline intensity (kW/m) when each cell ignited (0 where unburned).
+    #[getter]
+    fn fireline_intensity<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        let l = self.0.landscape();
+        grid(
+            py,
+            l.height(),
+            l.width(),
+            self.0.fireline_intensity().to_vec(),
+        )
+    }
+    /// How each cell burned: 0 surface (or unburned), 1 torching, 2 crowning.
+    #[getter]
+    fn crown_state<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<u8>> {
+        let l = self.0.landscape();
+        grid(py, l.height(), l.width(), self.0.crown_state().to_vec())
     }
     /// Treatment per cell: 0 none, 1 handline, 2 wetline, 3 retardant, 4 dozer line.
     #[getter]

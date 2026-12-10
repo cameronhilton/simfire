@@ -135,3 +135,37 @@ def test_spotting_jumps_a_river_and_is_seeded():
     assert on.spot_fires > 0 and np.isfinite(on.arrival[:, 110:]).any()
     np.testing.assert_array_equal(on.arrival, run(seed=1).arrival)
     assert not np.array_equal(on.arrival, run(seed=2).arrival)
+
+
+def test_crown_fire_in_a_low_canopy_stand():
+    n = 120
+    full = lambda v: np.full((40, n), v, np.float32)  # noqa: E731
+    land = Landscape(
+        np.full((40, n), 2, np.uint8),
+        full(100),
+        30.0,
+        canopy_cover=full(0.5),
+        canopy_height=full(15),
+        canopy_base_height=full(1),
+        canopy_bulk_density=full(0.1),
+    )
+    assert land.canopy_bulk_density[0, 0] == pytest.approx(0.1)
+
+    def run(**kw):
+        sim = Simulation(
+            land,
+            wind_speed=mph(25),
+            wind_from=270,
+            moisture=Moisture.very_dry(),
+            spotting=False,
+            **kw,
+        )
+        sim.ignite(10, 20)
+        sim.advance(30)
+        return sim
+
+    crown, surface = run(), run(crown_fire=False)
+    assert (crown.crown_state == 2).any()
+    assert not surface.crown_state.any()
+    assert crown.burned_cells > 2 * surface.burned_cells
+    assert crown.fireline_intensity.max() > 10_000

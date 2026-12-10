@@ -18,7 +18,12 @@ def test_landfire_geotiff_loads_with_units():
     assert 800 < land.elevation.mean() < 1600  # meters
     assert land.canopy_cover.min() >= 0 and land.canopy_cover.max() <= 1
     assert land.canopy_height.max() < 60  # meters, not decimeters
-    assert {"canopy_base_height", "canopy_bulk_density"} <= set(scn.extra_layers)
+    # Crown fuels: LANDFIRE stores base height in m * 10 and bulk density in kg/m^3 * 100.
+    cbh, cbd = land.canopy_base_height, land.canopy_bulk_density
+    assert cbd.max() > 0 and cbd.max() < 0.5  # kg/m^3
+    assert cbh.max() < 20  # meters
+    forested = cbd > 0
+    assert (cbh[forested] <= land.canopy_height[forested]).mean() > 0.9
 
 
 def test_georeferencing_roundtrip():
@@ -51,3 +56,12 @@ def test_landfire_fetch_live(tmp_path):
     scn = Scenario.from_landfire((-116.60, 33.06, -116.59, 33.07), cache_dir=tmp_path)
     assert scn.landscape.cell_size == 30
     assert scn.landscape.fuel.size > 0
+
+
+def test_save_load_keeps_crown_fuels(tmp_path):
+    scn = Scenario.procedural(48, 40, seed=3)
+    land = scn.landscape
+    assert land.canopy_bulk_density.max() > 0
+    loaded = Scenario.load(scn.save(tmp_path / "s"))
+    np.testing.assert_array_equal(loaded.landscape.canopy_base_height, land.canopy_base_height)
+    np.testing.assert_array_equal(loaded.landscape.canopy_bulk_density, land.canopy_bulk_density)

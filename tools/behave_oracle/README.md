@@ -20,9 +20,18 @@ cargo fmt
 ```
 
 `spot_oracle.cpp` generates `crates/simfire-core/tests/data/spot_reference.csv` (maximum
-surface-fire spotting distance and firebrand ignition probability, 285 cases) the same way:
+surface-fire and active crown fire spotting distance, and firebrand ignition probability; 360
+cases) the same way:
 
 ```bash
 c++ -std=c++17 -O2 -w -I$B spot_oracle.cpp $(ls $B/*.cpp | grep -v client.cpp) -o /tmp/spot_oracle
 /tmp/spot_oracle > ../../crates/simfire-core/tests/data/spot_reference.csv
+```
+
+`crown_oracle.cpp` generates `crates/simfire-core/tests/data/crown_reference.csv` (Scott &
+Reinhardt crown fire runs, 2,016 cases):
+
+```bash
+c++ -std=c++17 -O2 -w -I$B crown_oracle.cpp $(ls $B/*.cpp | grep -v client.cpp) -o /tmp/crown_oracle
+/tmp/crown_oracle > ../../crates/simfire-core/tests/data/crown_reference.csv
 ```

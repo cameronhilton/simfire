@@ -24,6 +24,23 @@ int main() {
         printf("spot,%g,%g,%g,%.6f\n", fl, w, c,
                spot.getMaxFlatTerrainSpottingDistanceFromSurfaceFire(LengthUnits::Meters));
     }
+    // a = canopy height m, b = 20-ft wind m/s, c = crown fireline intensity kW/m -> distance m
+    const double heights[] = {5.0, 15.0, 30.0};
+    const double cwinds[] = {0.0, 3.0, 8.0, 15.0, 25.0};
+    const double ints[] = {500.0, 2000.0, 10000.0, 40000.0, 100000.0};
+    for (double ht : heights) for (double w : cwinds) for (double fi : ints) {
+        Spot spot;
+        spot.setDownwindCanopyMode(SpotDownWindCanopyMode::CLOSED);
+        spot.setTreeHeight(ht, LengthUnits::Meters);
+        spot.setFirelineIntensity(fi, FirelineIntensityUnits::KilowattsPerMeter);
+        spot.setWindSpeedAtTwentyFeet(w, SpeedUnits::MetersPerSecond);
+        spot.setLocation(SpotFireLocation::RIDGE_TOP);
+        spot.setRidgeToValleyDistance(0, LengthUnits::Meters);
+        spot.setRidgeToValleyElevation(0, LengthUnits::Meters);
+        spot.calculateSpottingDistanceFromActiveCrown();
+        printf("crown,%g,%g,%g,%.6f\n", ht, w, fi,
+               spot.getMaxMountainousTerrainSpottingDistanceFromActiveCrown(LengthUnits::Meters));
+    }
     // a = air temperature C, b = sun shade fraction, c = 1-h moisture fraction -> probability
     const double temps[] = {0.0, 15.0, 25.0, 35.0, 45.0};
     const double shades[] = {0.0, 0.5, 1.0};

@@ -36,6 +36,8 @@ class Landscape:
         cell_size: float,
         canopy_cover: npt.NDArray[np.float32] | None = None,
         canopy_height: npt.NDArray[np.float32] | None = None,
+        canopy_base_height: npt.NDArray[np.float32] | None = None,
+        canopy_bulk_density: npt.NDArray[np.float32] | None = None,
     ) -> None: ...
     @staticmethod
     def procedural(
@@ -57,6 +59,8 @@ class Landscape:
     elevation: npt.NDArray[np.float32]
     canopy_cover: npt.NDArray[np.float32]
     canopy_height: npt.NDArray[np.float32]
+    canopy_base_height: npt.NDArray[np.float32]
+    canopy_bulk_density: npt.NDArray[np.float32]
     slope: npt.NDArray[np.float32]
     aspect: npt.NDArray[np.float32]
 
@@ -71,6 +75,7 @@ class Simulation:
         wind_from: float = 0.0,
         moisture: Moisture | None = None,
         air_temperature: float = 25.0,
+        foliar_moisture: float = 1.0,
         wind_grid: WindGrid | None = None,
         wind_limit: bool = False,
         wetline_factor: float = 0.25,
@@ -79,6 +84,7 @@ class Simulation:
         dozer_width: float = 4.0,
         road_width: float = 8.0,
         breach_factor: float = 1.5,
+        crown_fire: bool = True,
         spotting: bool = True,
         seed: int = 0,
         ember_rate: float = 0.005,
@@ -94,6 +100,7 @@ class Simulation:
         wind_from: float,
         moisture: Moisture | None = None,
         air_temperature: float = 25.0,
+        foliar_moisture: float = 1.0,
         wind_grid: WindGrid | None = None,
     ) -> None: ...
     def schedule_weather(
@@ -104,6 +111,7 @@ class Simulation:
         wind_from: float,
         moisture: Moisture | None = None,
         air_temperature: float = 25.0,
+        foliar_moisture: float = 1.0,
         wind_grid: WindGrid | None = None,
     ) -> None: ...
     def apply_treatment(self, cells: list[tuple[int, int]], kind: str) -> None: ...
@@ -118,6 +126,8 @@ class Simulation:
     arrival: npt.NDArray[np.float32]
     burn_state: npt.NDArray[np.uint8]
     flame_length: npt.NDArray[np.float32]
+    fireline_intensity: npt.NDArray[np.float32]
+    crown_state: npt.NDArray[np.uint8]
     treatment: npt.NDArray[np.uint8]
     rate_of_spread: npt.NDArray[np.float32]
 
