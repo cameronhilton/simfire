@@ -1,0 +1,329 @@
+"""Replay a historical fire and score the simulation against its observed perimeters.
+
+A replay:
+
+1. frames the fire (all perimeters and the origin, padded) and loads LANDFIRE fuels from the
+   newest version that predates the fire (:func:`simfire.data.landfire.prefire_layers`);
+2. puts hourly historical weather on the simulation's schedule
+   (:mod:`simfire.data.weather`), with the dead fuel moisture model on. The simulation
+   starts ``spinup_hours`` before ignition so dead fuels are conditioned by the days before
+   the fire rather than by a preset;
+3. ignites at the reported point of origin at discovery time, or (``start="perimeter"``)
+   burns the earliest perimeter at its mapped time;
+4. at each later perimeter time, compares the simulated burned area (cells reached by fire)
+   with the rasterized perimeter.
+
+The simulation has no suppression, so it is expected to overshoot once crews contain the
+real fire. Nothing here is fitted to the observations.
+
+Skill scores, per observation time, over cells: Sørensen-Dice ``2|S∩O| / (|S|+|O|)`` and
+Jaccard ``|S∩O| / |S∪O|`` (1 = perfect, 0 = no overlap).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+import numpy as np
+
+from simfire._core import Moisture, Simulation
+
+MOISTURE = {
+    "very-dry": Moisture.very_dry,
+    "dry": Moisture.dry,
+    "moderate": Moisture.moderate,
+    "wet": Moisture.wet,
+}
+
+
+def skill(sim_burned: np.ndarray, observed: np.ndarray, cell_ha: float) -> dict[str, float]:
+    """Overlap of two burned masks: Dice, Jaccard and the areas (ha) behind them."""
+    s, o = sim_burned.astype(bool), observed.astype(bool)
+    hit = int((s & o).sum())
+    ns, no = int(s.sum()), int(o.sum())
+    union = ns + no - hit
+    return {
+        "dice": 2 * hit / (ns + no) if ns + no else 1.0,
+        "jaccard": hit / union if union else 1.0,
+        "sim_ha": ns * cell_ha,
+        "obs_ha": no * cell_ha,
+        "hit_ha": hit * cell_ha,
+        "miss_ha": (no - hit) * cell_ha,
+        "false_ha": (ns - hit) * cell_ha,
+    }
+
+
+def _touches_edge(mask: np.ndarray) -> bool:
+    return bool(mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any())
+
+
+@dataclass
+class ReplayConfig:
+    #: Preset for live fuel moisture and the starting 10/100-h moisture before spin-up.
+    moisture: str = "dry"
+    #: Hours of weather before ignition used to condition dead fuel moisture.
+    spinup_hours: float = 240.0
+    #: "origin": ignite the point of origin at discovery. "perimeter": burn the earliest
+    #: perimeter at its mapped time and score the later ones.
+    start: str = "origin"
+    #: Stop after this many hours from ignition (default: the last perimeter).
+    max_hours: float | None = None
+    seed: int = 0
+    spotting: bool = True
+    crown_fire: bool = True
+
+
+@dataclass
+class Observation:
+    time: dt.datetime
+    hours: float  # since ignition
+    dice: float
+    jaccard: float
+    sim_ha: float
+    obs_ha: float
+    hit_ha: float
+    miss_ha: float
+    false_ha: float
+    #: The simulated fire reached the edge of the grid (its area is then a lower bound).
+    sim_at_edge: bool
+
+
+@dataclass
+class ReplayResult:
+    fire: str
+    irwin_id: str
+    ignition_time: dt.datetime
+    ignition_cell: tuple[int, int]
+    config: ReplayConfig
+    observations: list[Observation]
+    sim: Simulation
+    #: Rasterized observed perimeters, one per observation.
+    observed: list[np.ndarray] = field(repr=False, default_factory=list)
+    #: Simulation minutes at ignition (after spin-up).
+    ignition_minutes: float = 0.0
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "fire": self.fire,
+            "irwin_id": self.irwin_id,
+            "ignition_time": self.ignition_time.isoformat(),
+            "ignition_cell": list(self.ignition_cell),
+            "config": asdict(self.config),
+            "observations": [{**asdict(o), "time": o.time.isoformat()} for o in self.observations],
+        }
+
+    def table(self) -> str:
+        rows = [
+            f"{'perimeter (UTC)':17s} {'hours':>6s} {'observed ha':>11s} {'sim ha':>9s} "
+            f"{'Dice':>6s} {'Jaccard':>7s}"
+        ]
+        for o in self.observations:
+            rows.append(
+                f"{o.time:%Y-%m-%d %H:%M} {o.hours:6.1f} {o.obs_ha:11,.0f} {o.sim_ha:9,.0f} "
+                f"{o.dice:6.3f} {o.jaccard:7.3f}" + ("  (sim reached grid edge)" * o.sim_at_edge)
+            )
+        return "\n".join(rows)
+
+
+def ignition_time(fire, config: ReplayConfig) -> dt.datetime:
+    return fire.discovery if config.start == "origin" else fire.perimeters[0].time
+
+
+def weather_request(fire, config: ReplayConfig | None = None):
+    """(lat, lon, first day, last day) of the weather a replay needs: at the reported origin
+    (or the first perimeter's center), from ``spinup_hours`` before ignition to a day after
+    the last perimeter. The point does not depend on the grid, so results don't either."""
+    from simfire.data import fires
+
+    cfg = config or ReplayConfig()
+    if fire.origin:
+        lon, lat = fire.origin
+    else:
+        pts = list(fires._coords(fire.perimeters[0].geometry))
+        lon, lat = float(np.mean([p[0] for p in pts])), float(np.mean([p[1] for p in pts]))
+    start = ignition_time(fire, cfg) - dt.timedelta(hours=cfg.spinup_hours)
+    end = fire.perimeters[-1].time + dt.timedelta(days=1)
+    return lat, lon, start.date(), end.date()
+
+
+def fetch_weather(fire, config: ReplayConfig | None = None, *, cache_dir=None):
+    """Hourly weather for a replay (:func:`weather_request`), cached."""
+    from simfire.data import weather
+
+    return weather.fetch(*weather_request(fire, config), cache_dir=cache_dir)
+
+
+def _solar_hour(t: dt.datetime, lon: float) -> tuple[float, float]:
+    """(day of year, local mean solar hour) at UTC time ``t`` and longitude ``lon``."""
+    local = t + dt.timedelta(hours=lon / 15.0)
+    hour = local.hour + local.minute / 60 + local.second / 3600
+    return float(local.timetuple().tm_yday), hour
+
+
+def _reaches(burnable: np.ndarray, x: int, y: int, need: int) -> bool:
+    """Whether the 4-connected burnable region around (x, y) has at least ``need`` cells.
+
+    4-connected because the engine does not let fire slip diagonally between road cells.
+    """
+    h, w = burnable.shape
+    seen = {(x, y)}
+    todo = [(x, y)]
+    while todo and len(seen) < need:
+        cx, cy = todo.pop()
+        for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+            if 0 <= nx < w and 0 <= ny < h and (nx, ny) not in seen and burnable[ny, nx]:
+                seen.add((nx, ny))
+                todo.append((nx, ny))
+    return len(seen) >= need
+
+
+def ignition_cell(
+    sim: Simulation,
+    x: int,
+    y: int,
+    *,
+    within: np.ndarray | None = None,
+    need: int = 500,
+    max_tries: int = 2000,
+):
+    """The burnable cell nearest (x, y) that connects to at least ``need`` burnable cells,
+    preferring cells inside the mask ``within`` (e.g. the earliest observed perimeter).
+
+    Reported origins often sit on a road or in a town (unburnable in LANDFIRE). The nearest
+    burnable cell can then be a pocket enclosed by roads that the fire can't leave, which
+    is why a connected region is required, or lie across a freeway from where the fire
+    actually burned, which is what ``within`` resolves.
+    """
+    burnable = sim.rate_of_spread > 0
+    candidates = burnable if within is None else burnable & within
+    if not candidates.any():
+        candidates = burnable
+    ys, xs = np.nonzero(candidates)
+    if not len(xs):
+        raise ValueError("no burnable cell to ignite")
+    order = np.argsort((xs - x) ** 2 + (ys - y) ** 2, kind="stable")[:max_tries]
+    for k in order:
+        if _reaches(burnable, int(xs[k]), int(ys[k]), need):
+            return int(xs[k]), int(ys[k])
+    raise ValueError(f"no burnable region of {need} cells near ({x}, {y})")
+
+
+def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -> ReplayResult:
+    """Replay ``fire`` (:class:`~simfire.data.fires.FireRecord`) on ``scenario`` under hourly
+    weather ``wx`` (:class:`~simfire.data.weather.HourlyWeather`)."""
+    from simfire.data import fires, weather
+
+    cfg = config or ReplayConfig()
+    say = progress or (lambda msg: None)
+    if cfg.start not in ("origin", "perimeter"):
+        raise ValueError(f"start must be 'origin' or 'perimeter', got {cfg.start!r}")
+    masks = fires.burned_masks(fire, scenario)
+    perims = list(zip(fire.perimeters, masks, strict=True))
+    t_ign = ignition_time(fire, cfg)
+    if cfg.start == "origin":
+        if fire.origin is None:
+            raise ValueError(f"{fire.name} has no point of origin; use start='perimeter'")
+        perims = [(p, m) for p, m in perims if p.time > t_ign]
+    else:
+        first_mask = masks[0]
+        perims = perims[1:]
+    if cfg.max_hours is not None:
+        perims = [
+            (p, m) for p, m in perims if (p.time - t_ign).total_seconds() <= cfg.max_hours * 3600
+        ]
+    if not perims:
+        raise ValueError(f"{fire.name}: no perimeter to score after ignition")
+
+    t0 = t_ign - dt.timedelta(hours=cfg.spinup_hours)
+    west, south, east, north = scenario.bounds_lonlat()
+    doy, hour = _solar_hour(t0, (west + east) / 2)
+    preset = MOISTURE[cfg.moisture]()
+    sim = scenario.simulation(
+        moisture=preset,
+        moisture_model=True,
+        day_of_year=doy,
+        start_hour=hour,
+        spotting=cfg.spotting,
+        crown_fire=cfg.crown_fire,
+        seed=cfg.seed,
+    )
+    weather.apply(sim, wx, t0, moisture=preset)
+    ign_min = cfg.spinup_hours * 60.0
+    say(f"conditioning fuels for {cfg.spinup_hours:g} h of weather before ignition")
+    sim.advance(ign_min)
+
+    if cfg.start == "origin":
+        x, y = scenario.lonlat_to_cell(*fire.origin)
+        h, w = scenario.landscape.shape
+        x0, y0 = min(max(x, 0), w - 1), min(max(y, 0), h - 1)
+        # The reported origin is often approximate (a dispatch location), but the fire
+        # started inside its own scar: if the earliest perimeter was mapped within a day,
+        # ignite at its burnable cell nearest the reported origin.
+        early = fire.perimeters[0].time - fire.discovery <= dt.timedelta(hours=24)
+        x, y = ignition_cell(sim, x0, y0, within=masks[0] if early else None)
+        if (x, y) != (x0, y0):
+            fuel = scenario.landscape.fuel[y0, x0]
+            dist = scenario.landscape.cell_size * float(np.hypot(x - x0, y - y0))
+            say(f"reported origin {(x0, y0)} (fuel {fuel}) moved {dist:.0f} m to {(x, y)}")
+        if not sim.ignite(x, y):
+            raise RuntimeError(f"ignition at {(x, y)} failed")
+        cell = (x, y)
+    else:
+        ys, xs = np.nonzero(first_mask)
+        lit = sum(sim.ignite(int(cx), int(cy)) for cx, cy in zip(xs, ys, strict=True))
+        if not lit:
+            raise ValueError("the earliest perimeter covers no burnable cell")
+        cell = (int(np.mean(xs)), int(np.mean(ys)))
+    say(f"ignited at {t_ign:%Y-%m-%d %H:%M} UTC, cell {cell}")
+
+    cell_ha = scenario.landscape.cell_size**2 / 1e4
+    obs: list[Observation] = []
+    observed: list[np.ndarray] = []
+    for p, mask in perims:
+        hours = (p.time - t_ign).total_seconds() / 3600
+        sim.advance(ign_min + hours * 60 - sim.time)
+        burned = sim.arrival <= sim.time
+        s = skill(burned, mask, cell_ha)
+        obs.append(Observation(p.time, hours, **s, sim_at_edge=_touches_edge(burned)))
+        observed.append(mask)
+        say(f"+{hours:.1f} h: observed {s['obs_ha']:,.0f} ha, sim {s['sim_ha']:,.0f} ha")
+    return ReplayResult(fire.name, fire.irwin_id, t_ign, cell, cfg, obs, sim, observed, ign_min)
+
+
+def ensemble_table(results: list[ReplayResult]) -> str:
+    """Median and range over runs (e.g. ember seeds) of simulated area and Dice per perimeter."""
+    rows = [
+        f"{'perimeter (UTC)':17s} {'hours':>6s} {'observed ha':>11s}  "
+        f"{'sim ha median [range]':26s} {'Dice median [range]'}"
+    ]
+    for i, o in enumerate(results[0].observations):
+        ha = np.array([r.observations[i].sim_ha for r in results])
+        dice = np.array([r.observations[i].dice for r in results])
+        sim_col = f"{np.median(ha):,.0f} [{ha.min():,.0f}-{ha.max():,.0f}]"
+        dice_col = f"{np.median(dice):.3f} [{dice.min():.3f}-{dice.max():.3f}]"
+        rows.append(
+            f"{o.time:%Y-%m-%d %H:%M} {o.hours:6.1f} {o.obs_ha:11,.0f}  {sim_col:26s} {dice_col}"
+        )
+    return "\n".join(rows)
+
+
+def overlay(result: ReplayResult, index: int = -1, *, scale: int = 1) -> np.ndarray:
+    """RGB image of the simulation at its current time with an observed perimeter outlined.
+
+    Render after the run (the simulation is at the last observation) and outline the
+    observation ``index``; unburned islands inside the perimeter are outlined too.
+    """
+    from simfire import viz
+
+    img = viz.upscale(viz.render(result.sim), scale)
+    mask = result.observed[index]
+    if scale > 1:
+        mask = mask.repeat(scale, axis=0).repeat(scale, axis=1)
+    edge = mask & ~(
+        np.roll(mask, 1, 0) & np.roll(mask, -1, 0) & np.roll(mask, 1, 1) & np.roll(mask, -1, 1)
+    )
+    img = img.copy()
+    img[edge] = (40, 220, 255)
+    return img

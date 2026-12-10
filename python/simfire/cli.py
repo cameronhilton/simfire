@@ -1,8 +1,9 @@
-"""Command line interface: ``simfire fetch`` and ``simfire run``."""
+"""Command line interface: ``simfire fetch``, ``run``, ``replay``, ``export-web``, RL tools."""
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
 import sys
 import time
@@ -113,6 +114,69 @@ def _export_web(args: argparse.Namespace) -> int:
     ignition = _ignition(scn, args) if (args.ignite or args.ignite_lonlat) else None
     path = scn.export_web(args.out, ignition=ignition)
     print(f"{scn.name}: {scn.landscape.width}x{scn.landscape.height} -> {path}")
+    return 0
+
+
+def _replay(args: argparse.Namespace) -> int:
+    import json
+
+    from simfire import replay, viz
+    from simfire.data import fires, landfire
+
+    def say(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    fire = fires.fetch(args.fire, year=args.year, state=args.state, progress=say)
+    say(
+        f"{fire.name} ({fire.irwin_id}): discovered {fire.discovery:%Y-%m-%d %H:%M} UTC, "
+        f"{len(fire.perimeters)} perimeters"
+    )
+    if args.scenario:
+        scn = Scenario.load(args.scenario)
+    else:
+        layers = landfire.prefire_layers(fire.year)
+        say(f"LANDFIRE layers: {', '.join(layers)}")
+        scn = Scenario.from_landfire(
+            fire.bbox(pad_km=args.pad_km),
+            name=f"{fire.name.lower()}-{fire.year}",
+            layers=layers,
+            progress=say,
+        )
+        if args.save_scenario:
+            scn.save(args.save_scenario)
+    h, w = scn.landscape.shape
+    say(f"grid {w}x{h} at {scn.landscape.cell_size:g} m")
+
+    cfg = replay.ReplayConfig(
+        moisture=args.moisture,
+        spinup_hours=args.spinup_hours,
+        start=args.start,
+        max_hours=args.max_hours,
+        seed=args.seed,
+        spotting=not args.no_spotting,
+        crown_fire=not args.no_crown_fire,
+    )
+    wx = replay.fetch_weather(fire, cfg)
+    results = []
+    for k in range(args.seeds):
+        t0 = time.perf_counter()
+        cfg_k = dataclasses.replace(cfg, seed=args.seed + k)
+        result = replay.run(fire, scn, wx, cfg_k, progress=say if k == 0 else None)
+        results.append(result)
+        print(
+            f"{fire.name} {fire.year}: replay from {cfg.start}, seed {cfg_k.seed} "
+            f"({time.perf_counter() - t0:.1f} s)"
+        )
+        print(result.table())
+    if len(results) > 1:
+        print(f"\nensemble of {len(results)} seeds (ember draws differ):")
+        print(replay.ensemble_table(results))
+    if args.json:
+        summary = {"weather": wx.source, "runs": [r.summary() for r in results]}
+        Path(args.json).write_text(json.dumps(summary, indent=2))
+    if args.png:
+        viz.save_png(replay.overlay(result, scale=args.scale), args.png)
+        print(f"overlay (observed perimeter in cyan) -> {args.png}")
     return 0
 
 
@@ -233,6 +297,39 @@ def main(argv: list[str] | None = None) -> int:
     eg.add_argument("--ignite-lonlat", help="suggested ignition point as lon,lat")
     e.add_argument("--out", default="web/scenarios", help="viewer scenario directory")
     e.set_defaults(func=_export_web)
+
+    rp = sub.add_parser(
+        "replay", help="replay a historical fire with observed weather and score it"
+    )
+    rp.add_argument("--fire", default="Post", help="WFIGS incident name or IRWIN ID")
+    rp.add_argument("--year", type=int, default=2024, help="discovery year (to pick by name)")
+    rp.add_argument("--state", default="CA", help="state of origin (to pick by name)")
+    rp.add_argument("--scenario", help="use this scenario directory instead of LANDFIRE")
+    rp.add_argument("--save-scenario", help="save the fetched LANDFIRE scenario here")
+    rp.add_argument("--pad-km", type=float, default=3.0, help="minimum margin around the fire")
+    rp.add_argument(
+        "--start",
+        choices=["origin", "perimeter"],
+        default="origin",
+        help="ignite the point of origin, or burn the earliest perimeter",
+    )
+    rp.add_argument(
+        "--moisture",
+        choices=sorted(MOISTURE),
+        default="dry",
+        help="live fuel moisture and starting 10/100-h moisture (dead fuels then follow "
+        "the weather)",
+    )
+    rp.add_argument("--spinup-hours", type=float, default=240.0, help="fuel conditioning")
+    rp.add_argument("--max-hours", type=float, help="score perimeters up to this many hours")
+    rp.add_argument("--seed", type=int, default=0, help="ember seed (first of --seeds)")
+    rp.add_argument("--seeds", type=int, default=1, help="run this many ember seeds")
+    rp.add_argument("--no-spotting", action="store_true")
+    rp.add_argument("--no-crown-fire", action="store_true")
+    rp.add_argument("--json", help="write the scores as JSON here")
+    rp.add_argument("--png", help="write a PNG of the last perimeter over the simulation")
+    rp.add_argument("--scale", type=int, default=1)
+    rp.set_defaults(func=_replay)
 
     b = sub.add_parser("rl-baselines", help="score the baseline policies on the RL task")
     b.add_argument("--size", type=int, default=64)

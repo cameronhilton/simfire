@@ -1,0 +1,170 @@
+import datetime as dt
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from simfire import Landscape, Scenario, Simulation, replay
+from simfire.data import fires, landfire, weather
+
+rasterio = pytest.importorskip("rasterio")
+
+DATA = Path(__file__).parent / "data"
+JULIAN = DATA / "landfire_julian_48x40.tif"
+POST = DATA / "replay_post_2024"
+UTC = dt.UTC
+
+
+def test_skill_scores():
+    a = np.zeros((10, 10), bool)
+    b = np.zeros((10, 10), bool)
+    a[:, :6] = True  # 60 cells
+    b[:, 4:] = True  # 60 cells, 20 shared
+    s = replay.skill(a, b, cell_ha=0.09)
+    assert s["dice"] == pytest.approx(2 * 20 / 120)
+    assert s["jaccard"] == pytest.approx(20 / 100)
+    assert s["sim_ha"] == pytest.approx(5.4) and s["obs_ha"] == pytest.approx(5.4)
+    assert s["hit_ha"] == pytest.approx(1.8)
+    assert s["miss_ha"] == pytest.approx(3.6) and s["false_ha"] == pytest.approx(3.6)
+    assert replay.skill(a, a, 0.09)["dice"] == 1.0
+
+
+def test_prefire_layers_predate_the_fire():
+    layers = landfire.prefire_layers(2024)
+    assert "LF2023_FBFM40" in layers and "LF2020_Elev" in layers
+    assert not any(name.startswith("LF2024") or name.startswith("LF2025") for name in layers)
+    assert "LF2016_FBFM40" in landfire.prefire_layers(2020)
+    with pytest.raises(ValueError):
+        landfire.prefire_layers(2010)
+
+
+def _square(lon, lat, d):
+    ring = [[lon, lat], [lon + d, lat], [lon + d, lat + d], [lon, lat + d], [lon, lat]]
+    return {"type": "Polygon", "coordinates": [ring]}
+
+
+def _feature(stamp, edited, geom):
+    ms = lambda t: None if t is None else t.timestamp() * 1000  # noqa: E731
+    return {
+        "geometry": geom,
+        "properties": {
+            "poly_IncidentName": "Test",
+            "poly_PolygonDateTime": ms(stamp),
+            "poly_DateCurrent": ms(edited),
+            "poly_GISAcres": 1.0,  # deliberately stale: areas come from the geometry
+            "poly_MapMethod": "Auto-generated",
+            "attr_FireDiscoveryDateTime": ms(dt.datetime(2024, 6, 15, 20, tzinfo=UTC)),
+            "attr_InitialLatitude": 34.8,
+            "attr_InitialLongitude": -118.9,
+            "attr_POOState": "US-CA",
+        },
+    }
+
+
+def test_perimeter_dating_handles_stale_timestamps():
+    t1 = dt.datetime(2024, 6, 16, 1, tzinfo=UTC)
+    edits = [
+        _feature(t1, t1 + dt.timedelta(hours=1), _square(-118.9, 34.8, 0.010)),
+        # Refinement under the same timestamp (area within 5%): replaces the first.
+        _feature(t1, t1 + dt.timedelta(hours=2), _square(-118.9, 34.8, 0.0101)),
+        # Much larger geometry, same stale timestamp: dated by its edit time.
+        _feature(t1, t1 + dt.timedelta(hours=20), _square(-118.9, 34.8, 0.03)),
+        # No timestamp: dated by its edit time.
+        _feature(None, t1 + dt.timedelta(hours=30), _square(-118.9, 34.8, 0.04)),
+        # Wrong year: dropped.
+        _feature(t1.replace(year=2025), t1, _square(-118.9, 34.8, 0.05)),
+    ]
+    rec = fires._record("ABC", edits, fires.DAILY)
+    times = [p.time - t1 for p in rec.perimeters]
+    assert times == [dt.timedelta(hours=h) for h in (0, 20, 30)]
+    areas = [p.acres for p in rec.perimeters]
+    assert areas[0] == pytest.approx(fires.geodesic_acres(_square(-118.9, 34.8, 0.0101)))
+    assert areas[0] > 200 and areas[0] < areas[1] < areas[2]
+    assert rec.origin == (-118.9, 34.8)
+    again = fires.FireRecord.from_json(json.loads(json.dumps(rec.to_json())))
+    assert again.perimeters[1].time == rec.perimeters[1].time
+    assert again.discovery == rec.discovery
+
+
+def test_rasterize_matches_area():
+    scn = Scenario.from_geotiff(JULIAN)
+    lon, lat = scn.cell_to_lonlat(10, 30)  # lower left of a square inside the grid
+    geom = _square(lon, lat, 0.006)  # ~555 m x ~660 m
+    mask = fires.rasterize(geom, scn)
+    area_ha = mask.sum() * scn.landscape.cell_size**2 / 1e4
+    assert area_ha == pytest.approx(fires.geodesic_acres(geom) * 0.40468564224, rel=0.1)
+    assert mask[30 - 2, 10 + 2]  # just inside the square's lower left corner
+
+
+def test_weather_schedule_reduces_wind_to_20ft():
+    t0 = dt.datetime(2024, 6, 15, 0, tzinfo=UTC)
+    wx = weather.HourlyWeather.from_open_meteo(
+        {
+            "hourly": {
+                "time": [(t0 + dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M") for h in range(4)],
+                "temperature_2m": [20, 21, 22, 23],
+                "relative_humidity_2m": [30, 25, 20, 15],
+                "wind_speed_10m": [1.15, 2.3, 11.5, 11.5],
+                "wind_direction_10m": [0, 90, 270, 270],
+                "cloud_cover": [0, 0, 50, 100],
+            }
+        }
+    )
+    assert wx.wind_speed_20ft == pytest.approx([1.0, 2.0, 10.0, 10.0])
+    land = Landscape(np.full((30, 30), 102, np.uint8), np.zeros((30, 30), np.float32), 30.0)
+    calm = Simulation(land)
+    n = weather.apply(calm, wx, t0 + dt.timedelta(minutes=30))
+    assert n == 3  # hour 0 applies at once, hours 1-3 are scheduled
+    windy = Simulation(land)
+    weather.apply(windy, wx, t0 + dt.timedelta(hours=2))
+    assert calm.rate_of_spread[15, 15] < windy.rate_of_spread[15, 15]
+    calm.advance(120)  # past hour 2: same weather now
+    assert calm.rate_of_spread[15, 15] == pytest.approx(windy.rate_of_spread[15, 15])
+    with pytest.raises(ValueError):
+        weather.apply(Simulation(land), wx, t0 - dt.timedelta(hours=1))
+
+
+def test_ignition_avoids_enclosed_pockets():
+    fuel = np.full((40, 40), 102, np.uint8)
+    fuel[10:15, 10:15] = 91  # a block of town with one burnable cell in the middle
+    fuel[12, 12] = 102
+    land = Landscape(fuel, np.zeros((40, 40), np.float32), 30.0)
+    sim = Simulation(land)
+    x, y = replay.ignition_cell(sim, 12, 12, need=100)
+    assert (x, y) != (12, 12) and fuel[y, x] == 102
+    assert abs(x - 12) + abs(y - 12) == 3  # just outside the block
+    within = np.zeros((40, 40), bool)
+    within[30:, 30:] = True
+    x, y = replay.ignition_cell(sim, 12, 12, within=within, need=100)
+    assert within[y, x]
+
+
+def test_replay_fixture_end_to_end(tmp_path):
+    scn = Scenario.from_geotiff(POST / "landfire.tif")
+    fire = fires.FireRecord.load(POST / "fire.json")
+    wx = weather.HourlyWeather.from_open_meteo(json.loads((POST / "weather.json").read_text()))
+    cfg = replay.ReplayConfig(spinup_hours=48, max_hours=8, start="perimeter")
+    res = replay.run(fire, scn, wx, cfg)
+    assert len(res.observations) == 1  # 01:47 is the start, 04:11 is scored
+    o = res.observations[0]
+    assert o.hours == pytest.approx(2.4, abs=0.05)
+    assert 0 < o.dice <= 1 and 0 < o.jaccard <= o.dice
+    assert o.sim_ha > 816  # it starts from the first perimeter (816 ha) and grows
+    assert json.dumps(res.summary())
+    assert "Dice" in res.table() and "Dice" in replay.ensemble_table([res, res])
+    img = replay.overlay(res, scale=2)
+    assert img.shape == (2 * scn.landscape.height, 2 * scn.landscape.width, 3)
+    assert ((img == (40, 220, 255)).all(axis=-1)).any()  # perimeter outline drawn
+
+
+@pytest.mark.network
+def test_wfigs_and_open_meteo_live(tmp_path):
+    fire = fires.fetch("Post", year=2024, state="CA", cache_dir=tmp_path)
+    assert fire.irwin_id == "0DC18BD0-8B1E-49B7-BF2D-75D5140D286B"
+    assert len(fire.perimeters) >= 5
+    assert 5500 < fire.perimeters[-1].hectares < 7000
+    assert (tmp_path / f"{fire.irwin_id}.json").exists()
+    wx = replay.fetch_weather(fire, cache_dir=tmp_path)
+    assert wx.times[0] <= fire.discovery - dt.timedelta(hours=240)
+    assert wx.times[-1] >= fire.perimeters[-1].time
+    assert 0 < np.median(wx.wind_speed_10m) < 30
