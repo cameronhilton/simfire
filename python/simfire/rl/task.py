@@ -21,9 +21,19 @@ Either way, the last step settles the account at the horizon, so an episode's re
 (before burnover penalties and line costs) is exactly the baseline's final burned area
 minus the real run's forecast final area, and ``info["saved_ha"]`` reports that.
 
-A resource that ends a step on a flaming cell is
-*burned over*: the episode ends with ``burnover_penalty``. Already-burned ground ("the
-black") is safe, as it is for real crews.
+A resource is *burned over*, ending the episode with ``burnover_penalty``, when during a
+step it walks into or across a cell that was flaming at the start of the step, or the fire
+reaches a cell on its path (start, every cell crossed, end) within the step (arrival time
+in ``(t0, t1]``), or it ends the step on a flaming cell. A fast front can cross many cells
+and burn out within one step, so checking only the end cell after the step misses it.
+Already-burned ground ("the black") is safe, as it is for real crews. The check is
+conservative: it does not try to time the resource's walk against the front within a step.
+
+The episode ends at ``horizon_minutes`` with ``terminated=True``, not ``truncated``: the
+horizon is part of the task (the reward is measured against a no-action baseline that stops
+there), so there is nothing to bootstrap past it. The observation carries the fraction of
+the episode elapsed, so the state stays Markov with a fixed horizon. When the horizon isn't
+a whole number of steps, the last step is clamped to end exactly at the horizon.
 
 Each step a resource either builds line into one neighboring cell (``dig``), or walks up to
 ``walk_rate / dig_rate`` cells in a direction without building line. Line is built
@@ -121,6 +131,7 @@ class TaskConfig:
 
     @property
     def max_steps(self) -> int:
+        """Steps to the horizon; the last one is shorter when they don't divide it evenly."""
         return int(np.ceil((self.horizon_minutes - self.preburn_minutes) / self.step_minutes))
 
 
@@ -215,13 +226,17 @@ class FireTask:
         """Apply one (move, dig) action per resource and advance the fire.
 
         ``actions`` has shape (n_agents, 2): move index in 0..8 and dig flag. Returns
-        (reward, terminated, truncated, info).
+        (reward, terminated, truncated, info). ``truncated`` is always False: the horizon
+        ends the task (see the module docstring).
         """
         c = self.config
         sim = self.sim
         assert sim is not None, "call reset() first"
         kind = c.resource_spec().treatment
+        t0 = sim.time
+        state0 = sim.burn_state
         dug: list[tuple[int, int]] = []
+        paths: list[list[tuple[int, int]]] = [[] for _ in range(c.n_agents)]
         for i, (move, dig) in enumerate(np.asarray(actions, dtype=int).reshape(-1, 2)):
             if not self.alive[i]:
                 continue
@@ -230,11 +245,13 @@ class FireTask:
                 dy = 0 if dx else dy
             reach = 1 if (dig or move == STAY) else c.walk_cells
             x, y = self.positions[i]
+            paths[i].append((int(x), int(y)))
             for _ in range(reach):
                 nx, ny = x + dx, y + dy
                 if not (0 <= nx < c.size and 0 <= ny < c.size):
                     break
                 x, y = nx, ny
+                paths[i].append((int(x), int(y)))
             self.positions[i] = (x, y)
             if dig:
                 dug.append((int(x), int(y)))
@@ -243,7 +260,8 @@ class FireTask:
             sim.apply_treatment(dug, kind)
             self.line_cells += int((sim.treatment > 0).sum()) - before
 
-        sim.advance(c.step_minutes)
+        # Clamp the last step to the horizon: the baseline stops there.
+        sim.advance(max(0.0, min(c.step_minutes, c.horizon_minutes - t0)))
         self.steps += 1
         t = sim.time
         burned = self._burned_by(sim.arrival, t)
@@ -266,19 +284,15 @@ class FireTask:
         if c.line_cost and dug:
             reward -= c.line_cost * len(dug) * self.cell_ha
 
-        state = sim.burn_state
-        burned_over = [
-            i
-            for i in range(c.n_agents)
-            if self.alive[i] and state[self.positions[i][1], self.positions[i][0]] == 1
-        ]
+        burned_over = self._burnovers(paths, state0, t0)
         for i in burned_over:
             self.alive[i] = False
         if burned_over:
             reward -= c.burnover_penalty * len(burned_over)
-        terminated = bool(burned_over) or sim.is_extinguished
-        truncated = not terminated and self.steps >= c.max_steps
-        if terminated or truncated:
+        horizon = self.steps >= c.max_steps or t >= c.horizon_minutes
+        terminated = bool(burned_over) or sim.is_extinguished or horizon
+        truncated = False
+        if terminated:
             # Settle the account at the horizon: the baseline keeps burning after a fire is
             # contained (or a resource is lost), so area saved is the baseline's final area
             # minus the forecast final area of the real run.
@@ -301,6 +315,32 @@ class FireTask:
             "burned_over": len(burned_over),
         }
         return float(reward), terminated, truncated, info
+
+    def _burnovers(
+        self, paths: list[list[tuple[int, int]]], state0: np.ndarray, t0: float
+    ) -> list[int]:
+        """Resources burned over during the step from ``t0`` (see the module docstring)."""
+        sim = self.sim
+        t1 = sim.time
+        arrival = sim.arrival
+        state1 = sim.burn_state
+        out = []
+        for i, path in enumerate(paths):
+            if not self.alive[i] or not path:
+                continue
+            xs, ys = np.array(path).T
+            arrived = (arrival[ys, xs] > t0) & (arrival[ys, xs] <= t1)
+            crossed = state0[ys, xs] == 1
+            x, y = path[-1]
+            if arrived.any() or crossed.any() or state1[y, x] == 1:
+                out.append(i)
+        return out
+
+    def progress(self) -> float:
+        """Fraction of the episode (resource arrival to horizon) elapsed, in [0, 1]."""
+        c = self.config
+        span = c.horizon_minutes - c.preburn_minutes
+        return float(np.clip((self.sim.time - c.preburn_minutes) / span, 0.0, 1.0))
 
     def safe_moves(self, agent: int) -> np.ndarray:
         """(9,) bool: moves that do not enter or cross a flaming cell, for a safety shield.

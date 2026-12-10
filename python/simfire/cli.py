@@ -381,6 +381,28 @@ def _rl_baselines(args: argparse.Namespace) -> int:
     return 0
 
 
+def _checkpoint_groups(specs: list[str]) -> dict[str, list[str]]:
+    """``NAME=a.pt,b.pt`` (or a glob, ``NAME=runs/*.best.pt``) pools training runs under one
+    policy name; a bare path is a policy of one run, named after the file."""
+    import glob
+
+    groups: dict[str, list[str]] = {}
+    for spec in specs:
+        name, sep, rest = spec.partition("=")
+        if not sep:
+            name, rest = Path(spec).stem, spec
+        paths = []
+        for part in filter(None, rest.split(",")):
+            found = sorted(glob.glob(part)) if any(c in part for c in "*?[") else [part]
+            if not found:
+                raise SystemExit(f"--checkpoint {spec}: nothing matches {part}")
+            paths.extend(found)
+        if not paths:
+            raise SystemExit(f"--checkpoint {spec}: no checkpoint paths")
+        groups.setdefault(name, []).extend(paths)
+    return groups
+
+
 def _rl_bench(args: argparse.Namespace) -> int:
     import json
     from dataclasses import asdict
@@ -388,10 +410,10 @@ def _rl_bench(args: argparse.Namespace) -> int:
     from simfire.rl import bench
 
     policies = {}
-    for path in args.checkpoint or []:
+    for name, paths in _checkpoint_groups(args.checkpoint or []).items():
         from simfire.rl.ppo import PPOPolicy
 
-        policies[Path(path).stem] = PPOPolicy.load(path)
+        policies[name] = [PPOPolicy.load(path) for path in paths]
     seeds = range(bench.TEST_SEEDS.start, bench.TEST_SEEDS.start + args.seeds)
     scores = bench.run(policies, tracks=args.tracks or tuple(bench.TRACKS), seeds=seeds)
     print(bench.table(scores))
@@ -580,7 +602,13 @@ def main(argv: list[str] | None = None) -> int:
     b.set_defaults(func=_rl_baselines)
 
     bb = sub.add_parser("rl-bench", help="benchmark policies on fixed tracks and held-out seeds")
-    bb.add_argument("--checkpoint", action="append", help="PPO checkpoint (repeatable)")
+    bb.add_argument(
+        "--checkpoint",
+        action="append",
+        metavar="[NAME=]PATHS",
+        help="PPO checkpoint (repeatable). NAME=a.pt,b.pt or NAME='runs/*.pt' pools several "
+        "training runs of one policy; the CIs then cover run-to-run variance too",
+    )
     bb.add_argument("--tracks", nargs="+", help="subset of tracks (default: all)")
     bb.add_argument("--seeds", type=positive_int, default=40, help="test episodes per track")
     bb.add_argument("--json", help="also write the scores as JSON")

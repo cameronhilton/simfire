@@ -18,6 +18,13 @@ and early stopping on approximate KL. During training the greedy policy is score
 :data:`~simfire.rl.bench.VALIDATION_SEEDS` and the best checkpoint is kept. Statistics go to
 TensorBoard with ``logdir``.
 
+**Reproducibility.** A run is seeded (``PPOConfig.seed``): on CPU the same seed, machine and
+torch version give the same weights. On GPU or MPS training is **not** bitwise reproducible:
+their kernels use nondeterministic reductions, so two runs with the same seed drift apart.
+Checkpoints record the device actually used (``"device"``, after ``auto`` is resolved) and
+the torch version, so a result can be traced to how it was trained. Report several seeds
+(``simfire rl-bench`` pools them), not one run.
+
 Train with ``simfire rl-train`` and grade with ``simfire rl-bench``.
 """
 
@@ -69,8 +76,8 @@ def egocentric(
 
 
 def scalars(task: FireTask) -> np.ndarray:
-    progress = task.steps / max(task.config.max_steps, 1)
-    return np.append(task.wind_vector(), np.float32(progress)).astype(np.float32)
+    # Elapsed time, not steps: equal to steps / max_steps unless the last step is clamped.
+    return np.append(task.wind_vector(), np.float32(task.progress())).astype(np.float32)
 
 
 def features(task: FireTask, zooms: tuple[int, ...] = (1,)) -> tuple[np.ndarray, np.ndarray]:
@@ -493,8 +500,8 @@ def train(
                 running[e] += r
                 reward_buf[s, e * a : (e + 1) * a] = r * pc.reward_scale
                 if term or trunc:
-                    # Truncation at the horizon is treated as terminal: the horizon is part
-                    # of the task (the reward is defined against a fixed-length baseline).
+                    # The horizon is terminal (the task sets ``terminated`` there): the
+                    # reward is defined against a fixed-length baseline, so no bootstrap.
                     done_buf[s, e * a : (e + 1) * a] = 1.0
                     episode_returns.append(running[e])
                     episode_saved.append(info["saved_ha"])
@@ -586,7 +593,7 @@ def train(
             row.update(validate(net, tc, pc.eval_episodes, device))
             if out is not None and row["val_iqm"] > best:
                 best = row["val_iqm"]
-                save(net, out.with_suffix(".best.pt"), tc, history + [row], pc)
+                save(net, out.with_suffix(".best.pt"), tc, history + [row], pc, device)
         history.append(row)
         if writer is not None:
             for k, v in row.items():
@@ -603,7 +610,7 @@ def train(
     if writer is not None:
         writer.close()
     if out is not None:
-        save(net, out, tc, history, pc)
+        save(net, out, tc, history, pc, device)
     return net, history
 
 
@@ -613,9 +620,13 @@ def save(
     task_config: TaskConfig,
     history: list[dict],
     ppo_config: PPOConfig | None = None,
+    device: torch.device | str | None = None,
 ) -> None:
-    """A self-describing checkpoint: weights, network, task and training configs, history."""
+    """A self-describing checkpoint: weights, network, task and training configs, history,
+    and the resolved device it was trained on (by default, where the weights are now)."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
+    if device is None:
+        device = next(net.parameters()).device
     torch.save(
         {
             "state_dict": net.state_dict(),
@@ -623,6 +634,8 @@ def save(
             "task": asdict(task_config),
             "ppo": asdict(ppo_config) if ppo_config else None,
             "history": history,
+            "device": str(torch.device(device)),
+            "torch": str(torch.__version__),
         },
         path,
     )
