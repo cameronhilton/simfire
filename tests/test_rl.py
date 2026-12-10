@@ -101,3 +101,59 @@ def test_safety_shield_blocks_moves_into_flames():
     task.positions[0] = (xs[k] + 1, ys[k])
     ok = task.safe_moves(0)
     assert not ok[6] and ok[8]
+
+
+def _grass_task(resource: str = "crew") -> FireTask:
+    """A task whose fire is swapped for a fast, wind-driven short-grass run (~100 m/min)
+    heading east along row 16 of a flat 32² map."""
+    from simfire._core import Landscape, Moisture, Simulation
+
+    task = FireTask(TaskConfig(size=32, resource=resource))
+    task.reset(seed=0)
+    n = 32
+    land = Landscape(np.full((n, n), 1, np.uint8), np.zeros((n, n), np.float32), 30.0)
+    sim = Simulation(
+        land, wind_speed=10.0, wind_from=270.0, moisture=Moisture.very_dry(), spotting=False
+    )
+    sim.ignite(2, 16)
+    sim.advance(3.0)
+    task.sim = sim
+    return task
+
+
+def test_a_front_that_passes_within_one_step_is_a_burnover():
+    # Review R1 / PLAN N7. With a 6-minute crew step the front crosses the resource's cell
+    # and burns out before the step ends, so the cell is already black at the end of it.
+    task = _grass_task("crew")
+    head = int(np.nonzero(np.isfinite(task.sim.arrival[16]))[0].max())
+    task.positions[0] = (head + 3, 16)
+    assert task.sim.burn_state[16, head + 3] == 0
+    _, terminated, _, info = task.step(np.array([[8, 0]]))  # stand still
+    x, y = task.positions[0]
+    assert task.sim.burn_state[y, x] == 2, "the front burned out within the step"
+    assert info["burned_over"] == 1 and terminated and not task.alive[0]
+
+
+def test_walking_across_the_flame_band_is_a_burnover():
+    task = _grass_task("dozer")
+    sim = task.sim
+    sim.advance(10.0)  # the head has run off the map; the flanks still flame
+    ys, xs = np.nonzero(sim.burn_state == 1)
+    assert len(xs), "need a flaming cell"
+    k = int(np.argmin(xs))
+    x, y = int(xs[k]), int(ys[k])
+    # Start west of the band, outside the fire, and walk east straight through it.
+    task.positions[0] = (x - 1, y)
+    assert sim.burn_state[y, x - 1] == 0
+    _, _, _, info = task.step(np.array([[2, 0]]))
+    assert info["burned_over"] == 1
+
+
+def test_the_black_is_safe():
+    task = _grass_task("crew")
+    task.sim.advance(120.0)
+    burned = np.argwhere(task.sim.burn_state == 2)
+    y, x = burned[len(burned) // 2]
+    task.positions[0] = (x, y)
+    _, _, _, info = task.step(np.array([[8, 0]]))
+    assert info["burned_over"] == 0 and task.alive[0]

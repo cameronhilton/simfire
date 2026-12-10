@@ -21,9 +21,13 @@ Either way, the last step settles the account at the horizon, so an episode's re
 (before burnover penalties and line costs) is exactly the baseline's final burned area
 minus the real run's forecast final area, and ``info["saved_ha"]`` reports that.
 
-A resource that ends a step on a flaming cell is
-*burned over*: the episode ends with ``burnover_penalty``. Already-burned ground ("the
-black") is safe, as it is for real crews.
+A resource is *burned over*, ending the episode with ``burnover_penalty``, when during a
+step it walks into or across a cell that was flaming at the start of the step, or the fire
+reaches a cell on its path (start, every cell crossed, end) within the step (arrival time
+in ``(t0, t1]``), or it ends the step on a flaming cell. A fast front can cross many cells
+and burn out within one step, so checking only the end cell after the step misses it.
+Already-burned ground ("the black") is safe, as it is for real crews. The check is
+conservative: it does not try to time the resource's walk against the front within a step.
 
 Each step a resource either builds line into one neighboring cell (``dig``), or walks up to
 ``walk_rate / dig_rate`` cells in a direction without building line. Line is built
@@ -221,7 +225,10 @@ class FireTask:
         sim = self.sim
         assert sim is not None, "call reset() first"
         kind = c.resource_spec().treatment
+        t0 = sim.time
+        state0 = sim.burn_state
         dug: list[tuple[int, int]] = []
+        paths: list[list[tuple[int, int]]] = [[] for _ in range(c.n_agents)]
         for i, (move, dig) in enumerate(np.asarray(actions, dtype=int).reshape(-1, 2)):
             if not self.alive[i]:
                 continue
@@ -230,11 +237,13 @@ class FireTask:
                 dy = 0 if dx else dy
             reach = 1 if (dig or move == STAY) else c.walk_cells
             x, y = self.positions[i]
+            paths[i].append((int(x), int(y)))
             for _ in range(reach):
                 nx, ny = x + dx, y + dy
                 if not (0 <= nx < c.size and 0 <= ny < c.size):
                     break
                 x, y = nx, ny
+                paths[i].append((int(x), int(y)))
             self.positions[i] = (x, y)
             if dig:
                 dug.append((int(x), int(y)))
@@ -266,12 +275,7 @@ class FireTask:
         if c.line_cost and dug:
             reward -= c.line_cost * len(dug) * self.cell_ha
 
-        state = sim.burn_state
-        burned_over = [
-            i
-            for i in range(c.n_agents)
-            if self.alive[i] and state[self.positions[i][1], self.positions[i][0]] == 1
-        ]
+        burned_over = self._burnovers(paths, state0, t0)
         for i in burned_over:
             self.alive[i] = False
         if burned_over:
@@ -301,6 +305,26 @@ class FireTask:
             "burned_over": len(burned_over),
         }
         return float(reward), terminated, truncated, info
+
+    def _burnovers(
+        self, paths: list[list[tuple[int, int]]], state0: np.ndarray, t0: float
+    ) -> list[int]:
+        """Resources burned over during the step from ``t0`` (see the module docstring)."""
+        sim = self.sim
+        t1 = sim.time
+        arrival = sim.arrival
+        state1 = sim.burn_state
+        out = []
+        for i, path in enumerate(paths):
+            if not self.alive[i] or not path:
+                continue
+            xs, ys = np.array(path).T
+            arrived = (arrival[ys, xs] > t0) & (arrival[ys, xs] <= t1)
+            crossed = state0[ys, xs] == 1
+            x, y = path[-1]
+            if arrived.any() or crossed.any() or state1[y, x] == 1:
+                out.append(i)
+        return out
 
     def safe_moves(self, agent: int) -> np.ndarray:
         """(9,) bool: moves that do not enter or cross a flaming cell, for a safety shield.
