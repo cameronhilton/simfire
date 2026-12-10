@@ -116,6 +116,35 @@ def _export_web(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rl_baselines(args: argparse.Namespace) -> int:
+    from simfire.rl import (
+        ContourPolicy,
+        NoAction,
+        PerimeterPolicy,
+        RandomPolicy,
+        TaskConfig,
+        evaluate,
+    )
+
+    cfg = TaskConfig(size=args.size, resource=args.resource, n_agents=args.agents)
+    policies = {
+        "none": NoAction(),
+        "random": RandomPolicy(0),
+        "direct attack": PerimeterPolicy(),
+        "contour": ContourPolicy(),
+    }
+    seeds = range(args.seeds)
+    print(f"{args.agents} x {args.resource}, {args.size}² cells, {args.seeds} episodes")
+    print(f"{'policy':14s} {'return':>8s} {'saved ha':>9s} {'burnovers':>9s}")
+    for name, policy in policies.items():
+        r = evaluate(policy, cfg, seeds)
+        ret = np.mean([x["return"] for x in r])
+        saved = np.mean([x["saved_ha"] for x in r])
+        burnovers = sum(x["burned_over"] for x in r)
+        print(f"{name:14s} {ret:8.1f} {saved:9.1f} {burnovers:9d}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="simfire", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -170,6 +199,13 @@ def main(argv: list[str] | None = None) -> int:
     eg.add_argument("--ignite-lonlat", help="suggested ignition point as lon,lat")
     e.add_argument("--out", default="web/scenarios", help="viewer scenario directory")
     e.set_defaults(func=_export_web)
+
+    b = sub.add_parser("rl-baselines", help="score the baseline policies on the RL task")
+    b.add_argument("--size", type=int, default=64)
+    b.add_argument("--resource", choices=["crew", "dozer"], default="dozer")
+    b.add_argument("--agents", type=int, default=1)
+    b.add_argument("--seeds", type=int, default=20)
+    b.set_defaults(func=_rl_baselines)
 
     args = p.parse_args(argv)
     return args.func(args)

@@ -10,7 +10,7 @@ SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0). It p
 | `crates/simfire-py/` | PyO3 bindings, built as `simfire._core` |
 | `crates/simfire-wasm/` | C-ABI WebAssembly build of the engine for the browser viewer |
 | `web/` | static browser viewer. `tools/build_web.sh` builds `web/simfire.wasm` (untracked build output); serve with `python3 -m http.server -d web 8765` |
-| `python/simfire/` | Python API, scenarios, units, CLI (`simfire fetch`, `simfire run`), viz, `data/` (LANDFIRE and friends) |
+| `python/simfire/` | Python API, scenarios, units, CLI (`simfire fetch`, `simfire run`, `simfire rl-baselines`), viz, `data/` (LANDFIRE and friends), `rl/` (Gymnasium/PettingZoo envs and baseline policies) |
 | `tests/` | pytest suite (Python side) |
 | `crates/simfire-core/tests/` | Rust integration tests, including BehavePlus parity |
 | `tools/` | gate script, web build, fuel-table generator, behave oracle |

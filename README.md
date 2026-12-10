@@ -105,6 +105,32 @@ viz.save_png(viz.render(sim), "julian.png")
 Units are SI: meters, minutes, and 20-ft wind in m/s (use `simfire.mph()` / `simfire.kmh()`)
 with the meteorological "from" direction. Row 0 is north.
 
+### Reinforcement learning
+
+`simfire.rl` has a Gymnasium environment (one resource) and a PettingZoo parallel
+environment (several resources, shared reward). They replace SimHarness. Each step, a crew
+or dozer moves or builds line at its production rate while the fire advances. The reward is
+the hectares saved compared with the same fire and no action, and a burnover ends the
+episode with a penalty. Observations are fire, line, spread rate, terrain and resource
+channels plus the wind.
+
+```python
+from simfire.rl import FireEnv
+env = FireEnv(size=64, resource="dozer")     # ~7,000 steps/s at 64²
+obs, info = env.reset(seed=0)
+obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+```
+
+`simfire rl-baselines` scores the classical baselines that a learned policy has to beat.
+One dozer, 64² cells, 20 episodes:
+
+| Policy | Return | Saved (ha) | Burnovers |
+|---|---|---|---|
+| none (stand still) | -40.0 | 0.0 | 16 |
+| random | -39.2 | 0.8 | 16 |
+| direct attack (line 2 cells outside the edge) | 42.9 | 42.9 | 0 |
+| contour (line the forecast arrival contour) | 30.3 | 30.3 | 0 |
+
 ## Layout
 
 | Path | What |
@@ -113,7 +139,7 @@ with the meteorological "from" direction. Row 0 is north.
 | `crates/simfire-py` | PyO3 bindings (`simfire._core`) |
 | `crates/simfire-wasm` | C-ABI WebAssembly build of the engine and renderer for `web/` |
 | `web` | Browser viewer (vanilla JS, no build step beyond `tools/build_web.sh`) |
-| `python/simfire` | Python API: scenarios, LANDFIRE client, rendering, CLI |
+| `python/simfire` | Python API: scenarios, LANDFIRE client, rendering, CLI, `rl` environments |
 | `tools/behave_oracle` | Generates the BehavePlus reference data used by the parity test |
 | `docs/PLAN.md` | Modernization plan and roadmap |
 
@@ -127,9 +153,8 @@ uv run pytest -m network  # live LANDFIRE test
 
 ## Roadmap
 
-Next up: Gymnasium
-and PettingZoo environments with PPO baselines (replacing SimHarness), historical fire replay
-(BurnMD, WFIGS) and calibration. See [docs/PLAN.md](docs/PLAN.md).
+Next up: PPO training against the RL baselines, a min-cut line planner,
+historical fire replay (BurnMD, WFIGS) and calibration. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Credits and license
 

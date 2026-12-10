@@ -1,0 +1,297 @@
+"""The firefighting task shared by the Gymnasium and PettingZoo environments.
+
+A task episode:
+
+* draws a procedural landscape, an ignition, wind and fuel moisture from a seeded RNG,
+* lets the fire burn for ``preburn_minutes`` before the resources arrive,
+* runs a *baseline*: the same fire with no action, to the episode horizon, and
+* then advances in fixed steps of ``step_minutes`` while each resource moves on the grid
+  and builds line at its production rate.
+
+The reward for a step is the area the baseline burned during the step minus the area the
+real run burned, in hectares. Summed over an episode it is the area saved by the actions
+(negative if they made things worse). A resource that ends a step on a flaming cell is
+*burned over*: the episode ends with ``burnover_penalty``. Already-burned ground ("the
+black") is safe, as it is for real crews.
+
+Each step a resource either builds line into one neighboring cell (``dig``), or walks up to
+``walk_rate / dig_rate`` cells in a direction without building line. Line is built
+4-connected so fire cannot slip between diagonal cells: a diagonal dig move builds only its
+east/west step (the next step can take the north/south one). Production rates are
+rough figures for a Type 2 hand crew and a medium dozer in brush; they are configurable,
+not calibrated.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from simfire._core import Landscape, Moisture, Simulation
+
+# Eight compass moves (dx, dy) with y growing southward; index 8 is "stay".
+MOVES = np.array([(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, 0)])
+N_MOVES = len(MOVES)
+STAY = 8
+
+
+@dataclass(frozen=True)
+class Resource:
+    """A line-building resource. Rates are meters per minute."""
+
+    treatment: str
+    dig_rate: float
+    walk_rate: float
+
+
+RESOURCES = {
+    # ~15 chains/hour of hand line for a 20-person crew in brush.
+    "crew": Resource("handline", dig_rate=5.0, walk_rate=30.0),
+    # A medium dozer on moderate slopes, building and travelling.
+    "dozer": Resource("dozer", dig_rate=15.0, walk_rate=60.0),
+}
+
+MOISTURES = {
+    "very_dry": Moisture.very_dry,
+    "dry": Moisture.dry,
+    "moderate": Moisture.moderate,
+}
+
+
+@dataclass
+class TaskConfig:
+    """Episode distribution and rules. Lengths are cells unless noted; times are minutes."""
+
+    size: int = 64
+    cell_size: float = 30.0
+    n_agents: int = 1
+    resource: str = "dozer"
+    preburn_minutes: float = 30.0
+    horizon_minutes: float = 8 * 60.0
+    wind_mps: tuple[float, float] = (2.0, 8.0)
+    moistures: tuple[str, ...] = ("very_dry", "dry", "moderate")
+    relief: float = 300.0
+    spotting: bool = False
+    crown_fire: bool = True
+    # Resources start this many cells from the ignition, on the upwind half (the heel and
+    # flanks, where crews anchor), unless ``start_anywhere``.
+    start_anywhere: bool = False
+    start_distance: tuple[int, int] = (8, 16)
+    burnover_penalty: float = 50.0
+    # Reward cost per cell of line built, in cell areas (0 = line is free).
+    line_cost: float = 0.0
+
+    def resource_spec(self) -> Resource:
+        return RESOURCES[self.resource]
+
+    @property
+    def step_minutes(self) -> float:
+        """Time to build one cell of line."""
+        return self.cell_size / self.resource_spec().dig_rate
+
+    @property
+    def walk_cells(self) -> int:
+        r = self.resource_spec()
+        return max(1, round(r.walk_rate / r.dig_rate))
+
+    @property
+    def max_steps(self) -> int:
+        return int(np.ceil((self.horizon_minutes - self.preburn_minutes) / self.step_minutes))
+
+
+class FireTask:
+    """State and rules of one episode for ``n_agents`` resources (cooperative)."""
+
+    N_CHANNELS = 8
+
+    def __init__(self, config: TaskConfig | None = None):
+        self.config = config or TaskConfig()
+        self.rng = np.random.default_rng()
+        self.sim: Simulation | None = None
+
+    # ---- episode ---------------------------------------------------------------------
+
+    def reset(self, seed: int | None = None) -> None:
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        c = self.config
+        rng = self.rng
+        n = c.size
+        land = Landscape.procedural(
+            n,
+            n,
+            cell_size=c.cell_size,
+            seed=int(rng.integers(2**31)),
+            relief=c.relief,
+            feature_scale=n * c.cell_size,
+            road=False,
+        )
+        self.wind_speed = float(rng.uniform(*c.wind_mps))
+        self.wind_from = float(rng.uniform(0, 360))
+        moisture = c.moistures[int(rng.integers(len(c.moistures)))]
+        self.moisture = moisture
+        sim = Simulation(
+            land,
+            wind_speed=self.wind_speed,
+            wind_from=self.wind_from,
+            moisture=MOISTURES[moisture](),
+            spotting=c.spotting,
+            crown_fire=c.crown_fire,
+            seed=int(rng.integers(2**31)),
+        )
+        # Ignite a burnable cell in the middle half, upwind of center so the head has room.
+        ros = sim.rate_of_spread
+        lo, hi = n // 4, 3 * n // 4
+        ys, xs = np.nonzero(ros[lo:hi, lo:hi] > 0.05)
+        if len(xs) == 0:
+            ys, xs = np.nonzero(ros > 0)
+            lo = 0
+        k = int(rng.integers(len(xs)))
+        self.ignition = (int(xs[k]) + lo, int(ys[k]) + lo)
+        sim.ignite(*self.ignition)
+        sim.advance(c.preburn_minutes)
+        self.sim = sim
+
+        baseline = sim.copy()
+        baseline.advance(c.horizon_minutes - c.preburn_minutes)
+        self.baseline_arrival = baseline.arrival
+        self.cell_ha = c.cell_size**2 / 1e4
+
+        self.positions = np.array([self._start_cell(sim) for _ in range(c.n_agents)])
+        self.alive = np.ones(c.n_agents, bool)
+        self.steps = 0
+        self.saved_ha = 0.0
+        self.line_cells = 0
+        self._burned_prev = self._burned_by(self.sim.arrival, sim.time)
+        self._base_prev = self._burned_by(self.baseline_arrival, sim.time)
+
+    def _start_cell(self, sim: Simulation) -> tuple[int, int]:
+        c = self.config
+        burning = sim.burn_state > 0
+        for _ in range(100):
+            d = self.rng.uniform(*c.start_distance)
+            if c.start_anywhere:
+                a = self.rng.uniform(0, 2 * np.pi)
+            else:
+                a = np.radians(self.wind_from + self.rng.uniform(-90, 90))
+            x = int(round(self.ignition[0] + d * np.sin(a)))
+            y = int(round(self.ignition[1] - d * np.cos(a)))
+            if 0 <= x < c.size and 0 <= y < c.size and not burning[y, x]:
+                return x, y
+        return 0, 0
+
+    @staticmethod
+    def _burned_by(arrival: np.ndarray, t: float) -> int:
+        return int((arrival <= t).sum())
+
+    def step(self, actions: np.ndarray) -> tuple[float, bool, bool, dict]:
+        """Apply one (move, dig) action per resource and advance the fire.
+
+        ``actions`` has shape (n_agents, 2): move index in 0..8 and dig flag. Returns
+        (reward, terminated, truncated, info).
+        """
+        c = self.config
+        sim = self.sim
+        assert sim is not None, "call reset() first"
+        kind = c.resource_spec().treatment
+        dug: list[tuple[int, int]] = []
+        for i, (move, dig) in enumerate(np.asarray(actions, dtype=int).reshape(-1, 2)):
+            if not self.alive[i]:
+                continue
+            dx, dy = MOVES[move]
+            if dig:
+                dy = 0 if dx else dy
+            reach = 1 if (dig or move == STAY) else c.walk_cells
+            x, y = self.positions[i]
+            for _ in range(reach):
+                nx, ny = x + dx, y + dy
+                if not (0 <= nx < c.size and 0 <= ny < c.size):
+                    break
+                x, y = nx, ny
+            self.positions[i] = (x, y)
+            if dig:
+                dug.append((int(x), int(y)))
+        if dug:
+            before = int((sim.treatment > 0).sum())
+            sim.apply_treatment(dug, kind)
+            self.line_cells += int((sim.treatment > 0).sum()) - before
+
+        sim.advance(c.step_minutes)
+        self.steps += 1
+        t = sim.time
+        burned = self._burned_by(sim.arrival, t)
+        base = self._burned_by(self.baseline_arrival, t)
+        reward = ((base - self._base_prev) - (burned - self._burned_prev)) * self.cell_ha
+        self._burned_prev, self._base_prev = burned, base
+        self.saved_ha += reward
+        if c.line_cost and dug:
+            reward -= c.line_cost * len(dug) * self.cell_ha
+
+        state = sim.burn_state
+        burned_over = [
+            i
+            for i in range(c.n_agents)
+            if self.alive[i] and state[self.positions[i][1], self.positions[i][0]] == 1
+        ]
+        for i in burned_over:
+            self.alive[i] = False
+        if burned_over:
+            reward -= c.burnover_penalty * len(burned_over)
+        terminated = bool(burned_over) or sim.is_extinguished
+        truncated = not terminated and self.steps >= c.max_steps
+        info = {
+            "time": t,
+            "burned_ha": burned * self.cell_ha,
+            "baseline_burned_ha": base * self.cell_ha,
+            "saved_ha": self.saved_ha,
+            "line_cells": self.line_cells,
+            "burned_over": len(burned_over),
+        }
+        return float(reward), terminated, truncated, info
+
+    # ---- observation -----------------------------------------------------------------
+
+    def observation(self, agent: int = 0) -> np.ndarray:
+        """(channels, size, size) float32 in [-1, 1]:
+
+        0 burning, 1 burned, 2 line, 3 head-fire rate of spread (log scale), 4 elevation
+        (normalized), 5 this resource, 6 other resources, 7 fire age at the current time
+        (0 for unburned, decaying toward 1 over two hours).
+
+        Wind is not a channel: it is in the ``wind`` vector of the observation dict.
+        """
+        sim = self.sim
+        assert sim is not None
+        n = self.config.size
+        obs = np.zeros((self.N_CHANNELS, n, n), np.float32)
+        state = sim.burn_state
+        obs[0] = state == 1
+        obs[1] = state == 2
+        obs[2] = sim.treatment > 0
+        ros = sim.rate_of_spread
+        obs[3] = np.log1p(ros) / np.log1p(200.0)
+        z = sim.landscape.elevation
+        obs[4] = (z - z.min()) / max(float(np.ptp(z)), 1.0)
+        for i, (x, y) in enumerate(self.positions):
+            if self.alive[i]:
+                obs[5 if i == agent else 6, y, x] = 1.0
+        age = sim.time - sim.arrival
+        obs[7] = np.where(np.isfinite(age), 1 - np.exp(-np.maximum(age, 0) / 120.0), 0)
+        return np.clip(obs, -1, 1)
+
+    def wind_vector(self) -> np.ndarray:
+        """Direction the wind blows *toward* as (east, south) components, scaled by 10 m/s."""
+        rad = np.radians(self.wind_from + 180.0)
+        return np.array(
+            [np.sin(rad), -np.cos(rad), self.wind_speed / 10.0],
+            np.float32,
+        )
+
+    def render(self, scale: int = 4) -> np.ndarray:
+        from simfire import viz
+
+        img = viz.render(self.sim).copy()
+        for i, (x, y) in enumerate(self.positions):
+            img[y, x] = (40, 120, 255) if self.alive[i] else (255, 0, 255)
+        return viz.upscale(img, scale)
