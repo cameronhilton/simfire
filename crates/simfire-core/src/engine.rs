@@ -29,7 +29,8 @@
 //! With [`SimConfig::moisture_model`] on, dead fuel moisture is a per-cell state that
 //! responds to air temperature, humidity and the sun over each cell's slope (see
 //! [`crate::moisture`]). It is updated on a fixed clock (`moisture_step`) and at weather
-//! changes, so it too is independent of step size.
+//! changes, so it too is independent of step size. While the weather's `precipitation`
+//! is above zero, dead fuels wet up toward the NFDRS 1978 rain values and dry back after.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -41,7 +42,9 @@ use rayon::prelude::*;
 use crate::crown::{Canopy, CrownFire, thomas_flame_length};
 use crate::fuel::{FuelCatalog, Moisture};
 use crate::landscape::Landscape;
-use crate::moisture::{Clock, DiurnalCycle, TIMELAG_MIN, emc_simard, fuel_level, solar_exposure};
+use crate::moisture::{
+    Clock, DiurnalCycle, TIMELAG_MIN, emc_simard, fuel_level, rain_boundary, solar_exposure,
+};
 use crate::rng::Rng;
 use crate::spotting::{
     active_crown_max_spot_distance, firebrand_ignition_probability, surface_fire_max_spot_distance,
@@ -127,6 +130,9 @@ pub struct Weather {
     pub diurnal: Option<DiurnalCycle>,
     /// Foliar moisture content of the canopy, fraction (1.0 = 100%).
     pub foliar_moisture: f64,
+    /// Precipitation rate, mm/h. With the moisture model on, any rain above zero wets the
+    /// dead fuels (see [`crate::moisture::rain_boundary`]); otherwise unused.
+    pub precipitation: f64,
     /// Optional per-cell wind (speed m/s, from-direction degrees) overriding the uniform wind.
     pub wind_grid: Option<Arc<(Vec<f32>, Vec<f32>)>>,
 }
@@ -142,6 +148,7 @@ impl Default for Weather {
             cloud_cover: 0.0,
             diurnal: None,
             foliar_moisture: 1.0,
+            precipitation: 0.0,
             wind_grid: None,
         }
     }
@@ -424,6 +431,8 @@ pub struct Simulation {
     /// Time the moisture state was last brought up to date, and the next scheduled update.
     moisture_time: f64,
     next_moisture: f64,
+    /// When the current rain spell began, if it is raining.
+    rain_start: Option<f64>,
     spread: Vec<CellSpread>,
     treatment: Vec<u8>,
     /// When each cell's treatment wears off (`inf` for permanent or no treatment).
@@ -484,6 +493,7 @@ impl Simulation {
             dead: Vec::new(),
             moisture_time: 0.0,
             next_moisture: f64::INFINITY,
+            rain_start: None,
             spread: vec![CellSpread::default(); n],
             treatment: vec![0; n],
             treated_until: vec![f64::INFINITY; n],
@@ -659,6 +669,11 @@ impl Simulation {
     pub fn set_weather(&mut self, weather: Weather) {
         // Dead fuels dried (or wetted) under the old weather up to now.
         self.update_moisture(self.now);
+        self.rain_start = if weather.precipitation > 0.0 {
+            self.rain_start.or(Some(self.now))
+        } else {
+            None
+        };
         self.weather = weather;
         let old = self.spread.clone();
         self.recompute_all_spread();
@@ -1109,16 +1124,24 @@ impl Simulation {
         }
     }
 
-    /// Start the moisture model: 1-h fuels at their equilibrium now, slower fuels at the
-    /// weather's values.
+    /// Start the moisture model: 1-h fuels at their equilibrium now (or at the NFDRS rain
+    /// value if it is raining), slower fuels at the weather's values.
     fn init_moisture(&mut self) {
         let m = self.weather.moisture;
         let (sun, (t, rh)) = (self.config.clock.sun(self.now), self.air_at(self.now));
+        if self.weather.precipitation > 0.0 {
+            self.rain_start = Some(self.now);
+        }
+        let raining = self.rain_start.is_some();
         self.dead = (0..self.land.len())
             .map(|i| {
                 let (tf, hf) = fuel_level(t, rh, self.exposure(i, sun));
                 [
-                    emc_simard(tf, hf) as f32,
+                    if raining {
+                        rain_boundary(0, 0.0) as f32
+                    } else {
+                        emc_simard(tf, hf) as f32
+                    },
                     m.dead_10h as f32,
                     m.dead_100h as f32,
                 ]
@@ -1140,7 +1163,8 @@ impl Simulation {
     }
 
     /// Bring the moisture state up to time `to` under the current weather, using the
-    /// conditions at the middle of the interval. Moves the update clock past `to`.
+    /// conditions at the middle of the interval. While it rains every class relaxes toward
+    /// its rain value instead of the EMC. Moves the update clock past `to`.
     fn update_moisture(&mut self, to: f64) {
         if self.dead.is_empty() || to <= self.moisture_time {
             return;
@@ -1150,6 +1174,16 @@ impl Simulation {
         let (sun, (t, rh)) = (self.config.clock.sun(mid), self.air_at(mid));
         let decay = TIMELAG_MIN.map(|tau| (-dt / tau).exp());
         let n = self.dead.len();
+        if let Some(start) = self.rain_start {
+            let hours = (mid - start) / 60.0;
+            let wet = [0, 1, 2].map(|k| rain_boundary(k, hours));
+            for d in &mut self.dead {
+                for k in 0..3 {
+                    d[k] = (wet[k] + (d[k] as f64 - wet[k]) * decay[k]) as f32;
+                }
+            }
+            return self.finish_moisture_update(to);
+        }
         for i in 0..n {
             let (tf, hf) = fuel_level(t, rh, self.exposure(i, sun));
             let e = emc_simard(tf, hf);
@@ -1158,6 +1192,10 @@ impl Simulation {
                 d[k] = (e + (d[k] as f64 - e) * decay[k]) as f32;
             }
         }
+        self.finish_moisture_update(to);
+    }
+
+    fn finish_moisture_update(&mut self, to: f64) {
         self.moisture_time = to;
         let step = self.config.moisture_step.max(1.0);
         while self.next_moisture <= to {

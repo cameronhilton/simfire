@@ -207,6 +207,8 @@ unsafe fn make_weather(w: *const f64) -> Weather {
             rh_min: w[14].clamp(0.0, 100.0),
             rh_max: w[15].clamp(0.0, 100.0),
         }),
+        // Not in the C ABI weather record; rain stays off in the browser viewer.
+        precipitation: 0.0,
         wind_grid: None,
     }
 }

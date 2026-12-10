@@ -188,3 +188,153 @@ fn model_off_matches_the_weather_values() {
     assert!(sim.dead_moisture(0).iter().all(|&m| m == 0.06));
     assert!(sim.dead_moisture(2).iter().all(|&m| m == 0.08));
 }
+
+// ---- rain (Cohen and Deeming 1985, NFDRS 1978 rain values) ---------------------------
+
+/// Steady overcast weather: no sun, a fixed EMC, so only rain moves the fuels.
+fn overcast(wind: f64, rain: f64) -> Weather {
+    Weather {
+        wind_speed: wind,
+        wind_from: 270.0,
+        moisture: Moisture::DRY,
+        air_temperature: 25.0,
+        relative_humidity: 20.0,
+        cloud_cover: 1.0,
+        precipitation: rain,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn rain_wets_fine_fuels_first_and_they_dry_back() {
+    let mut sim = Simulation::new(flat(10, 10, GR2), overcast(0.0, 0.0), config(13.0, 196.0));
+    sim.advance(60.0);
+    let before = [0, 1, 2].map(|k| mean(&sim.dead_moisture(k)) as f64);
+    sim.set_weather(overcast(0.0, 2.0));
+    sim.advance(60.0);
+    let after_1h = [0, 1, 2].map(|k| mean(&sim.dead_moisture(k)) as f64);
+    let rise = [0, 1, 2].map(|k| after_1h[k] - before[k]);
+    assert!(
+        rise[0] > rise[1] && rise[1] > rise[2] && rise[2] > 0.0,
+        "{rise:?}"
+    );
+    // 1-h fuels relax toward MC1 = 35 % (Cohen and Deeming 1985, p. 4) with a 1 h timelag.
+    let one = 0.35 + (before[0] - 0.35) * (-1.0f64).exp();
+    assert!((after_1h[0] - one).abs() < 1e-5, "{} vs {one}", after_1h[0]);
+    // 10-h fuels follow w(s) = 76 % + 5.4 % / h * s, sampled at mid-hour (78.7 %).
+    let ten = 0.787 + (before[1] - 0.787) * (-0.1f64).exp();
+    assert!((after_1h[1] - ten).abs() < 1e-5, "{} vs {ten}", after_1h[1]);
+
+    sim.advance(5.0 * 60.0);
+    let wet = [0, 1, 2].map(|k| mean(&sim.dead_moisture(k)) as f64);
+    assert!(wet[0] > 0.34 && wet[1] > 0.4, "{wet:?}");
+    // Rain stops: fuels dry back toward the EMC through their timelags.
+    sim.set_weather(overcast(0.0, 0.0));
+    sim.advance(6.0 * 60.0);
+    let dry = [0, 1, 2].map(|k| mean(&sim.dead_moisture(k)) as f64);
+    assert!(dry[0] < before[0] + 0.01, "1-h {} vs {}", dry[0], before[0]);
+    assert!(dry[1] < wet[1] && dry[1] > before[1], "{dry:?}");
+    assert!(dry[2] <= wet[2] + 1e-6 && dry[2] > before[2], "{dry:?}");
+}
+
+#[test]
+fn rain_from_the_start_sets_fine_fuels_wet() {
+    let sim = Simulation::new(flat(5, 5, GR2), overcast(0.0, 1.0), config(13.0, 196.0));
+    assert!(sim.dead_moisture(0).iter().all(|&m| m == 0.35));
+}
+
+/// FNV-1a over the bits of every arrival time and modeled moisture value.
+fn fingerprint(sim: &Simulation) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bits: u64| {
+        h ^= bits;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for &t in sim.arrival() {
+        eat(t.to_bits());
+    }
+    for k in 0..3 {
+        for m in sim.dead_moisture(k) {
+            eat(m.to_bits() as u64);
+        }
+    }
+    h
+}
+
+#[test]
+fn no_rain_is_bit_identical_to_the_model_without_rain() {
+    // Pinned on `v3` at c3d3e49, before precipitation existed (same scenario, no
+    // `precipitation` field): adding rain must not move dry-weather results at all.
+    let land = ridge(120, 61);
+    let mut sim = Simulation::new(land, weather(5.0), config(10.0, 220.0));
+    sim.ignite(10, 30);
+    let mut humid = weather(3.0);
+    humid.diurnal = None;
+    humid.relative_humidity = 70.0;
+    humid.cloud_cover = 0.6;
+    sim.schedule_weather(300.0, humid);
+    sim.advance(900.0);
+    assert_eq!(fingerprint(&sim), PINNED_DRY_FINGERPRINT);
+}
+const PINNED_DRY_FINGERPRINT: u64 = 8_049_195_798_601_197_490;
+
+#[test]
+fn rain_schedule_is_independent_of_step_size() {
+    let land = ridge(120, 61);
+    let run = |step: f64| {
+        let mut sim = Simulation::new(land.clone(), weather(5.0), config(10.0, 220.0));
+        sim.ignite(10, 30);
+        let mut rain = weather(5.0);
+        rain.precipitation = 1.5;
+        sim.schedule_weather(130.0, rain.clone());
+        rain.precipitation = 4.0;
+        sim.schedule_weather(200.0, rain);
+        sim.schedule_weather(310.0, weather(5.0));
+        let mut t = 0.0;
+        while t < 900.0 {
+            sim.advance(step);
+            t += step;
+        }
+        sim
+    };
+    let (big, small) = (run(900.0), run(7.0));
+    assert_eq!(big.arrival(), small.arrival());
+    for k in 0..3 {
+        assert_eq!(big.dead_moisture(k), small.dead_moisture(k));
+    }
+    assert!(big.burned_cells() > 100);
+}
+
+#[test]
+fn sustained_rain_stops_a_fire_that_resumes_after_drying() {
+    let land = flat(200, 40, GR2);
+    let mut sim = Simulation::new(land.clone(), overcast(4.0, 0.0), config(13.0, 196.0));
+    sim.ignite(5, 20);
+    sim.advance(30.0);
+    let at_rain = sim.burned_cells();
+    assert!(at_rain > 10, "{at_rain}");
+    // Without rain the fire keeps running.
+    let mut dry = sim.clone();
+    dry.advance(6.0 * 60.0);
+    // Six hours of rain.
+    sim.set_weather(overcast(4.0, 2.0));
+    sim.advance(60.0);
+    let after_1h = sim.burned_cells();
+    sim.advance(5.0 * 60.0);
+    let after_6h = sim.burned_cells();
+    assert!(
+        dry.burned_cells() > 3 * at_rain,
+        "{} vs {at_rain}",
+        dry.burned_cells()
+    );
+    assert_eq!(after_6h, after_1h, "the fire kept spreading in the rain");
+    assert!(after_6h < dry.burned_cells() / 2);
+    // Rain stops; once the fine fuels dry the fire runs again.
+    sim.set_weather(overcast(4.0, 0.0));
+    sim.advance(6.0 * 60.0);
+    assert!(
+        sim.burned_cells() > 2 * after_6h,
+        "{} vs {after_6h}",
+        sim.burned_cells()
+    );
+}

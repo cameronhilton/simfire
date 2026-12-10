@@ -12,8 +12,31 @@
 //! 3. Each dead class relaxes toward the EMC with its timelag (1, 10 and 100 hours):
 //!    `m(t + dt) = E + (m(t) - E) exp(-dt / tau)`: [`relax`].
 //!
-//! Rain is not modeled. All inputs here are SI (°C, %, fractions, degrees); the Simard
-//! equations work in °F internally.
+//! 4. Rain: while it rains, each class relaxes with the same timelag toward a wet boundary
+//!    value instead of the EMC: [`rain_boundary`]. After the rain stops the boundary is the
+//!    EMC again, so fuels dry back through step 3.
+//!
+//! The rain values come from the NFDRS 1978 equations as published in Cohen and Deeming
+//! (1985), pp. 4-5. NFDRS works on a daily (or 16 h + 8 h) step and uses a boundary
+//! moisture that is the duration-weighted mean of the EMC over the dry hours and a wet
+//! value over the `D` rain hours, `((24 - D) EMCBAR + D W(D)) / 24`:
+//!
+//! * 1-h: "If it is raining at the afternoon observation time: MC1 = 35.0" (p. 4), so
+//!   `W = 35 %`.
+//! * 10-h: the forecast boundaries `BNDRY1`, `BNDRY2` use `W(D) = 2.7 D + 76 %` (p. 4).
+//! * 100-h: `BNDRYH` uses `W(D) = 0.5 D + 41 %` (p. 5).
+//!
+//! Here time is continuous, so the wet value applies at each instant of rain. For the
+//! duration-dependent classes the instantaneous value `w(s)` at `s` hours into the rain is
+//! chosen so that its integral over a rain spell of `D` hours equals the NFDRS term
+//! `D W(D)`: `W(D) = a D + b` gives `w(s) = 2 a s + b`. The time-weighted boundary over a day
+//! then matches NFDRS exactly; the response to it uses this module's exponential timelags
+//! rather than NFDRS's fixed daily coefficients. `s` is capped at 24 hours, the NFDRS
+//! averaging period. Rain is on or off: NFDRS uses rain duration, not amount, for all
+//! three classes, so the rate only matters through whether it is above zero.
+//!
+//! All inputs here are SI (°C, %, fractions, degrees); the Simard equations work in °F
+//! internally.
 //!
 //! References:
 //! * Simard, A. J. (1968). The moisture content of forest fuels I. Forest Fire Research
@@ -21,6 +44,9 @@
 //! * Bradshaw, L. S., Deeming, J. E., Burgan, R. E., Cohen, J. D. (1983). The 1978 National
 //!   Fire-Danger Rating System: Technical Documentation. USDA FS GTR INT-169.
 //! * Byram, G. M. (1963). An analysis of the drying process in forest fuel material.
+//! * Cohen, J. D., Deeming, J. E. (1985). The National Fire-Danger Rating System: basic
+//!   equations. USDA FS Gen. Tech. Rep. PSW-82, Pacific Southwest Forest and Range
+//!   Experiment Station, Berkeley, CA. 16 p. (US government work, public domain.)
 
 use std::f64::consts::PI;
 
@@ -88,6 +114,22 @@ pub fn solar_exposure(
     let aspect = upslope + PI;
     let cos_i = beta.cos() * cos_z + beta.sin() * sin_z * (az - aspect).cos();
     cos_i.max(0.0) * (1.0 - cloud.clamp(0.0, 1.0)) * (1.0 - canopy_cover.clamp(0.0, 1.0))
+}
+
+/// Rain-hour wet value of each dead class as `(slope, intercept)` of `w(s) = slope * s +
+/// intercept`, fractions and hours. Cohen and Deeming (1985): 1-h `MC1 = 35.0` while raining
+/// (p. 4); 10-h `2.7 D + 76` (`BNDRY1`/`BNDRY2`, p. 4); 100-h `0.5 D + 41` (`BNDRYH`, p. 5),
+/// with the slope doubled so the integral over `D` rain hours is `D W(D)`.
+const RAIN_WET: [(f64, f64); 3] = [(0.0, 0.35), (0.054, 0.76), (0.01, 0.41)];
+/// Longest rain spell (hours) the wet values grow with: the NFDRS 24-hour period.
+pub const RAIN_HOURS_CAP: f64 = 24.0;
+
+/// Wet boundary moisture (fraction) for dead class `class` (0 = 1-h, 1 = 10-h, 2 = 100-h)
+/// `hours` into a rain spell. While it rains each class relaxes toward this instead of
+/// the EMC.
+pub fn rain_boundary(class: usize, hours: f64) -> f64 {
+    let (slope, intercept) = RAIN_WET[class];
+    intercept + slope * hours.clamp(0.0, RAIN_HOURS_CAP)
 }
 
 /// Move a moisture `m` toward equilibrium `emc` for `dt` minutes with timelag `tau` minutes.
@@ -238,6 +280,31 @@ mod tests {
         // One timelag closes 1 - 1/e of the gap.
         let m = relax(0.2, 0.0, 60.0, 60.0);
         assert!((m - 0.2 / std::f64::consts::E).abs() < 1e-12);
+    }
+
+    #[test]
+    fn rain_boundary_reproduces_the_nfdrs_daily_terms() {
+        // Integrating w(s) over a D-hour spell gives D W(D) from Cohen and Deeming (1985).
+        let integral = |class: usize, d: f64| {
+            let n = 10_000;
+            let h = d / n as f64;
+            (0..n)
+                .map(|i| rain_boundary(class, (i as f64 + 0.5) * h) * h)
+                .sum::<f64>()
+        };
+        for d in [1.0, 4.0, 8.0, 16.0] {
+            // 100-h, BNDRYH: PPTDUR * (0.5 * PPTDUR + 41.0) (p. 5), percent.
+            assert!((integral(2, d) - d * (0.5 * d + 41.0) / 100.0).abs() < 1e-9);
+            // 10-h, BNDRY1/BNDRY2: PDUR * (2.7 * PDUR + 76.0) (p. 4), percent.
+            assert!((integral(1, d) - d * (2.7 * d + 76.0) / 100.0).abs() < 1e-9);
+            // 1-h: MC1 = 35.0 while raining (p. 4).
+            assert!((integral(0, d) - 0.35 * d).abs() < 1e-9);
+        }
+        // Worked BNDRYH value: 6 h of rain in a day with EMCBAR = 10 %:
+        // (18 * 10 + 6 * (3 + 41)) / 24 = 18.5 %.
+        let bndryh = (18.0 * 0.10 + integral(2, 6.0)) / 24.0;
+        assert!((bndryh - 0.185).abs() < 1e-9);
+        assert_eq!(rain_boundary(2, 100.0), rain_boundary(2, RAIN_HOURS_CAP));
     }
 
     #[test]
