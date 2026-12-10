@@ -90,3 +90,14 @@ def test_direct_attack_beats_random():
     attack = np.mean([r["return"] for r in evaluate(PerimeterPolicy(), cfg, seeds)])
     random = np.mean([r["return"] for r in evaluate(RandomPolicy(0), cfg, seeds)])
     assert attack > random + 10, (attack, random)
+
+
+def test_safety_shield_blocks_moves_into_flames():
+    task = FireTask(TaskConfig(size=48, preburn_minutes=60))
+    task.reset(seed=2)
+    ys, xs = np.nonzero(task.sim.burn_state == 1)
+    # Stand just east of a flaming cell: moving west (index 6) must be blocked.
+    k = int(np.argmax(xs))
+    task.positions[0] = (xs[k] + 1, ys[k])
+    ok = task.safe_moves(0)
+    assert not ok[6] and ok[8]

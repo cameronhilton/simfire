@@ -31,3 +31,39 @@ def test_train_save_load_and_act(tmp_path):
     task.reset(seed=3)
     a = policy.act(task)
     assert a.shape == (1, 2) and 0 <= a[0, 0] < 9 and a[0, 1] in (0, 1)
+
+
+def test_behavior_cloning_and_dagger_learn_the_expert():
+    from simfire.rl import PerimeterPolicy
+    from simfire.rl.ppo import behavior_clone, collect_demos, dagger
+
+    cfg = TaskConfig(size=32, horizon_minutes=120)
+    demos = collect_demos(PerimeterPolicy(), cfg, 3, seed=1)
+    assert demos.views.dtype == np.uint8 and len(demos) > 20
+    assert demos.ret.shape == demos.move.shape
+    net = behavior_clone(demos, epochs=30, batch=32, device="cpu", log=None)
+    policy = PPOPolicy(net)
+    # It reproduces most of the expert's own actions on the training states.
+    task = FireTask(cfg)
+    task.reset(seed=1)
+    import torch
+
+    with torch.no_grad():
+        move, dig, _ = net(
+            torch.from_numpy(demos.views).float() / 255, torch.from_numpy(demos.wind)
+        )
+    agree = ((move.argmax(1).numpy() == demos.move) & (dig.argmax(1).numpy() == demos.dig)).mean()
+    assert agree > 0.8, agree
+    assert policy.act(task).shape == (1, 2)
+    # One DAgger round runs end to end and grows the dataset.
+    net = dagger(
+        PerimeterPolicy(),
+        cfg,
+        demo_episodes=2,
+        rounds=1,
+        episodes_per_round=1,
+        epochs=2,
+        device="cpu",
+        log=None,
+    )
+    assert isinstance(net, torch.nn.Module)

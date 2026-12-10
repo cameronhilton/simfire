@@ -157,11 +157,20 @@ def _rl_train(args: argparse.Namespace) -> int:
     import json
 
     from simfire.rl import TaskConfig
-    from simfire.rl.ppo import PPOConfig, save, train
+    from simfire.rl.ppo import PPOConfig, PPOPolicy, save, train
 
     task = TaskConfig(size=args.size, resource=args.resource, n_agents=args.agents)
-    cfg = PPOConfig(total_steps=args.steps, n_envs=args.envs, seed=args.seed, device=args.device)
-    net, history = train(task, cfg)
+    cfg = PPOConfig(
+        total_steps=args.steps,
+        n_envs=args.envs,
+        seed=args.seed,
+        device=args.device,
+        lr=args.lr,
+        entropy=args.entropy,
+        shield=not args.no_shield,
+    )
+    init = PPOPolicy.load(args.init).net if args.init else None
+    net, history = train(task, cfg, net=init)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     save(net, out, task, history)
@@ -242,6 +251,10 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--envs", type=int, default=16)
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--device", default="auto", help="auto, mps, cuda or cpu")
+    t.add_argument("--init", help="start from this checkpoint (e.g. a behavior-cloned net)")
+    t.add_argument("--lr", type=float, default=3e-4)
+    t.add_argument("--entropy", type=float, default=0.01, help="entropy bonus coefficient")
+    t.add_argument("--no-shield", action="store_true", help="allow moves into flames")
     t.add_argument("--out", default="out/ppo/dozer.pt")
     t.set_defaults(func=_rl_train)
 

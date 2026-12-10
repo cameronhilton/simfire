@@ -290,6 +290,24 @@ class FireTask:
         }
         return float(reward), terminated, truncated, info
 
+    def safe_moves(self, agent: int) -> np.ndarray:
+        """(9,) bool: moves that do not enter or cross a flaming cell, for a safety shield.
+
+        Conservative: a move is unsafe if any cell within walking reach along it (or the
+        east/west cell a diagonal dig builds) is burning. Staying is always allowed.
+        """
+        c = self.config
+        burning = self.sim.burn_state == 1
+        x, y = self.positions[agent]
+        ok = np.ones(len(MOVES), bool)
+        for k, (dx, dy) in enumerate(MOVES[:STAY]):
+            cells = [(x + dx * j, y + dy * j) for j in range(1, c.walk_cells + 1)]
+            cells.append((x + dx, y))
+            ok[k] = not any(
+                0 <= cx < c.size and 0 <= cy < c.size and burning[cy, cx] for cx, cy in cells
+            )
+        return ok
+
     # ---- observation -----------------------------------------------------------------
 
     def observation(self, agent: int = 0) -> np.ndarray:
