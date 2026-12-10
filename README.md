@@ -42,7 +42,10 @@ exploration and reinforcement learning.
   from Albini's surface fire or crown fire plume model. Each ember lights a spot fire with Schroeder's ignition
   probability, which depends on fine fuel moisture, air temperature and shade. Both models are
   ported from BehavePlus and checked against it. Embers cross rivers and dozer lines. Runs stay
-  reproducible from a seed, independent of step size.
+  reproducible from a seed, independent of step size. Opt-in: `spot_terrain=True` applies
+  BehavePlus's ridge/valley terrain correction (its inputs read from the elevation profile along
+  the wind), and `torching_tree_spotting=True` uses its torching-tree model for torching cells,
+  with species, stem diameter and tree count set as `torching_*` options.
 - **Fire acceleration.** New fires build up to their equilibrium rate (Alexander 1985, the
   FARSITE default), so a fresh spot fire is weaker than the head fire that launched it.
 - **Fuel moisture that follows the day.** With `moisture_model=True` (CLI `--moisture-model`),

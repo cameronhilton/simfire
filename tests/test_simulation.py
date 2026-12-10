@@ -158,6 +158,36 @@ def test_spotting_jumps_a_river_and_is_seeded():
     assert not np.array_equal(on.arrival, run(seed=2).arrival)
 
 
+def test_terrain_and_torching_tree_spotting_are_opt_in():
+    land = Landscape.procedural(128, 128, seed=3)
+
+    def run(steps=1, **kw):
+        sim = Simulation(
+            land,
+            wind_speed=9,
+            wind_from=250,
+            moisture=Moisture.very_dry(),
+            air_temperature=32,
+            **kw,
+        )
+        sim.ignite(30, 64)
+        for _ in range(steps):
+            sim.advance(240 / steps)
+        return sim
+
+    base = run()
+    assert base.spot_fires > 0
+    np.testing.assert_array_equal(
+        base.arrival, run(spot_terrain=False, torching_tree_spotting=False).arrival
+    )
+    on = dict(spot_terrain=True, torching_tree_spotting=True, torching_species="douglas_fir")
+    a = run(**on)
+    assert not np.array_equal(a.arrival, base.arrival)
+    np.testing.assert_array_equal(a.arrival, run(steps=16, **on).arrival)
+    with pytest.raises(ValueError, match="torching_species"):
+        Simulation(land, torching_species="oak")
+
+
 def test_crown_fire_in_a_low_canopy_stand():
     n = 120
     full = lambda v: np.full((40, n), v, np.float32)  # noqa: E731
@@ -217,6 +247,24 @@ def test_fuel_moisture_model_follows_the_day():
         plain.dead_moisture(3)
     with pytest.raises(ValueError):
         Simulation(land, relative_humidity=120.0)
+
+
+def test_rain_wets_fuels_and_they_dry_back():
+    kw = dict(wind_speed=mph(8), wind_from=270, moisture=Moisture.dry(), cloud_cover=1.0)
+    sim = Simulation(flat(), moisture_model=True, **kw)
+    sim.ignite(10, 30)
+    sim.advance(30)
+    dry = sim.dead_moisture(0).mean()
+    sim.schedule_weather(60, precipitation=2.0, **kw)  # mm/h
+    sim.schedule_weather(240, **kw)
+    sim.advance(210)  # rain from 60 to 240
+    wet, burned = sim.dead_moisture(0).mean(), sim.burned_cells
+    assert wet > 0.3 > dry
+    sim.advance(360)
+    assert sim.dead_moisture(0).mean() < dry + 0.01
+    assert sim.burned_cells > burned
+    with pytest.raises(ValueError):
+        sim.set_weather(wind_speed=0.0, wind_from=0.0, precipitation=-1.0)
 
 
 @pytest.mark.parametrize("fuel", [102, 145])  # GR2 grass, SH5 brush

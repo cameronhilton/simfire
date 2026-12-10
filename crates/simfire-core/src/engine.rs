@@ -24,12 +24,16 @@
 //! Burning cells also launch embers (see [`crate::spotting`]). Each ember is a separate
 //! event that lands downwind and may start a new fire there, even across barriers. Every
 //! random draw is keyed by `(seed, cell)`, so a run stays reproducible and independent of
-//! step size.
+//! step size. Opt-in options correct the spotting distance for terrain
+//! ([`SimConfig::spot_terrain`]) and loft embers from torching cells with the torching-tree
+//! model ([`SimConfig::torching_tree_spotting`]); both depend only on the cell, the landscape
+//! and the weather in effect when it ignites, so they keep that invariance.
 //!
 //! With [`SimConfig::moisture_model`] on, dead fuel moisture is a per-cell state that
 //! responds to air temperature, humidity and the sun over each cell's slope (see
 //! [`crate::moisture`]). It is updated on a fixed clock (`moisture_step`) and at weather
-//! changes, so it too is independent of step size.
+//! changes, so it too is independent of step size. While the weather's `precipitation`
+//! is above zero, dead fuels wet up toward the NFDRS 1978 rain values and dry back after.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -41,10 +45,14 @@ use rayon::prelude::*;
 use crate::crown::{Canopy, CrownFire, thomas_flame_length};
 use crate::fuel::{FuelCatalog, Moisture};
 use crate::landscape::Landscape;
-use crate::moisture::{Clock, DiurnalCycle, TIMELAG_MIN, emc_simard, fuel_level, solar_exposure};
+use crate::moisture::{
+    Clock, DiurnalCycle, TIMELAG_MIN, emc_simard, fuel_level, rain_boundary, solar_exposure,
+};
 use crate::rng::Rng;
 use crate::spotting::{
-    active_crown_max_spot_distance, firebrand_ignition_probability, surface_fire_max_spot_distance,
+    TreeSpecies, active_crown_max_spot_distance, firebrand_ignition_probability,
+    mountain_spot_distance, ridge_valley, surface_fire_max_spot_distance,
+    torching_trees_max_spot_distance,
 };
 use crate::surface::{FT_PER_M, Fuelbed};
 
@@ -127,6 +135,9 @@ pub struct Weather {
     pub diurnal: Option<DiurnalCycle>,
     /// Foliar moisture content of the canopy, fraction (1.0 = 100%).
     pub foliar_moisture: f64,
+    /// Precipitation rate, mm/h. With the moisture model on, any rain above zero wets the
+    /// dead fuels (see [`crate::moisture::rain_boundary`]); otherwise unused.
+    pub precipitation: f64,
     /// Optional per-cell wind (speed m/s, from-direction degrees) overriding the uniform wind.
     pub wind_grid: Option<Arc<(Vec<f32>, Vec<f32>)>>,
 }
@@ -142,6 +153,7 @@ impl Default for Weather {
             cloud_cover: 0.0,
             diurnal: None,
             foliar_moisture: 1.0,
+            precipitation: 0.0,
             wind_grid: None,
         }
     }
@@ -213,6 +225,23 @@ pub struct SimConfig {
     pub ember_spread_deg: f64,
     /// Minutes from an ember landing to a spot fire that spreads.
     pub spot_delay: f64,
+    /// Correct maximum spotting distances for terrain with behave's ridge/valley
+    /// ("mountain") correction, its inputs derived from the elevation profile along the
+    /// wind (see [`crate::spotting::ridge_valley`]). Off by default.
+    pub spot_terrain: bool,
+    /// How far (m) upwind and downwind of a burning cell the terrain profile for
+    /// `spot_terrain` reaches. An assumption, not from behave or a fit.
+    pub spot_terrain_half_length: f64,
+    /// Torching cells loft embers with behave's torching-tree model (Albini 1979) instead
+    /// of the surface fire model. Tree height comes from the canopy height layer; species,
+    /// stem diameter and tree count from the `torching_*` fields. Off by default.
+    pub torching_tree_spotting: bool,
+    /// Species of the torching trees (LANDFIRE does not map species).
+    pub torching_species: TreeSpecies,
+    /// Stem diameter at breast height (m) of the torching trees.
+    pub torching_dbh: f64,
+    /// Number of trees torching together.
+    pub torching_trees: u32,
     /// Fire acceleration constant, 1/min (Alexander 1985; FARSITE's default for point
     /// sources). 0 makes new fires spread at their equilibrium rate immediately.
     pub acceleration: f64,
@@ -244,6 +273,12 @@ impl Default for SimConfig {
             ember_rate: 0.005,
             ember_spread_deg: 10.0,
             spot_delay: 5.0,
+            spot_terrain: false,
+            spot_terrain_half_length: 1000.0,
+            torching_tree_spotting: false,
+            torching_species: TreeSpecies::PonderosaPine,
+            torching_dbh: 0.3,
+            torching_trees: 5,
             acceleration: 0.115,
             moisture_model: false,
             clock: Clock::default(),
@@ -424,6 +459,8 @@ pub struct Simulation {
     /// Time the moisture state was last brought up to date, and the next scheduled update.
     moisture_time: f64,
     next_moisture: f64,
+    /// When the current rain spell began, if it is raining.
+    rain_start: Option<f64>,
     spread: Vec<CellSpread>,
     treatment: Vec<u8>,
     /// When each cell's treatment wears off (`inf` for permanent or no treatment).
@@ -484,6 +521,7 @@ impl Simulation {
             dead: Vec::new(),
             moisture_time: 0.0,
             next_moisture: f64::INFINITY,
+            rain_start: None,
             spread: vec![CellSpread::default(); n],
             treatment: vec![0; n],
             treated_until: vec![f64::INFINITY; n],
@@ -659,6 +697,11 @@ impl Simulation {
     pub fn set_weather(&mut self, weather: Weather) {
         // Dead fuels dried (or wetted) under the old weather up to now.
         self.update_moisture(self.now);
+        self.rain_start = if weather.precipitation > 0.0 {
+            self.rain_start.or(Some(self.now))
+        } else {
+            None
+        };
         self.weather = weather;
         let old = self.spread.clone();
         self.recompute_all_spread();
@@ -1025,8 +1068,10 @@ impl Simulation {
     /// Launch embers from cell `i`, which ignited at `t`. Embers are released while the
     /// cell burns, fly downwind, and land up to the Albini maximum spotting distance.
     ///
-    /// Active crown fires loft embers through Albini's crown plume model; surface and
-    /// torching fires use his surface fire model with the surface flame length.
+    /// Active crown fires loft embers through Albini's crown plume model; surface fires use
+    /// his surface fire model with the surface flame length. Torching fires use the surface
+    /// model too, or with [`SimConfig::torching_tree_spotting`] his torching-tree model.
+    /// With [`SimConfig::spot_terrain`] the distance gets behave's ridge/valley correction.
     fn launch_embers(&mut self, i: usize, t: f64, b: &Behavior) {
         let cfg = &self.config;
         if !cfg.spotting || cfg.ember_rate <= 0.0 || b.intensity <= 0.0 {
@@ -1035,15 +1080,33 @@ impl Simulation {
         let (speed, from) = self.wind_at(i);
         let land = &self.land;
         let intensity_kw = b.intensity as f64 * KW_PER_M_PER_BTU_FT_S;
-        let d_max = if b.crown == CrownState::Crowning {
+        let downwind = (from + 180.0).to_radians();
+        let mut d_max = if b.crown == CrownState::Crowning {
             active_crown_max_spot_distance(land.canopy_height[i] as f64, intensity_kw, speed)
         } else {
             let fuel_depth = catalog()
                 .get(land.fuel[i])
                 .map_or(0.0, |f| f.depth / FT_PER_M);
             let cover = (land.canopy_height[i] as f64).max(fuel_depth);
-            surface_fire_max_spot_distance(b.surface_flame_length as f64, speed, cover)
+            if b.crown == CrownState::Torching && cfg.torching_tree_spotting {
+                torching_trees_max_spot_distance(
+                    cfg.torching_species,
+                    cfg.torching_dbh,
+                    land.canopy_height[i] as f64,
+                    cfg.torching_trees,
+                    speed,
+                    cover,
+                )
+            } else {
+                surface_fire_max_spot_distance(b.surface_flame_length as f64, speed, cover)
+            }
         };
+        if cfg.spot_terrain
+            && d_max > 0.0
+            && let Some(rv) = ridge_valley(land, i, downwind, cfg.spot_terrain_half_length)
+        {
+            d_max = mountain_spot_distance(d_max, &rv).max(0.0);
+        }
         let cs = land.cell_size();
         // Embers that land within the spread stencil add nothing the spread doesn't.
         let d_min = 2.5 * cs;
@@ -1053,7 +1116,6 @@ impl Simulation {
         let intensity_mw = intensity_kw / 1e3;
         let mut rng = Rng::keyed(cfg.seed, i as u64, 0);
         let n = rng.poisson(cfg.ember_rate * intensity_mw);
-        let downwind = (from + 180.0).to_radians();
         let sigma = cfg.ember_spread_deg.to_radians();
         let tail = 1.0 - (-1.0 / EMBER_DISTANCE_SCALE).exp();
         let (w, h) = (land.width() as f64, land.height() as f64);
@@ -1109,16 +1171,24 @@ impl Simulation {
         }
     }
 
-    /// Start the moisture model: 1-h fuels at their equilibrium now, slower fuels at the
-    /// weather's values.
+    /// Start the moisture model: 1-h fuels at their equilibrium now (or at the NFDRS rain
+    /// value if it is raining), slower fuels at the weather's values.
     fn init_moisture(&mut self) {
         let m = self.weather.moisture;
         let (sun, (t, rh)) = (self.config.clock.sun(self.now), self.air_at(self.now));
+        if self.weather.precipitation > 0.0 {
+            self.rain_start = Some(self.now);
+        }
+        let raining = self.rain_start.is_some();
         self.dead = (0..self.land.len())
             .map(|i| {
                 let (tf, hf) = fuel_level(t, rh, self.exposure(i, sun));
                 [
-                    emc_simard(tf, hf) as f32,
+                    if raining {
+                        rain_boundary(0, 0.0) as f32
+                    } else {
+                        emc_simard(tf, hf) as f32
+                    },
                     m.dead_10h as f32,
                     m.dead_100h as f32,
                 ]
@@ -1140,7 +1210,8 @@ impl Simulation {
     }
 
     /// Bring the moisture state up to time `to` under the current weather, using the
-    /// conditions at the middle of the interval. Moves the update clock past `to`.
+    /// conditions at the middle of the interval. While it rains every class relaxes toward
+    /// its rain value instead of the EMC. Moves the update clock past `to`.
     fn update_moisture(&mut self, to: f64) {
         if self.dead.is_empty() || to <= self.moisture_time {
             return;
@@ -1150,6 +1221,16 @@ impl Simulation {
         let (sun, (t, rh)) = (self.config.clock.sun(mid), self.air_at(mid));
         let decay = TIMELAG_MIN.map(|tau| (-dt / tau).exp());
         let n = self.dead.len();
+        if let Some(start) = self.rain_start {
+            let hours = (mid - start) / 60.0;
+            let wet = [0, 1, 2].map(|k| rain_boundary(k, hours));
+            for d in &mut self.dead {
+                for k in 0..3 {
+                    d[k] = (wet[k] + (d[k] as f64 - wet[k]) * decay[k]) as f32;
+                }
+            }
+            return self.finish_moisture_update(to);
+        }
         for i in 0..n {
             let (tf, hf) = fuel_level(t, rh, self.exposure(i, sun));
             let e = emc_simard(tf, hf);
@@ -1158,6 +1239,10 @@ impl Simulation {
                 d[k] = (e + (d[k] as f64 - e) * decay[k]) as f32;
             }
         }
+        self.finish_moisture_update(to);
+    }
+
+    fn finish_moisture_update(&mut self, to: f64) {
         self.moisture_time = to;
         let step = self.config.moisture_step.max(1.0);
         while self.next_moisture <= to {
