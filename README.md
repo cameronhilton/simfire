@@ -11,8 +11,11 @@ exploration and reinforcement learning.
   the front, and roads stop the fire only where its flames are too short to breach them.</em>
 </p>
 
-> **v3 is a ground-up rewrite** of [MITRE SimFire](https://github.com/mitrefireline/simfire)
-> (v2 lives in git history). The plan and rationale are in [docs/PLAN.md](docs/PLAN.md).
+> **v3 is an independent fork and ground-up rewrite of [MITRE SimFire](https://github.com/mitrefireline/simfire)**,
+> created at The MITRE Corporation by Michael Doyle, Michael Threet, Marissa Dotter, Chris Kempis,
+> Alex Tapley, Tim Welsh, Dhanuj Gandikota, Lauren Schambach and Aidan Fennelly. Their v2 code is on
+> `main` and in git history. This fork is not affiliated with or endorsed by MITRE. See
+> [Credits](#credits-and-license); the plan and rationale are in [docs/PLAN.md](docs/PLAN.md).
 
 ## What's inside
 
@@ -264,11 +267,23 @@ calibration, VIIRS arrival times and HRRR weather for replay. See [docs/PLAN.md]
 
 ## Credits and license
 
-Apache-2.0. Originally developed by The MITRE Corporation as part of the
-[MITRE Fireline](https://github.com/mitrefireline) project (Public Release Case Number 22-3261).
+Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). SimFire was originally developed by
+The MITRE Corporation as part of the [MITRE Fireline](https://github.com/mitrefireline) project
+(Copyright 2023 The MITRE Corporation; Approved for Public Release; Distribution Unlimited; Public
+Release Case Number 22-3261). Thank you to its authors: Michael Doyle, Michael Threet, Marissa Dotter,
+Chris Kempis, Alex Tapley, Tim Welsh, Dhanuj Gandikota, Lauren Schambach and Aidan Fennelly. v3 is an
+independent fork, not affiliated with or endorsed by MITRE; [NOTICE](NOTICE) states what it changed.
 If this code is used in a deployment or embedded in another project, MITRE asks that you email
-opensource@mitre.org. The fuel model table and surface fire equations follow the public-domain USFS
-Missoula Fire Sciences Laboratory `behave` library.
-Fire perimeters: National Interagency Fire Center (NIFC) WFIGS. Historical weather:
-[Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0), from Copernicus ERA5 and ECMWF IFS.
-Fuels and terrain: LANDFIRE (USGS/USDA).
+opensource@mitre.org. If you cite this work, please cite the original SimFire too
+([CITATION.cff](CITATION.cff)).
+
+The surface fire, crown fire and spotting models are ports of the public-domain USFS Missoula Fire
+Sciences Laboratory [`behave`](https://github.com/firelab/behave) library (the BehavePlus engine),
+which also generates the fuel table and the parity references. The fire science behind them
+(Rothermel, Albini, Anderson, Scott and Burgan, Van Wagner, Finney and others) is cited in
+[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md).
+
+Data: fuels and terrain from [LANDFIRE](https://landfire.gov/) (U.S. Department of the Interior and
+USDA Forest Service); fire perimeters from the National Interagency Fire Center (NIFC) WFIGS;
+historical weather by [Open-Meteo.com](https://open-meteo.com/)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), from Copernicus ERA5 and ECMWF IFS.

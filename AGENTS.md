@@ -46,7 +46,7 @@ tools/check.sh --fast   # Rust and ruff only, for quick iteration
 4. **Determinism:** a run is reproducible from (scenario, seed, actions). Don't add unseeded randomness, wall-clock time or iteration-order dependence (e.g. `HashMap` iteration) to the engine.
 5. **Network stays out of the default suite.** Tests that hit external services carry `@pytest.mark.network`. Real-data runs use cached scenario bundles.
 6. **Never commit secrets or personal data.** The LANDFIRE client reads its email from `SIMFIRE_LANDFIRE_EMAIL` or `~/.config/simfire/config.toml`. Never write an address into code, tests, fixtures or docs.
-7. **Attribution:** keep the MITRE copyright notice, `LICENSE` and `CITATION.cff` intact. Public behavior ported from v2 should say so.
+7. **Attribution:** keep the MITRE copyright notice, `LICENSE`, `NOTICE`, `ACKNOWLEDGMENTS.md` and the original SimFire entry in `CITATION.cff` intact, and keep the upstream author credits in the README. Public behavior ported from v2 should say so. Code ported from another project (e.g. `behave`) names it in the file header and in `ACKNOWLEDGMENTS.md`.
 8. **Don't hard-code engine internals in docs** (stencil size, the `Treatment` variants and so on). They are still moving. Point at the source file instead.
 
 ## Git and approvals
