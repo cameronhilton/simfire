@@ -1,0 +1,225 @@
+"""Scenarios: a landscape plus where it is on Earth and where it came from.
+
+A saved scenario is a directory with ``landscape.tif`` (bands: fuel, elevation m,
+canopy cover fraction, canopy height m) and ``scenario.json`` (name, CRS, provenance).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from simfire._core import Landscape, Simulation
+
+BANDS = ("fuel", "elevation", "canopy_cover", "canopy_height")
+
+#: Map LANDFIRE band-name fragments to scenario layers, with unit scaling to SI.
+_LANDFIRE_LAYERS = {
+    "FBFM40": ("fuel", 1.0),
+    "FBFM13": ("fuel", 1.0),
+    "Elev": ("elevation", 1.0),  # m
+    "_CC": ("canopy_cover", 0.01),  # percent -> fraction
+    "_CH": ("canopy_height", 0.1),  # m * 10 -> m
+    "_CBH": ("canopy_base_height", 0.1),  # m * 10 -> m
+    "_CBD": ("canopy_bulk_density", 0.01),  # kg/m^3 * 100 -> kg/m^3
+}
+
+
+def _require_rasterio():
+    try:
+        import rasterio
+    except ImportError as e:  # pragma: no cover
+        raise ImportError("geospatial features need: pip install 'simfire[data]'") from e
+    return rasterio
+
+
+@dataclass
+class Scenario:
+    landscape: Landscape
+    name: str = "scenario"
+    #: Coordinate reference system as WKT, or None for synthetic landscapes.
+    crs: str | None = None
+    #: GDAL-style affine transform (a, b, c, d, e, f) of the cell grid, or None.
+    transform: tuple[float, ...] | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    #: Extra layers not used by the surface fire model yet (e.g. canopy base height).
+    extra_layers: dict[str, np.ndarray] = field(default_factory=dict)
+
+    # ---- construction -----------------------------------------------------------------
+
+    @classmethod
+    def procedural(cls, width: int = 256, height: int = 256, *, seed: int = 0, **kw) -> Scenario:
+        land = Landscape.procedural(width, height, seed=seed, **kw)
+        return cls(
+            land, name=f"procedural-{seed}", metadata={"source": "procedural", "seed": seed, **kw}
+        )
+
+    @classmethod
+    def from_landfire(
+        cls,
+        bbox: Sequence[float],
+        *,
+        name: str | None = None,
+        email: str | None = None,
+        layers: Sequence[str] | None = None,
+        cache_dir: str | Path | None = None,
+        progress=None,
+    ) -> Scenario:
+        """Download (or load from cache) LANDFIRE data for (west, south, east, north)."""
+        from simfire.data import landfire
+
+        tif = landfire.fetch(
+            bbox,
+            email=email,
+            layers=tuple(layers) if layers else landfire.DEFAULT_LAYERS,
+            cache_dir=cache_dir,
+            progress=progress,
+        )
+        scn = cls.from_geotiff(tif, name=name or "landfire")
+        scn.metadata.update({"source": "landfire", "bbox": list(bbox)})
+        return scn
+
+    @classmethod
+    def from_geotiff(cls, path: str | Path, *, name: str | None = None) -> Scenario:
+        """Load a LANDFIRE LFPS GeoTIFF (bands identified by their descriptions)."""
+        rasterio = _require_rasterio()
+        with rasterio.open(path) as ds:
+            if abs(abs(ds.res[0]) - abs(ds.res[1])) > 1e-6 or not ds.crs or not ds.crs.is_projected:
+                raise ValueError(
+                    f"{path}: need a projected CRS with square cells, got {ds.crs} res={ds.res}. "
+                    "Reproject (e.g. gdalwarp -t_srs EPSG:5070 -tr 30 30) first."
+                )
+            layers: dict[str, np.ndarray] = {}
+            for i, desc in enumerate(ds.descriptions, start=1):
+                for frag, (layer, scale) in _LANDFIRE_LAYERS.items():
+                    if desc and frag in desc:
+                        band = ds.read(i, masked=True).astype(np.float32)
+                        layers[layer] = (band * scale).filled(np.nan)
+                        break
+            if "fuel" not in layers or "elevation" not in layers:
+                raise ValueError(
+                    f"{path}: need fuel model and elevation bands, found {ds.descriptions}"
+                )
+            fuel_raw = layers.pop("fuel")
+            fuel = np.where(np.isfinite(fuel_raw), fuel_raw, 0).clip(0, 255).astype(np.uint8)
+            elev = layers.pop("elevation")
+            elev = np.where(np.isfinite(elev), elev, np.nanmean(elev)).astype(np.float32)
+            cc = np.nan_to_num(layers.pop("canopy_cover", np.zeros_like(elev))).astype(np.float32)
+            ch = np.nan_to_num(layers.pop("canopy_height", np.zeros_like(elev))).astype(np.float32)
+            land = Landscape(fuel, elev, float(abs(ds.res[0])), cc, ch)
+            return cls(
+                land,
+                name=name or Path(path).stem,
+                crs=ds.crs.to_wkt(),
+                transform=tuple(ds.transform)[:6],
+                metadata={"source": str(path), "bands": list(ds.descriptions)},
+                extra_layers={k: np.nan_to_num(v) for k, v in layers.items()},
+            )
+
+    # ---- persistence ------------------------------------------------------------------
+
+    def save(self, directory: str | Path) -> Path:
+        rasterio = _require_rasterio()
+        from rasterio.transform import Affine
+
+        d = Path(directory)
+        d.mkdir(parents=True, exist_ok=True)
+        land = self.landscape
+        stack = np.stack(
+            [land.fuel.astype(np.float32), land.elevation, land.canopy_cover, land.canopy_height]
+        )
+        transform = (
+            Affine(*self.transform)
+            if self.transform
+            else Affine(land.cell_size, 0, 0, 0, -land.cell_size, 0)
+        )
+        profile = {
+            "driver": "GTiff",
+            "dtype": "float32",
+            "count": len(BANDS),
+            "height": land.height,
+            "width": land.width,
+            "transform": transform,
+            "compress": "deflate",
+            "tiled": True,
+        }
+        if self.crs:
+            profile["crs"] = self.crs
+        with rasterio.open(d / "landscape.tif", "w", **profile) as ds:
+            ds.write(stack)
+            ds.descriptions = BANDS
+        meta = {
+            "format": "simfire-scenario/1",
+            "name": self.name,
+            "crs": self.crs,
+            "transform": list(self.transform) if self.transform else None,
+            "cell_size": land.cell_size,
+            "shape": list(land.shape),
+            "metadata": self.metadata,
+        }
+        (d / "scenario.json").write_text(json.dumps(meta, indent=2))
+        return d
+
+    @classmethod
+    def load(cls, directory: str | Path) -> Scenario:
+        rasterio = _require_rasterio()
+        d = Path(directory)
+        meta = json.loads((d / "scenario.json").read_text())
+        with rasterio.open(d / "landscape.tif") as ds:
+            fuel, elev, cc, ch = ds.read()
+        land = Landscape(
+            fuel.astype(np.uint8),
+            elev.astype(np.float32),
+            float(meta["cell_size"]),
+            cc.astype(np.float32),
+            ch.astype(np.float32),
+        )
+        t = meta.get("transform")
+        return cls(
+            land, meta["name"], meta.get("crs"), tuple(t) if t else None, meta.get("metadata", {})
+        )
+
+    # ---- georeferencing ---------------------------------------------------------------
+
+    def _transformer(self, inverse: bool):
+        if not (self.crs and self.transform):
+            raise ValueError("scenario has no georeferencing")
+        from pyproj import Transformer
+
+        src, dst = ("EPSG:4326", self.crs) if not inverse else (self.crs, "EPSG:4326")
+        return Transformer.from_crs(src, dst, always_xy=True)
+
+    def lonlat_to_cell(self, lon: float, lat: float) -> tuple[int, int]:
+        """(x=column, y=row) of the cell containing a WGS84 point."""
+        px, py = self._transformer(False).transform(lon, lat)
+        a, b, c, d, e, f = self.transform  # type: ignore[misc]
+        det = a * e - b * d
+        col = (e * (px - c) - b * (py - f)) / det
+        row = (-d * (px - c) + a * (py - f)) / det
+        return int(np.floor(col)), int(np.floor(row))
+
+    def cell_to_lonlat(self, x: float, y: float) -> tuple[float, float]:
+        """WGS84 (lon, lat) of the center of cell (x, y)."""
+        a, b, c, d, e, f = self.transform  # type: ignore[misc]
+        px = a * (x + 0.5) + b * (y + 0.5) + c
+        py = d * (x + 0.5) + e * (y + 0.5) + f
+        lon, lat = self._transformer(True).transform(px, py)
+        return float(lon), float(lat)
+
+    def bounds_lonlat(self) -> tuple[float, float, float, float]:
+        """(west, south, east, north) of the grid's corners in WGS84."""
+        h, w = self.landscape.shape
+        corners = [self.cell_to_lonlat(x - 0.5, y - 0.5) for x in (0, w) for y in (0, h)]
+        lons, lats = zip(*corners, strict=True)
+        return min(lons), min(lats), max(lons), max(lats)
+
+    # ---- simulation -------------------------------------------------------------------
+
+    def simulation(self, **kwargs) -> Simulation:
+        """Create a :class:`Simulation` on this scenario's landscape."""
+        return Simulation(self.landscape, **kwargs)

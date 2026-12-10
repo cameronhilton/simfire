@@ -1,0 +1,113 @@
+"""Command line interface: ``simfire fetch`` and ``simfire run``."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+from simfire import Moisture, Scenario, mph
+
+MOISTURE = {
+    "very-dry": Moisture.very_dry,
+    "dry": Moisture.dry,
+    "moderate": Moisture.moderate,
+    "wet": Moisture.wet,
+}
+
+
+def _fetch(args: argparse.Namespace) -> int:
+    scn = Scenario.from_landfire(
+        args.bbox, name=args.name, progress=lambda m: print(m, file=sys.stderr)
+    )
+    out = scn.save(args.out)
+    h, w = scn.landscape.shape
+    print(f"saved {scn.name}: {w}x{h} cells at {scn.landscape.cell_size:g} m -> {out}")
+    return 0
+
+
+def _load(args: argparse.Namespace) -> Scenario:
+    if args.scenario:
+        return Scenario.load(args.scenario)
+    return Scenario.procedural(args.size, args.size, seed=args.seed)
+
+
+def _ignition(scn: Scenario, args: argparse.Namespace) -> tuple[int, int]:
+    if args.ignite_lonlat:
+        lon, lat = (float(v) for v in args.ignite_lonlat.split(","))
+        return scn.lonlat_to_cell(lon, lat)
+    if args.ignite:
+        x, y = (int(v) for v in args.ignite.split(","))
+        return x, y
+    # Default: the burnable cell nearest the center.
+    h, w = scn.landscape.shape
+    ys, xs = np.nonzero(scn.simulation().rate_of_spread > 0)
+    k = np.argmin((xs - w / 2) ** 2 + (ys - h / 2) ** 2)
+    return int(xs[k]), int(ys[k])
+
+
+def _run(args: argparse.Namespace) -> int:
+    from simfire import viz
+
+    scn = _load(args)
+    sim = scn.simulation(
+        wind_speed=mph(args.wind_mph), wind_from=args.wind_from, moisture=MOISTURE[args.moisture]()
+    )
+    x, y = _ignition(scn, args)
+    if not sim.ignite(x, y):
+        print(f"cell ({x}, {y}) cannot burn (fuel {scn.landscape.fuel[y, x]})", file=sys.stderr)
+        return 1
+    t0 = time.perf_counter()
+    minutes = args.hours * 60
+    out = Path(args.out)
+    if out.suffix.lower() in {".gif", ".webp"}:
+        viz.animate(sim, out, minutes=minutes, frame_minutes=args.frame_minutes, scale=args.scale)
+    else:
+        sim.advance(minutes)
+        viz.save_png(viz.render(sim), out, scale=args.scale)
+    dt = time.perf_counter() - t0
+    print(
+        f"{scn.name}: ignited ({x}, {y}); after {args.hours:g} h "
+        f"burned {sim.burned_area_ha:,.0f} ha "
+        f"({dt:.2f} s) -> {out}"
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="simfire", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    f = sub.add_parser("fetch", help="download LANDFIRE data into a scenario directory")
+    f.add_argument(
+        "--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"), required=True
+    )
+    f.add_argument("--name", default="landfire")
+    f.add_argument("--out", required=True, help="scenario directory to create")
+    f.set_defaults(func=_fetch)
+
+    r = sub.add_parser("run", help="run a fire and save a PNG, GIF or WebP")
+    r.add_argument("--scenario", help="scenario directory (default: procedural)")
+    r.add_argument("--size", type=int, default=256, help="procedural landscape size (cells)")
+    r.add_argument("--seed", type=int, default=0)
+    ig = r.add_mutually_exclusive_group()
+    ig.add_argument("--ignite", help="ignition cell as x,y (column,row); default: center")
+    ig.add_argument("--ignite-lonlat", help="ignition point as lon,lat (georeferenced scenarios)")
+    r.add_argument("--wind-mph", type=float, default=10.0, help="20-ft wind speed")
+    r.add_argument("--wind-from", type=float, default=270.0, help="degrees the wind blows from")
+    r.add_argument("--moisture", choices=sorted(MOISTURE), default="dry")
+    r.add_argument("--hours", type=float, default=6.0)
+    r.add_argument("--frame-minutes", type=float, default=10.0)
+    r.add_argument("--scale", type=int, default=2)
+    r.add_argument("--out", default="fire.gif")
+    r.set_defaults(func=_run)
+
+    args = p.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

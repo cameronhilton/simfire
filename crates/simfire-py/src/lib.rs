@@ -1,0 +1,518 @@
+//! Native module `simfire._core`. The public Python API lives in `python/simfire`.
+
+use std::sync::Arc;
+
+use numpy::ndarray::Array2;
+use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyIndexError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use simfire_core::procgen::{ProcgenParams, generate};
+use simfire_core::{FuelCatalog, Moisture, SimConfig, Simulation, Treatment, Weather};
+
+fn grid<'py, T: numpy::Element>(
+    py: Python<'py>,
+    h: usize,
+    w: usize,
+    v: Vec<T>,
+) -> Bound<'py, PyArray2<T>> {
+    Array2::from_shape_vec((h, w), v)
+        .expect("shape")
+        .into_pyarray(py)
+}
+
+fn owned<T: numpy::Element + Copy>(a: &PyReadonlyArray2<'_, T>) -> Vec<T> {
+    a.as_array().iter().copied().collect()
+}
+
+/// Fuel moisture content by size class, as fractions (0.06 = 6%).
+#[pyclass(
+    name = "Moisture",
+    module = "simfire._core",
+    frozen,
+    eq,
+    from_py_object
+)]
+#[derive(Clone, PartialEq)]
+struct PyMoisture(Moisture);
+
+#[pymethods]
+impl PyMoisture {
+    #[new]
+    #[pyo3(signature = (dead_1h=0.06, dead_10h=0.07, dead_100h=0.08, live_herb=0.6, live_woody=0.9))]
+    fn new(
+        dead_1h: f64,
+        dead_10h: f64,
+        dead_100h: f64,
+        live_herb: f64,
+        live_woody: f64,
+    ) -> PyResult<Self> {
+        for v in [dead_1h, dead_10h, dead_100h, live_herb, live_woody] {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(PyValueError::new_err(
+                    "moisture values must be finite fractions >= 0",
+                ));
+            }
+        }
+        Ok(Self(Moisture::new(
+            dead_1h, dead_10h, dead_100h, live_herb, live_woody,
+        )))
+    }
+    /// Scott & Burgan scenario D1L1: very low dead moisture, fully cured herbaceous.
+    #[staticmethod]
+    fn very_dry() -> Self {
+        Self(Moisture::VERY_DRY)
+    }
+    /// Scott & Burgan scenario D2L2.
+    #[staticmethod]
+    fn dry() -> Self {
+        Self(Moisture::DRY)
+    }
+    /// Scott & Burgan scenario D3L3.
+    #[staticmethod]
+    fn moderate() -> Self {
+        Self(Moisture::MODERATE)
+    }
+    /// Scott & Burgan scenario D4L4.
+    #[staticmethod]
+    fn wet() -> Self {
+        Self(Moisture::WET)
+    }
+    #[getter]
+    fn dead_1h(&self) -> f64 {
+        self.0.dead_1h
+    }
+    #[getter]
+    fn dead_10h(&self) -> f64 {
+        self.0.dead_10h
+    }
+    #[getter]
+    fn dead_100h(&self) -> f64 {
+        self.0.dead_100h
+    }
+    #[getter]
+    fn live_herb(&self) -> f64 {
+        self.0.live_herb
+    }
+    #[getter]
+    fn live_woody(&self) -> f64 {
+        self.0.live_woody
+    }
+    fn __repr__(&self) -> String {
+        let m = &self.0;
+        format!(
+            "Moisture(dead_1h={}, dead_10h={}, dead_100h={}, live_herb={}, live_woody={})",
+            m.dead_1h, m.dead_10h, m.dead_100h, m.live_herb, m.live_woody
+        )
+    }
+}
+
+/// Gridded fuels, terrain and canopy. Row 0 is the northern edge; cells are square meters.
+#[pyclass(name = "Landscape", module = "simfire._core", frozen, from_py_object)]
+#[derive(Clone)]
+struct PyLandscape(Arc<simfire_core::Landscape>);
+
+#[pymethods]
+impl PyLandscape {
+    #[new]
+    #[pyo3(signature = (fuel, elevation, cell_size, canopy_cover=None, canopy_height=None))]
+    fn new(
+        fuel: PyReadonlyArray2<'_, u8>,
+        elevation: PyReadonlyArray2<'_, f32>,
+        cell_size: f64,
+        canopy_cover: Option<PyReadonlyArray2<'_, f32>>,
+        canopy_height: Option<PyReadonlyArray2<'_, f32>>,
+    ) -> PyResult<Self> {
+        let [h, w] = fuel.shape().try_into().expect("2-D");
+        if elevation.shape() != [h, w] {
+            return Err(PyValueError::new_err(format!(
+                "elevation shape {:?} != fuel shape {:?}",
+                elevation.shape(),
+                [h, w]
+            )));
+        }
+        let land = simfire_core::Landscape::new(
+            w,
+            h,
+            cell_size,
+            owned(&fuel),
+            owned(&elevation),
+            canopy_cover.as_ref().map(owned),
+            canopy_height.as_ref().map(owned),
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self(Arc::new(land)))
+    }
+
+    /// Generate a seeded procedural landscape (fractal terrain, Scott & Burgan fuels).
+    #[staticmethod]
+    #[pyo3(signature = (width=256, height=256, *, cell_size=30.0, seed=0, relief=600.0, base_elevation=500.0, feature_scale=4000.0, road=true))]
+    #[allow(clippy::too_many_arguments)]
+    fn procedural(
+        py: Python<'_>,
+        width: usize,
+        height: usize,
+        cell_size: f64,
+        seed: u64,
+        relief: f64,
+        base_elevation: f64,
+        feature_scale: f64,
+        road: bool,
+    ) -> PyResult<Self> {
+        if width == 0 || height == 0 {
+            return Err(PyValueError::new_err("width and height must be positive"));
+        }
+        let p = ProcgenParams {
+            width,
+            height,
+            cell_size,
+            seed,
+            relief,
+            base_elevation,
+            feature_scale,
+            road,
+        };
+        Ok(Self(Arc::new(py.detach(|| generate(&p)))))
+    }
+
+    #[getter]
+    fn width(&self) -> usize {
+        self.0.width()
+    }
+    #[getter]
+    fn height(&self) -> usize {
+        self.0.height()
+    }
+    #[getter]
+    fn shape(&self) -> (usize, usize) {
+        (self.0.height(), self.0.width())
+    }
+    #[getter]
+    fn cell_size(&self) -> f64 {
+        self.0.cell_size()
+    }
+    #[getter]
+    fn fuel<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<u8>> {
+        grid(py, self.0.height(), self.0.width(), self.0.fuel().to_vec())
+    }
+    #[getter]
+    fn elevation<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        grid(
+            py,
+            self.0.height(),
+            self.0.width(),
+            self.0.elevation().to_vec(),
+        )
+    }
+    #[getter]
+    fn canopy_cover<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        grid(
+            py,
+            self.0.height(),
+            self.0.width(),
+            self.0.canopy_cover().to_vec(),
+        )
+    }
+    #[getter]
+    fn canopy_height<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        grid(
+            py,
+            self.0.height(),
+            self.0.width(),
+            self.0.canopy_height().to_vec(),
+        )
+    }
+    /// Slope in degrees.
+    #[getter]
+    fn slope<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        let v = self
+            .0
+            .tan_slope()
+            .iter()
+            .map(|t| t.atan().to_degrees())
+            .collect();
+        grid(py, self.0.height(), self.0.width(), v)
+    }
+    /// Aspect (direction the slope faces) in degrees clockwise from north.
+    #[getter]
+    fn aspect<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        let v = self
+            .0
+            .upslope()
+            .iter()
+            .map(|u| (u.to_degrees() + 180.0).rem_euclid(360.0))
+            .collect();
+        grid(py, self.0.height(), self.0.width(), v)
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "Landscape({}x{} cells, {} m)",
+            self.0.width(),
+            self.0.height(),
+            self.0.cell_size()
+        )
+    }
+}
+
+fn parse_treatment(kind: &str) -> PyResult<Treatment> {
+    match kind.to_ascii_lowercase().as_str() {
+        "handline" | "fireline" | "line" => Ok(Treatment::Handline),
+        "dozer" | "dozerline" | "dozer_line" => Ok(Treatment::DozerLine),
+        "wetline" | "wet" => Ok(Treatment::Wetline),
+        "retardant" => Ok(Treatment::Retardant),
+        _ => Err(PyValueError::new_err(format!(
+            "unknown treatment '{kind}': use handline, dozer, wetline or retardant"
+        ))),
+    }
+}
+
+fn make_weather(
+    land: &simfire_core::Landscape,
+    wind_speed: f64,
+    wind_from: f64,
+    moisture: Option<PyMoisture>,
+    wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
+) -> PyResult<Weather> {
+    if !(wind_speed.is_finite() && wind_speed >= 0.0) {
+        return Err(PyValueError::new_err(
+            "wind_speed must be finite and >= 0 (m/s)",
+        ));
+    }
+    let wind_grid = match wind_grid {
+        Some((s, d)) => {
+            let want = [land.height(), land.width()];
+            if s.shape() != want || d.shape() != want {
+                return Err(PyValueError::new_err(format!(
+                    "wind grids must have shape {want:?}"
+                )));
+            }
+            Some(Arc::new((owned(&s), owned(&d))))
+        }
+        None => None,
+    };
+    Ok(Weather {
+        wind_speed,
+        wind_from,
+        moisture: moisture.map_or_else(Moisture::default, |m| m.0),
+        wind_grid,
+    })
+}
+
+/// A fire spread simulation. Times are minutes; wind is 20-ft open wind in m/s with the
+/// meteorological "from" direction in degrees.
+#[pyclass(name = "Simulation", module = "simfire._core", from_py_object)]
+#[derive(Clone)]
+struct PySimulation(Simulation);
+
+#[pymethods]
+impl PySimulation {
+    #[new]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        landscape: &PyLandscape,
+        wind_speed: f64,
+        wind_from: f64,
+        moisture: Option<PyMoisture>,
+        wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
+        wind_limit: bool,
+        wetline_factor: f64,
+        retardant_factor: f64,
+        handline_width: f64,
+        dozer_width: f64,
+        road_width: f64,
+        breach_factor: f64,
+    ) -> PyResult<Self> {
+        let weather = make_weather(&landscape.0, wind_speed, wind_from, moisture, wind_grid)?;
+        let config = SimConfig {
+            wind_limit,
+            wetline_factor,
+            retardant_factor,
+            handline_width,
+            dozer_width,
+            road_width,
+            breach_factor,
+        };
+        Ok(Self(Simulation::new(landscape.0.clone(), weather, config)))
+    }
+
+    /// Ignite cell (x=column, y=row) at the current time. Returns False if it can't burn.
+    fn ignite(&mut self, x: usize, y: usize) -> PyResult<bool> {
+        let land = self.0.landscape();
+        if x >= land.width() || y >= land.height() {
+            return Err(PyIndexError::new_err(format!(
+                "({x}, {y}) is outside the {}x{} grid",
+                land.width(),
+                land.height()
+            )));
+        }
+        Ok(self.0.ignite(x, y))
+    }
+
+    /// Advance the simulation by `minutes` (any step size gives identical results).
+    fn advance(&mut self, py: Python<'_>, minutes: f64) -> PyResult<()> {
+        if !minutes.is_finite() || minutes < 0.0 {
+            return Err(PyValueError::new_err("minutes must be finite and >= 0"));
+        }
+        let sim = &mut self.0;
+        py.detach(|| sim.advance(minutes));
+        Ok(())
+    }
+
+    /// Change the weather now.
+    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, wind_grid=None))]
+    fn set_weather(
+        &mut self,
+        wind_speed: f64,
+        wind_from: f64,
+        moisture: Option<PyMoisture>,
+        wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
+    ) -> PyResult<()> {
+        let w = make_weather(
+            self.0.landscape(),
+            wind_speed,
+            wind_from,
+            moisture,
+            wind_grid,
+        )?;
+        self.0.set_weather(w);
+        Ok(())
+    }
+
+    /// Schedule a weather change at absolute time `at` (minutes).
+    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, wind_grid=None))]
+    fn schedule_weather(
+        &mut self,
+        at: f64,
+        wind_speed: f64,
+        wind_from: f64,
+        moisture: Option<PyMoisture>,
+        wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
+    ) -> PyResult<()> {
+        let w = make_weather(
+            self.0.landscape(),
+            wind_speed,
+            wind_from,
+            moisture,
+            wind_grid,
+        )?;
+        self.0.schedule_weather(at, w);
+        Ok(())
+    }
+
+    /// Treat cells given as a list of (x, y): kind is "handline" (alias "fireline"),
+    /// "dozer", "wetline" or "retardant".
+    fn apply_treatment(&mut self, cells: Vec<(usize, usize)>, kind: &str) -> PyResult<()> {
+        let t = parse_treatment(kind)?;
+        self.0.apply_treatment(&cells, t);
+        Ok(())
+    }
+
+    fn copy(&self) -> Self {
+        self.clone()
+    }
+    fn __copy__(&self) -> Self {
+        self.clone()
+    }
+    fn __deepcopy__(&self, _memo: Bound<'_, PyAny>) -> Self {
+        self.clone()
+    }
+
+    #[getter]
+    fn landscape(&self) -> PyLandscape {
+        PyLandscape(self.0.landscape().clone())
+    }
+    /// Current simulation time (minutes).
+    #[getter]
+    fn time(&self) -> f64 {
+        self.0.time()
+    }
+    #[getter]
+    fn burned_cells(&self) -> usize {
+        self.0.burned_cells()
+    }
+    #[getter]
+    fn burned_area_ha(&self) -> f64 {
+        self.0.burned_area_m2() / 1e4
+    }
+    #[getter]
+    fn is_extinguished(&self) -> bool {
+        self.0.is_extinguished()
+    }
+    /// Fire arrival time per cell (minutes, inf where unburned).
+    #[getter]
+    fn arrival<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        let l = self.0.landscape();
+        grid(
+            py,
+            l.height(),
+            l.width(),
+            self.0.arrival().iter().map(|&t| t as f32).collect(),
+        )
+    }
+    /// Burn state per cell: 0 unburned, 1 burning, 2 burned.
+    #[getter]
+    fn burn_state<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<u8>> {
+        let l = self.0.landscape();
+        grid(py, l.height(), l.width(), self.0.burn_state())
+    }
+    /// Flame length (m) when each cell ignited.
+    #[getter]
+    fn flame_length<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        let l = self.0.landscape();
+        grid(py, l.height(), l.width(), self.0.flame_length().to_vec())
+    }
+    /// Treatment per cell: 0 none, 1 handline, 2 wetline, 3 retardant, 4 dozer line.
+    #[getter]
+    fn treatment<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<u8>> {
+        let l = self.0.landscape();
+        grid(py, l.height(), l.width(), self.0.treatment().to_vec())
+    }
+    /// Head fire rate of spread (m/min) per cell under current conditions.
+    #[getter]
+    fn rate_of_spread<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        let l = self.0.landscape();
+        grid(py, l.height(), l.width(), self.0.rate_of_spread())
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "Simulation(t={:.1} min, burned={:.1} ha)",
+            self.0.time(),
+            self.0.burned_area_m2() / 1e4
+        )
+    }
+}
+
+/// All standard fuel models as a list of dicts (imperial units, as published).
+#[pyfunction]
+fn fuel_models(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
+    FuelCatalog::standard()
+        .iter()
+        .map(|m| {
+            let d = PyDict::new(py);
+            d.set_item("number", m.number)?;
+            d.set_item("code", m.code)?;
+            d.set_item("name", m.name)?;
+            d.set_item("burnable", m.is_burnable())?;
+            d.set_item("dynamic", m.dynamic)?;
+            d.set_item("depth_ft", m.depth)?;
+            d.set_item("mx_dead", m.mx_dead)?;
+            d.set_item("load_1h", m.load_1h)?;
+            d.set_item("load_10h", m.load_10h)?;
+            d.set_item("load_100h", m.load_100h)?;
+            d.set_item("load_herb", m.load_herb)?;
+            d.set_item("load_woody", m.load_woody)?;
+            Ok(d)
+        })
+        .collect()
+}
+
+#[pymodule]
+fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyMoisture>()?;
+    m.add_class::<PyLandscape>()?;
+    m.add_class::<PySimulation>()?;
+    m.add_function(wrap_pyfunction!(fuel_models, m)?)?;
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    Ok(())
+}

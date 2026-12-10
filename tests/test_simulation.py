@@ -1,0 +1,108 @@
+import copy
+
+import numpy as np
+import pytest
+import simfire
+from simfire import Landscape, Moisture, Simulation, mph
+
+GR2 = 102
+
+
+def flat(n=60, fuel=GR2):
+    return Landscape(np.full((n, n), fuel, np.uint8), np.full((n, n), 100, np.float32), 30.0)
+
+
+def test_basic_run_and_arrays():
+    land = Landscape.procedural(96, 80, seed=2)
+    assert land.shape == (80, 96)
+    sim = Simulation(land, wind_speed=mph(10), wind_from=270, moisture=Moisture.dry())
+    assert sim.ignite(40, 40)
+    sim.advance(120)
+    assert sim.time == 120
+    assert sim.arrival.shape == (80, 96)
+    assert sim.arrival.dtype == np.float32
+    burned = np.isfinite(sim.arrival)
+    assert burned.sum() == sim.burned_cells > 10
+    assert (sim.arrival[burned] <= 120).all()
+    state = sim.burn_state
+    assert set(np.unique(state)) <= {0, 1, 2}
+    assert ((state > 0) == burned).all()
+    assert sim.burned_area_ha == pytest.approx(sim.burned_cells * 0.09)
+
+
+def test_step_size_invariance():
+    land = Landscape.procedural(64, 64, seed=5)
+    a = Simulation(land, wind_speed=4, wind_from=200)
+    b = a.copy()
+    a.ignite(30, 30)
+    b.ignite(30, 30)
+    a.advance(180)
+    for _ in range(36):
+        b.advance(5)
+    np.testing.assert_array_equal(a.arrival, b.arrival)
+
+
+def test_copy_is_independent():
+    sim = Simulation(flat(), wind_speed=3, wind_from=270)
+    sim.ignite(10, 30)
+    sim.advance(10)
+    other = copy.deepcopy(sim)
+    other.apply_treatment([(40, y) for y in range(60)], "dozer")
+    sim.advance(500)
+    other.advance(500)
+    assert np.isfinite(sim.arrival[30, 50])
+    assert np.isinf(other.arrival[30, 50])
+    assert sim.treatment.max() == 0 and other.treatment[0, 40] == 4
+
+
+def test_handline_vs_dozer_line():
+    def crossed(kind):
+        sim = Simulation(flat(80), wind_speed=8, wind_from=270, moisture=Moisture.very_dry())
+        sim.apply_treatment([(50, y) for y in range(80)], kind)
+        sim.ignite(20, 40)
+        sim.advance(10_000)
+        return bool(np.isfinite(sim.arrival[:, 60]).any())
+
+    assert crossed("handline")
+    assert not crossed("dozer")
+
+
+def test_errors():
+    sim = Simulation(flat())
+    with pytest.raises(IndexError):
+        sim.ignite(100, 0)
+    with pytest.raises(ValueError):
+        sim.apply_treatment([(1, 1)], "moat")
+    with pytest.raises(ValueError):
+        sim.advance(-1)
+    with pytest.raises(ValueError):
+        Landscape(np.zeros((4, 4), np.uint8), np.zeros((5, 4), np.float32), 30)
+    with pytest.raises(ValueError):
+        Moisture(dead_1h=-0.1)
+    unburnable = Simulation(flat(fuel=98))
+    assert not unburnable.ignite(5, 5)
+
+
+def test_wind_grid_and_weather_schedule():
+    n = 50
+    land = flat(n)
+    speed = np.full((n, n), 6, np.float32)
+    direction = np.full((n, n), 270, np.float32)
+    sim = Simulation(land, wind_grid=(speed, direction))
+    uniform = Simulation(land, wind_speed=6, wind_from=270)
+    for s in (sim, uniform):
+        s.ignite(10, 25)
+        s.advance(30)
+    np.testing.assert_array_equal(sim.arrival, uniform.arrival)
+
+    sim.schedule_weather(30, wind_speed=0, wind_from=0, moisture=Moisture(0.4, 0.4, 0.4, 3, 3))
+    before = sim.burned_cells
+    sim.advance(60)
+    assert sim.burned_cells == before
+
+
+def test_fuel_models_catalog():
+    models = {m["code"]: m for m in simfire.fuel_models()}
+    assert len(models) == 13 + 40 + 5
+    assert models["SH5"]["number"] == 145
+    assert not models["NB9"]["burnable"]

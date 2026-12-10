@@ -1,0 +1,114 @@
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+
+__version__: str
+
+class Moisture:
+    def __init__(
+        self,
+        dead_1h: float = 0.06,
+        dead_10h: float = 0.07,
+        dead_100h: float = 0.08,
+        live_herb: float = 0.6,
+        live_woody: float = 0.9,
+    ) -> None: ...
+    @staticmethod
+    def very_dry() -> Moisture: ...
+    @staticmethod
+    def dry() -> Moisture: ...
+    @staticmethod
+    def moderate() -> Moisture: ...
+    @staticmethod
+    def wet() -> Moisture: ...
+    dead_1h: float
+    dead_10h: float
+    dead_100h: float
+    live_herb: float
+    live_woody: float
+
+class Landscape:
+    def __init__(
+        self,
+        fuel: npt.NDArray[np.uint8],
+        elevation: npt.NDArray[np.float32],
+        cell_size: float,
+        canopy_cover: npt.NDArray[np.float32] | None = None,
+        canopy_height: npt.NDArray[np.float32] | None = None,
+    ) -> None: ...
+    @staticmethod
+    def procedural(
+        width: int = 256,
+        height: int = 256,
+        *,
+        cell_size: float = 30.0,
+        seed: int = 0,
+        relief: float = 600.0,
+        base_elevation: float = 500.0,
+        feature_scale: float = 4000.0,
+        road: bool = True,
+    ) -> Landscape: ...
+    width: int
+    height: int
+    shape: tuple[int, int]
+    cell_size: float
+    fuel: npt.NDArray[np.uint8]
+    elevation: npt.NDArray[np.float32]
+    canopy_cover: npt.NDArray[np.float32]
+    canopy_height: npt.NDArray[np.float32]
+    slope: npt.NDArray[np.float32]
+    aspect: npt.NDArray[np.float32]
+
+WindGrid = tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]
+
+class Simulation:
+    def __init__(
+        self,
+        landscape: Landscape,
+        *,
+        wind_speed: float = 0.0,
+        wind_from: float = 0.0,
+        moisture: Moisture | None = None,
+        wind_grid: WindGrid | None = None,
+        wind_limit: bool = False,
+        wetline_factor: float = 0.25,
+        retardant_factor: float = 0.1,
+        handline_width: float = 1.0,
+        dozer_width: float = 4.0,
+        road_width: float = 8.0,
+        breach_factor: float = 1.5,
+    ) -> None: ...
+    def ignite(self, x: int, y: int) -> bool: ...
+    def advance(self, minutes: float) -> None: ...
+    def set_weather(
+        self,
+        *,
+        wind_speed: float,
+        wind_from: float,
+        moisture: Moisture | None = None,
+        wind_grid: WindGrid | None = None,
+    ) -> None: ...
+    def schedule_weather(
+        self,
+        at: float,
+        *,
+        wind_speed: float,
+        wind_from: float,
+        moisture: Moisture | None = None,
+        wind_grid: WindGrid | None = None,
+    ) -> None: ...
+    def apply_treatment(self, cells: list[tuple[int, int]], kind: str) -> None: ...
+    def copy(self) -> Simulation: ...
+    landscape: Landscape
+    time: float
+    burned_cells: int
+    burned_area_ha: float
+    is_extinguished: bool
+    arrival: npt.NDArray[np.float32]
+    burn_state: npt.NDArray[np.uint8]
+    flame_length: npt.NDArray[np.float32]
+    treatment: npt.NDArray[np.uint8]
+    rate_of_spread: npt.NDArray[np.float32]
+
+def fuel_models() -> list[dict[str, Any]]: ...
