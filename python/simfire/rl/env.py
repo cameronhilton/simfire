@@ -4,6 +4,11 @@ Both use the same observation per resource, a dict with
 
 * ``grid``: (8, size, size) float32 channels, see :meth:`FireTask.observation`
 * ``wind``: (3,) float32, direction the wind blows toward (east, south) and speed / 10 m/s
+* ``progress``: (1,) float32, the fraction of the episode elapsed (0 when the resources
+  arrive, 1 at the horizon)
+
+The horizon ends an episode with ``terminated=True``; ``truncated`` is never set (see
+:mod:`simfire.rl.task`).
 
 and the same action, ``MultiDiscrete([9, 2])``: a move (8 compass directions, then stay)
 and whether to build line into the cell moved to.
@@ -25,6 +30,7 @@ def _observation_space(size: int) -> spaces.Dict:
         {
             "grid": spaces.Box(-1.0, 1.0, (FireTask.N_CHANNELS, size, size), np.float32),
             "wind": spaces.Box(-5.0, 5.0, (3,), np.float32),
+            "progress": spaces.Box(0.0, 1.0, (1,), np.float32),
         }
     )
 
@@ -48,7 +54,11 @@ class FireEnv(gym.Env):
         self.action_space = _action_space()
 
     def _obs(self) -> dict[str, np.ndarray]:
-        return {"grid": self.task.observation(0), "wind": self.task.wind_vector()}
+        return {
+            "grid": self.task.observation(0),
+            "wind": self.task.wind_vector(),
+            "progress": np.array([self.task.progress()], np.float32),
+        }
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         super().reset(seed=seed)
@@ -96,8 +106,13 @@ class FireParallelEnv(ParallelEnv):
 
     def _observations(self) -> dict[str, Any]:
         wind = self.task.wind_vector()
+        progress = np.array([self.task.progress()], np.float32)
         return {
-            a: {"grid": self.task.observation(self.possible_agents.index(a)), "wind": wind}
+            a: {
+                "grid": self.task.observation(self.possible_agents.index(a)),
+                "wind": wind,
+                "progress": progress,
+            }
             for a in self.agents
         }
 

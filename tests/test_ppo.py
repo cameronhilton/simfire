@@ -51,6 +51,11 @@ def test_train_validates_keeps_the_best_and_loads(tmp_path):
     for key in ("approx_kl", "clip_fraction", "explained_variance", "val_iqm"):
         assert key in history[-1], key
     assert out.exists() and out.with_suffix(".best.pt").exists()
+    import torch
+
+    for path in (out, out.with_suffix(".best.pt")):
+        ckpt = torch.load(path, map_location="cpu", weights_only=True)
+        assert ckpt["device"] == "cpu" and ckpt["torch"] == torch.__version__
     assert any((tmp_path / "tb").iterdir())
     policy = PPOPolicy.load(out)
     assert policy.net.config == NetConfig()
@@ -109,3 +114,15 @@ def test_behavior_cloning_and_dagger_learn_the_expert():
         log=None,
     )
     assert isinstance(net, torch.nn.Module)
+
+
+def test_cpu_training_is_reproducible_from_a_seed():
+    # GPU/MPS runs are not bitwise reproducible (see the ppo module docstring); CPU runs are.
+    import torch
+
+    cfg = TaskConfig(size=32, horizon_minutes=60)
+    pc = PPOConfig(total_steps=256, n_envs=2, rollout=64, device="cpu", eval_every=0, seed=7)
+    a, _ = train(cfg, pc, log=None)
+    b, _ = train(cfg, pc, log=None)
+    for (k, x), y in zip(a.state_dict().items(), b.state_dict().values(), strict=True):
+        assert torch.equal(x, y), k

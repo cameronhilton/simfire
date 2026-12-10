@@ -157,3 +157,23 @@ def test_the_black_is_safe():
     task.positions[0] = (x, y)
     _, _, _, info = task.step(np.array([[8, 0]]))
     assert info["burned_over"] == 0 and task.alive[0]
+
+
+def test_the_horizon_is_terminal_and_the_last_step_is_clamped():
+    # Review R2, R6 / PLAN N10. 100 minutes of crew steps (6 min) is 16 2/3 steps: the 17th
+    # is clamped so the run stops at the horizon, where the baseline stops.
+    cfg = TaskConfig(size=32, resource="crew", preburn_minutes=20, horizon_minutes=120)
+    assert cfg.max_steps == 17
+    env = FireEnv(config=cfg)
+    obs, _ = env.reset(seed=0)
+    assert obs["progress"][0] == 0.0
+    task = env.task
+    for k in range(cfg.max_steps):
+        task.positions[0] = (0, 0)  # a corner the fire doesn't reach in this episode
+        obs, _, terminated, truncated, info = env.step(np.array([8, 0]))
+        assert not truncated
+        assert terminated == (k == cfg.max_steps - 1), k
+    assert task.sim.time == cfg.horizon_minutes and info["burned_over"] == 0
+    assert obs["progress"][0] == 1.0
+    # Measured against the baseline at the horizon, not past it.
+    assert info["baseline_burned_ha"] == info["baseline_final_ha"]
