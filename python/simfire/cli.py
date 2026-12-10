@@ -89,6 +89,17 @@ def positive_float(text: str) -> float:
     return v
 
 
+def non_negative_float(text: str) -> float:
+    """An argparse type for spreads that must be zero or more."""
+    try:
+        v = float(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"expected a number, got {text!r}") from e
+    if not v >= 0:
+        raise argparse.ArgumentTypeError(f"must be zero or more, got {text}")
+    return v
+
+
 def _moisture_kwargs(args: argparse.Namespace) -> dict:
     """Keyword arguments for the dead fuel moisture model, if it is on."""
     if not args.moisture_model:
@@ -110,18 +121,21 @@ def _run(args: argparse.Namespace) -> int:
     from simfire import viz
 
     scn = _load(args)
-    sim = scn.simulation(
-        wind_speed=mph(args.wind_mph),
-        wind_from=args.wind_from,
-        moisture=MOISTURE[args.moisture](),
-        air_temperature=args.air_temp,
-        spotting=not args.no_spotting,
-        crown_fire=not args.no_crown_fire,
-        acceleration=0.0 if args.no_acceleration else 0.115,
-        foliar_moisture=args.foliar_moisture / 100,
-        seed=args.seed,
+    kwargs = {
+        "wind_speed": mph(args.wind_mph),
+        "wind_from": args.wind_from,
+        "moisture": MOISTURE[args.moisture](),
+        "air_temperature": args.air_temp,
+        "spotting": not args.no_spotting,
+        "crown_fire": not args.no_crown_fire,
+        "acceleration": 0.0 if args.no_acceleration else 0.115,
+        "foliar_moisture": args.foliar_moisture / 100,
+        "seed": args.seed,
         **_moisture_kwargs(args),
-    )
+    }
+    if args.ensemble:
+        return _run_ensemble(scn, args, kwargs)
+    sim = scn.simulation(**kwargs)
     x, y = _ignition(scn, args)
     if not sim.ignite(x, y):
         print(f"cell ({x}, {y}) cannot burn (fuel {scn.landscape.fuel[y, x]})", file=sys.stderr)
@@ -148,6 +162,42 @@ def _run(args: argparse.Namespace) -> int:
             sim, scn, args.out_dir, perimeter_interval=args.perimeter_interval
         )
         _report_outputs(manifest, args.out_dir)
+    return 0
+
+
+def _run_ensemble(scn: Scenario, args: argparse.Namespace, kwargs: dict) -> int:
+    """``run --ensemble N``: burn probability and arrival percentiles over perturbed inputs."""
+    from simfire import ensemble
+
+    x, y = _ignition(scn, args)
+    if not scn.simulation().ignite(x, y):
+        print(f"cell ({x}, {y}) cannot burn (fuel {scn.landscape.fuel[y, x]})", file=sys.stderr)
+        return 1
+    perturbation = ensemble.Perturbation(
+        wind_speed_sigma=args.wind_speed_sigma,
+        wind_from_sd=args.wind_from_sd,
+        moisture_sigma=args.moisture_sigma,
+        ember_seeds=not args.same_ember_seed,
+    )
+    t0 = time.perf_counter()
+    result = ensemble.run_ensemble(
+        scn, (x, y), n=args.ensemble, minutes=args.hours * 60, perturbation=perturbation, **kwargs
+    )
+    dt = time.perf_counter() - t0
+    manifest = ensemble.write_ensemble(
+        result, scn, args.out_dir, perimeter_interval=args.perimeter_interval, scale=args.scale
+    )
+    print(
+        f"{scn.name}: ignited ({x}, {y}); after {args.hours:g} h, "
+        f"{ensemble.summary(result, scn.landscape.cell_size)} ({dt:.2f} s)"
+    )
+    files = [r["file"] for r in manifest["rasters"].values()]
+    files += [p["file"] for p in (manifest["perimeters"] or {}).values()]
+    if manifest["preview"]:
+        files.append(manifest["preview"])
+    print(f"ensemble outputs -> {args.out_dir}: {', '.join(files)}")
+    for note in manifest["notes"]:
+        print(f"note: {note}", file=sys.stderr)
     return 0
 
 
@@ -555,6 +605,39 @@ def main(argv: list[str] | None = None) -> int:
         metavar="MIN",
         help="with --out-dir: a perimeter every MIN minutes as well as the final one",
     )
+    en = r.add_argument_group(
+        "burn-probability ensemble (an uncalibrated spread of inputs, not a forecast)"
+    )
+    en.add_argument(
+        "--ensemble",
+        type=positive_int,
+        metavar="N",
+        help="run N members with perturbed wind and dead fuel moisture and write burn "
+        "probability and arrival percentiles into --out-dir instead of --out",
+    )
+    en.add_argument(
+        "--wind-speed-sigma",
+        type=non_negative_float,
+        default=0.2,
+        help="log-sd of the wind speed factor (lognormal, median 1); 0 turns it off",
+    )
+    en.add_argument(
+        "--wind-from-sd",
+        type=non_negative_float,
+        default=15.0,
+        help="sd of the wind direction, degrees",
+    )
+    en.add_argument(
+        "--moisture-sigma",
+        type=non_negative_float,
+        default=0.15,
+        help="log-sd of the factor on dead fuel moistures (lognormal, median 1)",
+    )
+    en.add_argument(
+        "--same-ember-seed",
+        action="store_true",
+        help="every member uses --seed for embers (default: member k uses seed + k)",
+    )
     r.set_defaults(func=_run)
 
     e = sub.add_parser("export-web", help="export a scenario for the browser viewer (web/)")
@@ -683,6 +766,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.cmd in subparsers:
         _reject_ignored(subparsers[args.cmd], args)
+    if args.cmd == "run" and args.ensemble and not args.out_dir:
+        r.error("--ensemble needs --out-dir")
     return args.func(args)
 
 
@@ -700,6 +785,16 @@ _IGNORED: dict[str, list[tuple[tuple[str, ...], object, str]]] = {
             ("perimeter_interval",),
             lambda a: not a.out_dir,
             "perimeters are GIS outputs; add --out-dir",
+        ),
+        (
+            ("wind_speed_sigma", "wind_from_sd", "moisture_sigma", "same_ember_seed"),
+            lambda a: not a.ensemble,
+            "these set the ensemble's perturbations; add --ensemble N",
+        ),
+        (
+            ("out", "frame_minutes"),
+            lambda a: a.ensemble,
+            "an ensemble writes its rasters, perimeters and PNG preview into --out-dir",
         ),
     ],
     "export-web": [

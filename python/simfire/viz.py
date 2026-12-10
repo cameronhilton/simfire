@@ -112,6 +112,27 @@ def render(
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+# Burn probability, low to high: orange through red to dark purple, so even the lowest
+# probabilities stand apart from the yellow-green grass and shrub colors.
+_PROBABILITY_RAMP = np.array(
+    [(255, 150, 40), (232, 52, 30), (150, 0, 48), (70, 0, 70)], dtype=np.float32
+)
+
+
+def render_probability(land: Landscape, probability: np.ndarray) -> np.ndarray:
+    """RGB uint8 image of a burn-probability grid (0 to 1) over the landscape: cells no
+    member burned show the landscape, the rest blend in more strongly as it rises."""
+    img = render_landscape(land).astype(np.float32)
+    p = np.clip(np.nan_to_num(probability), 0, 1)
+    idx = p * (len(_PROBABILITY_RAMP) - 1)
+    lo = np.floor(idx).astype(int).clip(0, len(_PROBABILITY_RAMP) - 1)
+    hi = (lo + 1).clip(0, len(_PROBABILITY_RAMP) - 1)
+    t = (idx - lo)[..., None]
+    color = _PROBABILITY_RAMP[lo] * (1 - t) + _PROBABILITY_RAMP[hi] * t
+    alpha = np.where(p > 0, 0.7 + 0.25 * p, 0.0)[..., None]
+    return np.clip(img * (1 - alpha) + color * alpha, 0, 255).astype(np.uint8)
+
+
 def upscale(img: np.ndarray, scale: int) -> np.ndarray:
     return img if scale <= 1 else img.repeat(scale, axis=0).repeat(scale, axis=1)
 

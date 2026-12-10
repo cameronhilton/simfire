@@ -167,6 +167,40 @@ Procedural landscapes have no CRS. Their rasters are written on a local grid in 
 no CRS, and their perimeters are skipped (GeoJSON is WGS84 only). From Python:
 `simfire.outputs.write_outputs(sim, scn, "out/julian", perimeter_interval=60)`.
 
+### Burn probability
+
+`--ensemble N` runs the same ignition N times with perturbed inputs (FSPro-style) and writes
+the results into `--out-dir` instead of an image:
+
+```bash
+uv run simfire run --scenario scenarios/julian --ignite-lonlat=-116.585,33.095 \
+    --wind-mph 25 --wind-from 45 --hours 8 --ensemble 50 --out-dir out/julian-ens
+```
+
+Each member draws its own inputs: the wind speed times a lognormal factor with median 1
+(`--wind-speed-sigma`, log-sd 0.2, about ±20 %), the wind direction plus a normal turn
+(`--wind-from-sd`, 15°), and the 1-, 10- and 100-h dead fuel moistures times one lognormal
+factor (`--moisture-sigma`, log-sd 0.15; live moisture is unchanged). Member k uses ember
+seed `--seed` + k (`--same-ember-seed` turns that off). **These spreads are stated
+assumptions, not fitted to forecast or observed error, so the output is an uncalibrated
+spread of inputs, not a forecast probability.** Runs are reproducible from the scenario,
+inputs, `--seed` and N, and a larger N with the same seed adds members without changing the
+first ones.
+
+- `burn_probability.tif`: the share of members that burned each cell (0 to 1), and
+  `burn_probability.png`, a preview over the landscape.
+- `arrival_p10.tif`, `arrival_p50.tif`, `arrival_p90.tif`: the time (minutes) by which 10,
+  50 or 90 % of members had burned each cell. A member that never burned the cell counts
+  as never arriving, so a percentile is nodata where fewer than that share burned it.
+- `arrival_p50.geojson`, `arrival_p90.geojson`: the area at least half (90 %) of members
+  had burned by each `--perimeter-interval` and at the end. The last one is the 0.5 (0.9)
+  burn-probability contour.
+- `ensemble.json`: the settings and every member's drawn inputs.
+
+From Python: `simfire.ensemble.run_ensemble(scn, (x, y), n=50, minutes=480, seed=0,
+wind_speed=..., wind_from=..., moisture=...)`, then `simfire.ensemble.write_ensemble(result,
+scn, "out/julian-ens")`.
+
 ### Reinforcement learning
 
 `simfire.rl` has a Gymnasium environment (one resource) and a PettingZoo parallel

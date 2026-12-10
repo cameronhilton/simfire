@@ -114,12 +114,13 @@ def write_raster(
     data: np.ndarray,
     scenario: Scenario,
     *,
-    nodata: float,
+    nodata: float | None,
     units: str = "",
     description: str = "",
 ) -> Path:
     """Write one band on the scenario's grid. ``data`` must already hold ``nodata`` where
-    there is no value. Without a scenario CRS the file has a local grid and no CRS."""
+    there is no value (None: every cell has one). Without a scenario CRS the file has a
+    local grid and no CRS."""
     rasterio = _require_rasterio()
     h, w = scenario.landscape.shape
     if data.shape != (h, w):
@@ -131,9 +132,10 @@ def write_raster(
         "height": h,
         "width": w,
         "transform": _transform(scenario),
-        "nodata": nodata,
         "compress": "deflate",
     }
+    if nodata is not None:
+        profile["nodata"] = nodata
     if scenario.crs:
         profile["crs"] = scenario.crs
     path = Path(path)
