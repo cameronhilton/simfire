@@ -309,6 +309,8 @@ struct Air {
     cloud_cover: f64,
     diurnal: Option<(f64, f64, f64, f64)>,
     foliar_moisture: f64,
+    /// Rain rate, mm/h.
+    precipitation: f64,
 }
 
 fn make_weather(
@@ -326,6 +328,11 @@ fn make_weather(
     }
     if !(0.0..=1.0).contains(&air.cloud_cover) {
         return Err(PyValueError::new_err("cloud_cover must be in 0..1"));
+    }
+    if !(air.precipitation.is_finite() && air.precipitation >= 0.0) {
+        return Err(PyValueError::new_err(
+            "precipitation must be finite and >= 0 (mm/h)",
+        ));
     }
     if !(wind_speed.is_finite() && wind_speed >= 0.0) {
         return Err(PyValueError::new_err(
@@ -360,6 +367,7 @@ fn make_weather(
                 rh_max,
             }),
         foliar_moisture: air.foliar_moisture,
+        precipitation: air.precipitation,
         wind_grid,
     })
 }
@@ -373,7 +381,7 @@ struct PySimulation(Simulation);
 #[pymethods]
 impl PySimulation {
     #[new]
-    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, wetline_duration=f64::INFINITY, retardant_duration=f64::INFINITY, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0, spot_terrain=false, spot_terrain_half_length=1000.0, torching_tree_spotting=false, torching_species="ponderosa_pine", torching_dbh=0.3, torching_trees=5))]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, precipitation=0.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, wetline_duration=f64::INFINITY, retardant_duration=f64::INFINITY, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0, spot_terrain=false, spot_terrain_half_length=1000.0, torching_tree_spotting=false, torching_species="ponderosa_pine", torching_dbh=0.3, torching_trees=5))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         landscape: &PyLandscape,
@@ -385,6 +393,7 @@ impl PySimulation {
         cloud_cover: f64,
         diurnal: Option<(f64, f64, f64, f64)>,
         foliar_moisture: f64,
+        precipitation: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
         wind_limit: bool,
         wetline_factor: f64,
@@ -442,6 +451,7 @@ impl PySimulation {
                 cloud_cover,
                 diurnal,
                 foliar_moisture,
+                precipitation,
             },
             wind_grid,
         )?;
@@ -503,7 +513,7 @@ impl PySimulation {
     }
 
     /// Change the weather now.
-    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None))]
+    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, precipitation=0.0, wind_grid=None))]
     #[allow(clippy::too_many_arguments)]
     fn set_weather(
         &mut self,
@@ -515,6 +525,7 @@ impl PySimulation {
         cloud_cover: f64,
         diurnal: Option<(f64, f64, f64, f64)>,
         foliar_moisture: f64,
+        precipitation: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
     ) -> PyResult<()> {
         let w = make_weather(
@@ -528,6 +539,7 @@ impl PySimulation {
                 cloud_cover,
                 diurnal,
                 foliar_moisture,
+                precipitation,
             },
             wind_grid,
         )?;
@@ -536,7 +548,7 @@ impl PySimulation {
     }
 
     /// Schedule a weather change at absolute time `at` (minutes).
-    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None))]
+    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, precipitation=0.0, wind_grid=None))]
     #[allow(clippy::too_many_arguments)]
     fn schedule_weather(
         &mut self,
@@ -549,6 +561,7 @@ impl PySimulation {
         cloud_cover: f64,
         diurnal: Option<(f64, f64, f64, f64)>,
         foliar_moisture: f64,
+        precipitation: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
     ) -> PyResult<()> {
         let w = make_weather(
@@ -562,6 +575,7 @@ impl PySimulation {
                 cloud_cover,
                 diurnal,
                 foliar_moisture,
+                precipitation,
             },
             wind_grid,
         )?;
