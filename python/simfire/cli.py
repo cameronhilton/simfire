@@ -78,6 +78,17 @@ def positive_int(text: str) -> int:
     return n
 
 
+def positive_float(text: str) -> float:
+    """An argparse type for durations that must be above zero."""
+    try:
+        v = float(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"expected a number, got {text!r}") from e
+    if not v > 0:
+        raise argparse.ArgumentTypeError(f"must be positive, got {text}")
+    return v
+
+
 def _moisture_kwargs(args: argparse.Namespace) -> dict:
     """Keyword arguments for the dead fuel moisture model, if it is on."""
     if not args.moisture_model:
@@ -130,7 +141,23 @@ def _run(args: argparse.Namespace) -> int:
         f"{int((sim.crown_state == 2).sum())} crowning cells "
         f"({dt:.2f} s) -> {out}"
     )
+    if args.out_dir:
+        from simfire import outputs
+
+        manifest = outputs.write_outputs(
+            sim, scn, args.out_dir, perimeter_interval=args.perimeter_interval
+        )
+        _report_outputs(manifest, args.out_dir)
     return 0
+
+
+def _report_outputs(manifest: dict, out_dir: str) -> None:
+    files = [r["file"] for r in manifest["rasters"].values()]
+    if manifest.get("perimeters"):
+        files.append(manifest["perimeters"]["file"])
+    print(f"GIS outputs -> {out_dir}: {', '.join(files)}")
+    for note in manifest.get("notes", []):
+        print(f"note: {note}", file=sys.stderr)
 
 
 def _export_web(args: argparse.Namespace) -> int:
@@ -517,6 +544,17 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--frame-minutes", type=float, default=10.0)
     r.add_argument("--scale", type=int, default=2)
     r.add_argument("--out", default="fire.gif")
+    r.add_argument(
+        "--out-dir",
+        help="also write GIS outputs here: GeoTIFFs (arrival time, flame length, intensity, "
+        "spread rate, crown fire, burn state) and WGS84 GeoJSON perimeters",
+    )
+    r.add_argument(
+        "--perimeter-interval",
+        type=positive_float,
+        metavar="MIN",
+        help="with --out-dir: a perimeter every MIN minutes as well as the final one",
+    )
     r.set_defaults(func=_run)
 
     e = sub.add_parser("export-web", help="export a scenario for the browser viewer (web/)")
@@ -657,6 +695,11 @@ _IGNORED: dict[str, list[tuple[tuple[str, ...], object, str]]] = {
             ("rh", "cloud", "diurnal", "start_hour", "date"),
             lambda a: not a.moisture_model,
             "only the dead fuel moisture model uses these; add --moisture-model",
+        ),
+        (
+            ("perimeter_interval",),
+            lambda a: not a.out_dir,
+            "perimeters are GIS outputs; add --out-dir",
         ),
     ],
     "export-web": [

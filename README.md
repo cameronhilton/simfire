@@ -143,6 +143,30 @@ viz.save_png(viz.render(sim), "julian.png")
 Units are SI: meters, minutes, and 20-ft wind in m/s (use `simfire.mph()` / `simfire.kmh()`)
 with the meteorological "from" direction. Row 0 is north.
 
+### GIS outputs
+
+`--out-dir` writes a run's results for GIS tools, next to the usual image:
+
+```bash
+uv run simfire run --scenario scenarios/julian --ignite-lonlat=-116.585,33.095 \
+    --wind-mph 25 --wind-from 45 --hours 8 --out julian.png \
+    --out-dir out/julian --perimeter-interval 60
+```
+
+- GeoTIFFs on the scenario's own grid, CRS and transform: `arrival_time.tif` (minutes),
+  `flame_length.tif` (m) and `fireline_intensity.tif` (kW/m) at ignition, `spread_rate.tif`
+  (head fire m/min under the conditions at the end of the run, as FlamMap reports it, not the
+  rate when the cell ignited), `crown_state.tif` (0 surface, 1 torching, 2 crowning) and
+  `burn_state.tif` (1 burning, 2 burned out). Unburned cells are nodata.
+- `perimeters.geojson`: the burned area in WGS84 every `--perimeter-interval` minutes and at
+  the end, one MultiPolygon per time with `time_min`, `time_h`, `cells` and `area_ha`.
+  Unburned islands are holes and spot fires are separate polygons.
+- `outputs.json`: a manifest of the files, units and nodata values.
+
+Procedural landscapes have no CRS. Their rasters are written on a local grid in meters with
+no CRS, and their perimeters are skipped (GeoJSON is WGS84 only). From Python:
+`simfire.outputs.write_outputs(sim, scn, "out/julian", perimeter_interval=60)`.
+
 ### Reinforcement learning
 
 `simfire.rl` has a Gymnasium environment (one resource) and a PettingZoo parallel
