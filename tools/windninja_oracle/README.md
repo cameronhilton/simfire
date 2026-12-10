@@ -7,7 +7,8 @@ domain, outside contributions BSD-3-Clause) for the terrain wind parity test
 
 Each case is a DEM and a domain-average wind, run through WindNinja's mass-conserving solver
 (domain-average initialization, vegetation grass, no diurnal or stability terms, 20-ft input
-and output heights, mesh resolution equal to the cell size). `make_cases.py` lists them:
+and output heights, mesh resolution equal to the cell size unless stated). `make_cases.py`
+lists them:
 
 | Case | DEM | Wind |
 |---|---|---|
@@ -16,6 +17,15 @@ and output heights, mesh resolution equal to the cell size). `make_cases.py` lis
 | `ridge` | 80 x 48 at 30 m, 150 m north-south ridge with a saddle | 6 m/s from 240°, 40° N |
 | `post_2024` | 96 x 96 crop of the Post Fire LANDFIRE clip (`tests/data/replay_post_2024`), most relief | 8 m/s from 315°, 34.73° N |
 | `chelan_hills` | 96 x 96 crop of the fit set's Chelan Hills 2026 clip (cached LANDFIRE), most relief | 5 m/s from 200°, 47.83° N |
+| `gaussian_hill_mesh120` | the Gaussian hill made of 4 x 4 constant blocks, **120 m mesh** | 10 m/s from 270°, 37° N |
+| `post_2024_mesh120` | the `post_2024` crop, **120 m mesh** | 8 m/s from 315°, 34.73° N |
+
+The two `*_mesh120` cases run the coarse mesh replay uses by default (`--wind-mesh 120`).
+WindNinja then writes its output on the 120 m mesh, so their `u` and `v` grids are
+`mesh_nx` x `mesh_ny` (header keys `mesh_resolution`, `mesh_nx`, `mesh_ny`). WindNinja
+coarsens the DEM by sampling one cell per mesh block, while `simfire_core::wind` averages the
+block; on the block-constant hill the two agree, and the parity test explains how it
+handles the real crop.
 
 DEMs are written in UTM zone 11N at the zone's central meridian, so WindNinja applies no
 grid-to-true-north correction; the real crops keep their elevations but not their
