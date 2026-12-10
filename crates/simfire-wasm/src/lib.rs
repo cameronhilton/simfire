@@ -122,6 +122,13 @@ pub unsafe extern "C" fn landscape_cell_size(land: *const Land) -> f64 {
     unsafe { (*land).0.cell_size() }
 }
 
+/// Pointer to the row-major elevation layer (m, width × height `f32`s), owned by the
+/// landscape and valid until it is freed. Copy it out before any call that may grow memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn landscape_elevation(land: *const Land) -> *const f32 {
+    unsafe { (*land).0.elevation().as_ptr() }
+}
+
 /// Writes the fuel model's "CODE: name" as UTF-8 into `out` (up to `cap` bytes); returns
 /// the length written.
 #[unsafe(no_mangle)]

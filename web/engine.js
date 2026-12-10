@@ -91,6 +91,13 @@ export class Landscape {
     this.cellSize = x.landscape_cell_size(handle);
   }
 
+  /** Elevation in meters, row-major (a copy). */
+  elevation() {
+    const x = this.engine.x;
+    const ptr = x.landscape_elevation(this.handle);
+    return new Float32Array(x.memory.buffer, ptr, this.width * this.height).slice();
+  }
+
   free() {
     this.engine.x.landscape_free(this.handle);
     this.handle = 0;
