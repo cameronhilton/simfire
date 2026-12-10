@@ -1,15 +1,37 @@
-//! Ember spotting from surface fires.
+//! Ember spotting.
 //!
-//! Two pieces are ported from the USFS `behave` library (public domain), the engine of
-//! BehavePlus:
-//! - maximum spotting distance from a surface fire on flat terrain (Albini 1979, 1983;
-//!   `Spot::calculateSpottingDistanceFromSurfaceFire`)
+//! Ported from the USFS `behave` library (public domain), the engine of BehavePlus, and
+//! checked against it case by case (`tests/spot_parity.rs`):
+//! - maximum spotting distance over flat terrain from a surface fire (Albini 1979, 1983;
+//!   `Spot::calculateSpottingDistanceFromSurfaceFire`), from torching trees (Albini 1979;
+//!   `Spot::calculateSpottingDistanceFromTorchingTrees`) and from an active crown fire
+//!   (Albini's crown plume model; `Spot::calculateSpottingDistanceFromActiveCrown`)
+//! - the "mountain" correction of a flat-terrain distance for a source on a ridge/valley
+//!   profile (Albini 1983; `Spot::spotDistanceMountainTerrain`), from the source's
+//!   [`SpotLocation`] and the ridge-to-valley elevation difference and horizontal distance
 //! - the probability that a firebrand ignites the fuel it lands in (Schroeder 1969;
 //!   `Ignite::calculateFirebrandIgnitionProbability`)
 //!
-//! How many embers a burning cell launches and how far short of the maximum they land is
-//! not in BehavePlus: the engine draws those from `SimConfig` parameters (see `engine.rs`).
+//! Not from behave (assumptions of this engine):
+//! - [`ridge_valley`] derives the mountain correction's inputs from the grid. behave takes
+//!   them as user inputs that describe an idealized ridge/valley profile along the wind.
+//!   Here they come from the elevation profile along the downwind line through the burning
+//!   cell, `half_length` meters upwind and downwind of it: the relief is the highest minus
+//!   the lowest sample, the ridge-to-valley distance is the horizontal distance between
+//!   those two samples, and the location is the nearest of behave's four positions (ridge
+//!   top in the top quarter of the relief, valley bottom in the bottom quarter, midslope
+//!   between). A midslope source is windward when the cell's own slope rises downwind and
+//!   leeward when it falls.
+//! - The torching-tree model needs a tree species, a stem diameter and the number of trees
+//!   torching together. LANDFIRE maps none of them, so the engine takes one value of each
+//!   for the whole landscape from `SimConfig`, and the tree height from the canopy height
+//!   layer.
+//! - How many embers a burning cell launches and how far short of the maximum they land:
+//!   the engine draws those from `SimConfig` parameters (see `engine.rs`).
 
+use std::f64::consts::PI;
+
+use crate::landscape::Landscape;
 use crate::surface::FT_PER_M;
 
 const MPH_PER_MPS: f64 = 3600.0 / 1609.344;
@@ -171,4 +193,276 @@ pub fn active_crown_max_spot_distance(canopy_height: f64, intensity: f64, wind_2
     let f = 1.0 + f0.ln() - f1 + (f3log - f2log) / f3;
     let drift_x = 10.9 * f * uc * (loft_z + eta).sqrt();
     h * (loft_x + drift_x)
+}
+
+/// Where an ember source sits on a ridge/valley profile (behave's `SpotFireLocation`).
+/// The discriminants are behave's enum values, which enter the correction's formula.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpotLocation {
+    MidslopeWindward = 0,
+    ValleyBottom = 1,
+    MidslopeLeeward = 2,
+    RidgeTop = 3,
+}
+
+impl SpotLocation {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            0 => Self::MidslopeWindward,
+            1 => Self::ValleyBottom,
+            2 => Self::MidslopeLeeward,
+            3 => Self::RidgeTop,
+            _ => return None,
+        })
+    }
+}
+
+/// Terrain inputs of behave's mountain correction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RidgeValley {
+    pub location: SpotLocation,
+    /// Horizontal distance from ridge to valley, m.
+    pub distance: f64,
+    /// Elevation difference from ridge to valley, m.
+    pub elevation: f64,
+}
+
+/// Correct a flat-terrain maximum spotting distance (m) for a source on a ridge/valley
+/// profile (Albini 1983, behave `Spot::spotDistanceMountainTerrain`). Returns a horizontal
+/// distance (m). Without relief it is the flat distance.
+pub fn mountain_spot_distance(flat: f64, terrain: &RidgeValley) -> f64 {
+    let rvd = terrain.distance / M_PER_MILE;
+    let rve = terrain.elevation * FT_PER_M;
+    if !(rve > 1e-7 && rvd > 1e-7) {
+        return flat;
+    }
+    let phase = terrain.location as u8 as f64 * PI / 2.0;
+    let a1 = flat / M_PER_MILE / rvd;
+    let b1 = rve / (10.0 * PI) / 1000.0;
+    // behave iterates exactly six times; this is its result, not a converged root.
+    let mut x = a1;
+    for _ in 0..6 {
+        x = a1 - b1 * ((PI * x - phase).cos() - phase.cos());
+    }
+    x * rvd * M_PER_MILE
+}
+
+/// Tree species of behave's torching-tree spotting model (`SpotTreeSpecies`, same order).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeSpecies {
+    EngelmannSpruce = 0,
+    DouglasFir = 1,
+    SubalpineFir = 2,
+    WesternHemlock = 3,
+    PonderosaPine = 4,
+    LodgepolePine = 5,
+    WesternWhitePine = 6,
+    GrandFir = 7,
+    BalsamFir = 8,
+    SlashPine = 9,
+    LongleafPine = 10,
+    PondPine = 11,
+    ShortleafPine = 12,
+    LoblollyPine = 13,
+}
+
+impl TreeSpecies {
+    pub const ALL: [Self; 14] = [
+        Self::EngelmannSpruce,
+        Self::DouglasFir,
+        Self::SubalpineFir,
+        Self::WesternHemlock,
+        Self::PonderosaPine,
+        Self::LodgepolePine,
+        Self::WesternWhitePine,
+        Self::GrandFir,
+        Self::BalsamFir,
+        Self::SlashPine,
+        Self::LongleafPine,
+        Self::PondPine,
+        Self::ShortleafPine,
+        Self::LoblollyPine,
+    ];
+
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Self::ALL.get(v as usize).copied()
+    }
+
+    /// Snake-case name, e.g. `"ponderosa_pine"`.
+    pub fn name(self) -> &'static str {
+        [
+            "engelmann_spruce",
+            "douglas_fir",
+            "subalpine_fir",
+            "western_hemlock",
+            "ponderosa_pine",
+            "lodgepole_pine",
+            "western_white_pine",
+            "grand_fir",
+            "balsam_fir",
+            "slash_pine",
+            "longleaf_pine",
+            "pond_pine",
+            "shortleaf_pine",
+            "loblolly_pine",
+        ][self as usize]
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// Steady flame height (ft) is `a * DBH(in)^b * trees^0.4`: `(a, b)`.
+    fn flame_height_params(self) -> (f64, f64) {
+        use TreeSpecies::*;
+        match self {
+            EngelmannSpruce | DouglasFir | SubalpineFir | WesternHemlock => (15.7, 0.451),
+            PonderosaPine | LodgepolePine | WesternWhitePine => (12.9, 0.453),
+            GrandFir | BalsamFir => (16.5, 0.515),
+            SlashPine | LongleafPine | PondPine | ShortleafPine | LoblollyPine => (2.71, 1.000),
+        }
+    }
+
+    /// Steady flame duration is `a * DBH(in)^b * trees^-0.2`: `(a, b)`.
+    fn flame_duration_params(self) -> (f64, f64) {
+        use TreeSpecies::*;
+        match self {
+            EngelmannSpruce | PonderosaPine | LodgepolePine => (12.6, -0.256),
+            DouglasFir | SubalpineFir | WesternWhitePine | GrandFir | BalsamFir => (10.7, -0.278),
+            WesternHemlock => (6.30, -0.249),
+            SlashPine | LongleafPine => (11.9, -0.389),
+            PondPine | ShortleafPine => (7.91, -0.344),
+            LoblollyPine => (13.5, -0.544),
+        }
+    }
+}
+
+/// Maximum flat-terrain spotting distance (m) from torching trees (Albini 1979, behave
+/// `Spot::calculateSpottingDistanceFromTorchingTrees`).
+///
+/// `dbh` is the stem diameter at breast height (m), `tree_height` in m, `trees` the number
+/// of trees torching together, `wind_20ft` the 20-ft open wind (m/s) and `cover_height`
+/// the height (m) of the vegetation downwind.
+pub fn torching_trees_max_spot_distance(
+    species: TreeSpecies,
+    dbh: f64,
+    tree_height: f64,
+    trees: u32,
+    wind_20ft: f64,
+    cover_height: f64,
+) -> f64 {
+    const IN_PER_FT: f64 = 12.0;
+    /// Initial firebrand height is `a * duration^b * flame_height + tree_height / 2`, with
+    /// `(a, b)` chosen by the ratio of tree height to flame height and the duration.
+    const FIREBRAND_HEIGHT: [(f64, f64); 4] =
+        [(4.24, 0.332), (3.64, 0.391), (2.78, 0.418), (4.70, 0.0)];
+    let wind = wind_20ft * MPH_PER_MPS;
+    let dbh = dbh * FT_PER_M * IN_PER_FT;
+    let n = trees as f64;
+    if !(wind > 1e-7 && dbh > 1e-7 && n >= 1.0) {
+        return 0.0;
+    }
+    let tree_height = tree_height * FT_PER_M;
+    let (ha, hb) = species.flame_height_params();
+    let flame_height = ha * dbh.powf(hb) * n.powf(0.4); // ft
+    let flame_ratio = tree_height / flame_height;
+    let (da, db) = species.flame_duration_params();
+    let duration = da * dbh.powf(db) * n.powf(-0.2);
+    let regime = if flame_ratio >= 1.0 {
+        0
+    } else if flame_ratio >= 0.5 {
+        1
+    } else if duration < 3.5 {
+        2
+    } else {
+        3
+    };
+    let (fa, fb) = FIREBRAND_HEIGHT[regime];
+    let firebrand_height = fa * duration.powf(fb) * flame_height + tree_height / 2.0; // ft
+    let critical = if firebrand_height < 1e-7 {
+        0.0
+    } else {
+        2.2 * firebrand_height.powf(0.337) - 4.0
+    };
+    let cover = (cover_height * FT_PER_M).max(critical);
+    if cover <= 1e-7 {
+        return 0.0;
+    }
+    // Unlike the surface fire model, behave adds no firebrand drift here.
+    let ratio = firebrand_height / cover;
+    let flat = 0.000718 * wind * cover.sqrt() * (0.362 + ratio.sqrt() / 2.0 * ratio.ln());
+    flat * M_PER_MILE
+}
+
+/// Inputs of the mountain correction for an ember source at cell `i`, from the terrain
+/// along the downwind line through it. This derivation is an assumption of this engine,
+/// not part of behave (see the module docs).
+///
+/// `downwind` is the azimuth the wind blows toward (radians clockwise from north) and
+/// `half_length` how far (m) the profile reaches upwind and downwind of the cell. Samples
+/// are one cell size apart, each read from the cell under the point. Points off the grid
+/// are skipped. Returns `None` where the profile has no relief.
+pub fn ridge_valley(
+    land: &Landscape,
+    i: usize,
+    downwind: f64,
+    half_length: f64,
+) -> Option<RidgeValley> {
+    let cs = land.cell_size();
+    let (w, h) = (land.width() as f64, land.height() as f64);
+    let (x0, y0) = (
+        (i % land.width()) as f64 + 0.5,
+        (i / land.width()) as f64 + 0.5,
+    );
+    // Grid steps per sample: x east, y south.
+    let (dx, dy) = (downwind.sin(), -downwind.cos());
+    let z0 = land.elevation[i] as f64;
+    let k_max = (half_length / cs).round().max(0.0) as i64;
+    // (elevation, signed distance downwind) of the lowest and highest samples. Ties keep
+    // the most upwind sample.
+    let (mut lo, mut hi) = ((z0, 0.0), (z0, 0.0));
+    for k in -k_max..=k_max {
+        let (x, y) = (x0 + k as f64 * dx, y0 + k as f64 * dy);
+        if x < 0.0 || y < 0.0 || x >= w || y >= h {
+            continue;
+        }
+        let z = land.elevation[land.index(x as usize, y as usize)] as f64;
+        let s = k as f64 * cs;
+        if z < lo.0 {
+            lo = (z, s);
+        }
+        if z > hi.0 {
+            hi = (z, s);
+        }
+    }
+    let relief = hi.0 - lo.0;
+    let distance = (hi.1 - lo.1).abs();
+    if relief <= 0.0 || distance <= 0.0 {
+        return None;
+    }
+    // Nearest of behave's positions: ridge top at the top of the relief, midslope halfway,
+    // valley bottom at the bottom.
+    let rel = (z0 - lo.0) / relief;
+    let location = if rel > 0.75 {
+        SpotLocation::RidgeTop
+    } else if rel < 0.25 {
+        SpotLocation::ValleyBottom
+    } else {
+        // Windward: the wind blows up the cell's own slope. A level cell falls back to
+        // whether the ridge lies downwind of the valley.
+        let rise = land.tan_slope[i] as f64 * (land.upslope[i] as f64 - downwind).cos();
+        let windward = if rise != 0.0 { rise > 0.0 } else { hi.1 > lo.1 };
+        if windward {
+            SpotLocation::MidslopeWindward
+        } else {
+            SpotLocation::MidslopeLeeward
+        }
+    };
+    Some(RidgeValley {
+        location,
+        distance,
+        elevation: relief,
+    })
 }

@@ -24,7 +24,10 @@
 //! Burning cells also launch embers (see [`crate::spotting`]). Each ember is a separate
 //! event that lands downwind and may start a new fire there, even across barriers. Every
 //! random draw is keyed by `(seed, cell)`, so a run stays reproducible and independent of
-//! step size.
+//! step size. Opt-in options correct the spotting distance for terrain
+//! ([`SimConfig::spot_terrain`]) and loft embers from torching cells with the torching-tree
+//! model ([`SimConfig::torching_tree_spotting`]); both depend only on the cell, the landscape
+//! and the weather in effect when it ignites, so they keep that invariance.
 //!
 //! With [`SimConfig::moisture_model`] on, dead fuel moisture is a per-cell state that
 //! responds to air temperature, humidity and the sun over each cell's slope (see
@@ -44,7 +47,9 @@ use crate::landscape::Landscape;
 use crate::moisture::{Clock, DiurnalCycle, TIMELAG_MIN, emc_simard, fuel_level, solar_exposure};
 use crate::rng::Rng;
 use crate::spotting::{
-    active_crown_max_spot_distance, firebrand_ignition_probability, surface_fire_max_spot_distance,
+    TreeSpecies, active_crown_max_spot_distance, firebrand_ignition_probability,
+    mountain_spot_distance, ridge_valley, surface_fire_max_spot_distance,
+    torching_trees_max_spot_distance,
 };
 use crate::surface::{FT_PER_M, Fuelbed};
 
@@ -213,6 +218,23 @@ pub struct SimConfig {
     pub ember_spread_deg: f64,
     /// Minutes from an ember landing to a spot fire that spreads.
     pub spot_delay: f64,
+    /// Correct maximum spotting distances for terrain with behave's ridge/valley
+    /// ("mountain") correction, its inputs derived from the elevation profile along the
+    /// wind (see [`crate::spotting::ridge_valley`]). Off by default.
+    pub spot_terrain: bool,
+    /// How far (m) upwind and downwind of a burning cell the terrain profile for
+    /// `spot_terrain` reaches. An assumption, not from behave or a fit.
+    pub spot_terrain_half_length: f64,
+    /// Torching cells loft embers with behave's torching-tree model (Albini 1979) instead
+    /// of the surface fire model. Tree height comes from the canopy height layer; species,
+    /// stem diameter and tree count from the `torching_*` fields. Off by default.
+    pub torching_tree_spotting: bool,
+    /// Species of the torching trees (LANDFIRE does not map species).
+    pub torching_species: TreeSpecies,
+    /// Stem diameter at breast height (m) of the torching trees.
+    pub torching_dbh: f64,
+    /// Number of trees torching together.
+    pub torching_trees: u32,
     /// Fire acceleration constant, 1/min (Alexander 1985; FARSITE's default for point
     /// sources). 0 makes new fires spread at their equilibrium rate immediately.
     pub acceleration: f64,
@@ -244,6 +266,12 @@ impl Default for SimConfig {
             ember_rate: 0.005,
             ember_spread_deg: 10.0,
             spot_delay: 5.0,
+            spot_terrain: false,
+            spot_terrain_half_length: 1000.0,
+            torching_tree_spotting: false,
+            torching_species: TreeSpecies::PonderosaPine,
+            torching_dbh: 0.3,
+            torching_trees: 5,
             acceleration: 0.115,
             moisture_model: false,
             clock: Clock::default(),
@@ -1025,8 +1053,10 @@ impl Simulation {
     /// Launch embers from cell `i`, which ignited at `t`. Embers are released while the
     /// cell burns, fly downwind, and land up to the Albini maximum spotting distance.
     ///
-    /// Active crown fires loft embers through Albini's crown plume model; surface and
-    /// torching fires use his surface fire model with the surface flame length.
+    /// Active crown fires loft embers through Albini's crown plume model; surface fires use
+    /// his surface fire model with the surface flame length. Torching fires use the surface
+    /// model too, or with [`SimConfig::torching_tree_spotting`] his torching-tree model.
+    /// With [`SimConfig::spot_terrain`] the distance gets behave's ridge/valley correction.
     fn launch_embers(&mut self, i: usize, t: f64, b: &Behavior) {
         let cfg = &self.config;
         if !cfg.spotting || cfg.ember_rate <= 0.0 || b.intensity <= 0.0 {
@@ -1035,15 +1065,33 @@ impl Simulation {
         let (speed, from) = self.wind_at(i);
         let land = &self.land;
         let intensity_kw = b.intensity as f64 * KW_PER_M_PER_BTU_FT_S;
-        let d_max = if b.crown == CrownState::Crowning {
+        let downwind = (from + 180.0).to_radians();
+        let mut d_max = if b.crown == CrownState::Crowning {
             active_crown_max_spot_distance(land.canopy_height[i] as f64, intensity_kw, speed)
         } else {
             let fuel_depth = catalog()
                 .get(land.fuel[i])
                 .map_or(0.0, |f| f.depth / FT_PER_M);
             let cover = (land.canopy_height[i] as f64).max(fuel_depth);
-            surface_fire_max_spot_distance(b.surface_flame_length as f64, speed, cover)
+            if b.crown == CrownState::Torching && cfg.torching_tree_spotting {
+                torching_trees_max_spot_distance(
+                    cfg.torching_species,
+                    cfg.torching_dbh,
+                    land.canopy_height[i] as f64,
+                    cfg.torching_trees,
+                    speed,
+                    cover,
+                )
+            } else {
+                surface_fire_max_spot_distance(b.surface_flame_length as f64, speed, cover)
+            }
         };
+        if cfg.spot_terrain
+            && d_max > 0.0
+            && let Some(rv) = ridge_valley(land, i, downwind, cfg.spot_terrain_half_length)
+        {
+            d_max = mountain_spot_distance(d_max, &rv).max(0.0);
+        }
         let cs = land.cell_size();
         // Embers that land within the spread stencil add nothing the spread doesn't.
         let d_min = 2.5 * cs;
@@ -1053,7 +1101,6 @@ impl Simulation {
         let intensity_mw = intensity_kw / 1e3;
         let mut rng = Rng::keyed(cfg.seed, i as u64, 0);
         let n = rng.poisson(cfg.ember_rate * intensity_mw);
-        let downwind = (from + 180.0).to_radians();
         let sigma = cfg.ember_spread_deg.to_radians();
         let tail = 1.0 - (-1.0 / EMBER_DISTANCE_SCALE).exp();
         let (w, h) = (land.width() as f64, land.height() as f64);

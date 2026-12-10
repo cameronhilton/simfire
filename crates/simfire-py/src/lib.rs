@@ -8,6 +8,7 @@ use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use simfire_core::procgen::{ProcgenParams, generate};
+use simfire_core::spotting::TreeSpecies;
 use simfire_core::{
     Clock, DiurnalCycle, FuelCatalog, Moisture, SimConfig, Simulation, Treatment, Weather,
 };
@@ -372,7 +373,7 @@ struct PySimulation(Simulation);
 #[pymethods]
 impl PySimulation {
     #[new]
-    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, wetline_duration=f64::INFINITY, retardant_duration=f64::INFINITY, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0))]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, wetline_duration=f64::INFINITY, retardant_duration=f64::INFINITY, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0, spot_terrain=false, spot_terrain_half_length=1000.0, torching_tree_spotting=false, torching_species="ponderosa_pine", torching_dbh=0.3, torching_trees=5))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         landscape: &PyLandscape,
@@ -406,10 +407,30 @@ impl PySimulation {
         day_of_year: f64,
         start_hour: f64,
         moisture_step: f64,
+        spot_terrain: bool,
+        spot_terrain_half_length: f64,
+        torching_tree_spotting: bool,
+        torching_species: &str,
+        torching_dbh: f64,
+        torching_trees: u32,
     ) -> PyResult<Self> {
         if !(moisture_step.is_finite() && moisture_step >= 1.0) {
             return Err(PyValueError::new_err("moisture_step must be >= 1 minute"));
         }
+        if !(spot_terrain_half_length.is_finite() && spot_terrain_half_length >= 0.0) {
+            return Err(PyValueError::new_err(
+                "spot_terrain_half_length must be finite and >= 0",
+            ));
+        }
+        if !(torching_dbh.is_finite() && torching_dbh > 0.0) {
+            return Err(PyValueError::new_err("torching_dbh must be > 0 (m)"));
+        }
+        let torching_species = TreeSpecies::from_name(torching_species).ok_or_else(|| {
+            let names: Vec<&str> = TreeSpecies::ALL.iter().map(|s| s.name()).collect();
+            PyValueError::new_err(format!(
+                "unknown torching_species {torching_species:?}; expected one of {names:?}"
+            ))
+        })?;
         let weather = make_weather(
             &landscape.0,
             wind_speed,
@@ -448,6 +469,12 @@ impl PySimulation {
                 start_hour,
             },
             moisture_step,
+            spot_terrain,
+            spot_terrain_half_length,
+            torching_tree_spotting,
+            torching_species,
+            torching_dbh,
+            torching_trees,
         };
         Ok(Self(Simulation::new(landscape.0.clone(), weather, config)))
     }

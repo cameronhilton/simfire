@@ -158,6 +158,36 @@ def test_spotting_jumps_a_river_and_is_seeded():
     assert not np.array_equal(on.arrival, run(seed=2).arrival)
 
 
+def test_terrain_and_torching_tree_spotting_are_opt_in():
+    land = Landscape.procedural(128, 128, seed=3)
+
+    def run(steps=1, **kw):
+        sim = Simulation(
+            land,
+            wind_speed=9,
+            wind_from=250,
+            moisture=Moisture.very_dry(),
+            air_temperature=32,
+            **kw,
+        )
+        sim.ignite(30, 64)
+        for _ in range(steps):
+            sim.advance(240 / steps)
+        return sim
+
+    base = run()
+    assert base.spot_fires > 0
+    np.testing.assert_array_equal(
+        base.arrival, run(spot_terrain=False, torching_tree_spotting=False).arrival
+    )
+    on = dict(spot_terrain=True, torching_tree_spotting=True, torching_species="douglas_fir")
+    a = run(**on)
+    assert not np.array_equal(a.arrival, base.arrival)
+    np.testing.assert_array_equal(a.arrival, run(steps=16, **on).arrival)
+    with pytest.raises(ValueError, match="torching_species"):
+        Simulation(land, torching_species="oak")
+
+
 def test_crown_fire_in_a_low_canopy_stand():
     n = 120
     full = lambda v: np.full((40, n), v, np.float32)  # noqa: E731

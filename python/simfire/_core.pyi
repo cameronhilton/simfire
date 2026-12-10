@@ -103,6 +103,12 @@ class Simulation:
         day_of_year: float = 196.0,
         start_hour: float = 13.0,
         moisture_step: float = 60.0,
+        spot_terrain: bool = False,
+        spot_terrain_half_length: float = 1000.0,  # m, upwind and downwind
+        torching_tree_spotting: bool = False,
+        torching_species: str = "ponderosa_pine",  # behave species, snake_case
+        torching_dbh: float = 0.3,  # m
+        torching_trees: int = 5,
     ) -> None: ...
     def ignite(self, x: int, y: int) -> bool: ...
     def advance(self, minutes: float) -> None: ...
