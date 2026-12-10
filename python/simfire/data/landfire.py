@@ -24,6 +24,8 @@ from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
 
+from simfire.data import cache_root, http_client
+
 BASE_URL = "https://lfps.usgs.gov/api"
 
 #: Layers fetched by default: fuels, elevation and canopy (cover, height, base height,
@@ -37,6 +39,27 @@ DEFAULT_LAYERS: tuple[str, ...] = (
     "LF2025_CBD",
 )
 
+#: LANDFIRE versions that LFPS serves for CONUS fuels and canopy (Dec 2026). A version
+#: "LFyyyy" maps vegetation and fuels after disturbances through the end of yyyy.
+FUEL_VERSIONS: tuple[int, ...] = (2016, 2023, 2024, 2025)
+
+
+def prefire_layers(fire_year: int) -> tuple[str, ...]:
+    """Default layers from the newest LANDFIRE version that predates a fire in ``fire_year``.
+
+    Newer versions already show the fire's own scar (grass where shrubs burned), so a
+    replay must use fuels mapped before the fire.
+    """
+    older = [v for v in FUEL_VERSIONS if v < fire_year]
+    if not older:
+        raise ValueError(f"no LANDFIRE fuel version predates {fire_year} (have {FUEL_VERSIONS})")
+    v = max(older)
+    return tuple(
+        name if name.endswith("_Elev") else name.replace("LF2025_", f"LF{v}_")
+        for name in DEFAULT_LAYERS
+    )
+
+
 _TERMINAL_OK = {"Succeeded"}
 _TERMINAL_FAIL = {"Failed", "Cancelled", "Canceled", "TimedOut", "Deleted"}
 
@@ -46,8 +69,7 @@ class LandfireError(RuntimeError):
 
 
 def default_cache_dir() -> Path:
-    base = os.environ.get("SIMFIRE_CACHE") or os.environ.get("XDG_CACHE_HOME")
-    return (Path(base) / "simfire" if base else Path.home() / ".cache" / "simfire") / "landfire"
+    return cache_root() / "landfire"
 
 
 def resolve_email(email: str | None = None) -> str:
@@ -67,9 +89,7 @@ def resolve_email(email: str | None = None) -> str:
 
 
 def _client(timeout: float = 60.0):
-    import httpx
-
-    return httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": "simfire"})
+    return http_client(timeout)
 
 
 def products() -> list[dict]:

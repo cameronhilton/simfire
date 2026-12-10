@@ -1,0 +1,175 @@
+"""Hourly historical weather from the Open-Meteo archive API (no key, no account).
+
+Open-Meteo's ``/v1/archive`` endpoint serves reanalysis (ERA5 at ~25 km and ERA5-Land at
+~9 km, blended with ECMWF IFS at ~9 km from 2017 on) for any point and date range. Values
+are for the model grid cell nearest the requested point, not a station, so terrain-driven
+local winds (gap winds, slope flows) are smoothed out. The data are licensed CC BY 4.0
+(credit "Weather data by Open-Meteo.com"); the free API is for non-commercial use.
+
+Wind is reported at 10 m. SimFire takes the 20-ft (6.1 m) open wind, the reference height
+of US fire behavior models, so speeds are divided by 1.15, the standard 10 m to 20 ft
+reduction for open terrain (10 m wind ≈ 1.15 × 20-ft wind; Lawson & Armitage 2008,
+*Weather Guide for the Canadian Forest Fire Danger Rating System*, NRCan). The engine then
+applies its own wind adjustment factor down to midflame height. Gusts are not used.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from simfire.data import cache_root, http_client
+
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+HOURLY = (
+    "temperature_2m",
+    "relative_humidity_2m",
+    "wind_speed_10m",
+    "wind_direction_10m",
+    "cloud_cover",
+)
+
+#: Ratio of the 20-ft (6.1 m) open wind to the 10 m wind.
+WIND_20FT_PER_10M = 1 / 1.15
+
+
+def default_cache_dir() -> Path:
+    return cache_root() / "weather"
+
+
+@dataclass
+class HourlyWeather:
+    """Hourly weather at one point: UTC times and SI values (°C, %, m/s, degrees, %)."""
+
+    times: list[dt.datetime]
+    temperature: np.ndarray
+    relative_humidity: np.ndarray
+    wind_speed_10m: np.ndarray
+    wind_from: np.ndarray
+    cloud_cover: np.ndarray
+    #: Where the data came from (model grid point, elevation, provider).
+    source: dict[str, Any]
+
+    @property
+    def wind_speed_20ft(self) -> np.ndarray:
+        return self.wind_speed_10m * WIND_20FT_PER_10M
+
+    @classmethod
+    def from_open_meteo(cls, data: dict[str, Any]) -> HourlyWeather:
+        h = data["hourly"]
+        times = [dt.datetime.fromisoformat(t).replace(tzinfo=dt.UTC) for t in h["time"]]
+
+        def col(name: str) -> np.ndarray:
+            return np.array([np.nan if v is None else v for v in h[name]], dtype=np.float64)
+
+        out = cls(
+            times,
+            col("temperature_2m"),
+            col("relative_humidity_2m"),
+            col("wind_speed_10m"),
+            col("wind_direction_10m"),
+            col("cloud_cover"),
+            {
+                "provider": "Open-Meteo archive (ERA5/ERA5-Land/IFS reanalysis), CC BY 4.0",
+                "grid_latitude": data.get("latitude"),
+                "grid_longitude": data.get("longitude"),
+                "grid_elevation": data.get("elevation"),
+            },
+        )
+        missing = [
+            name for name, a in zip(HOURLY, out._columns(), strict=True) if not np.isfinite(a).all()
+        ]
+        if missing:
+            raise ValueError(f"Open-Meteo returned gaps in {missing}")
+        return out
+
+    def _columns(self):
+        return (
+            self.temperature,
+            self.relative_humidity,
+            self.wind_speed_10m,
+            self.wind_from,
+            self.cloud_cover,
+        )
+
+
+def fetch_json(
+    lat: float,
+    lon: float,
+    start: dt.date,
+    end: dt.date,
+    *,
+    cache_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """The raw (cached) Open-Meteo response for :func:`fetch`."""
+    params = {
+        "latitude": f"{lat:.4f}",
+        "longitude": f"{lon:.4f}",
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "hourly": ",".join(HOURLY),
+        "wind_speed_unit": "ms",
+        "timezone": "GMT",
+    }
+    cache = Path(cache_dir) if cache_dir else default_cache_dir()
+    key = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:16]
+    path = cache / f"{key}.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    with http_client(timeout=120) as c:
+        r = c.get(ARCHIVE_URL, params=params)
+        r.raise_for_status()
+        data = r.json()
+    if data.get("error"):
+        raise RuntimeError(f"Open-Meteo: {data.get('reason')}")
+    HourlyWeather.from_open_meteo(data)  # validate before caching
+    cache.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+    return data
+
+
+def fetch(
+    lat: float,
+    lon: float,
+    start: dt.date,
+    end: dt.date,
+    *,
+    cache_dir: str | Path | None = None,
+) -> HourlyWeather:
+    """Hourly weather at (lat, lon) for the UTC days ``start`` through ``end`` inclusive."""
+    return HourlyWeather.from_open_meteo(fetch_json(lat, lon, start, end, cache_dir=cache_dir))
+
+
+def apply(sim, wx: HourlyWeather, t0: dt.datetime, *, moisture=None) -> int:
+    """Put ``wx`` on ``sim``'s weather schedule, with simulation time 0 at UTC ``t0``.
+
+    Each hourly value holds from its hour until the next one. The last value at or before
+    ``t0`` is applied immediately. Returns the number of scheduled changes.
+    """
+    n = 0
+    current = None
+    for i, t in enumerate(wx.times):
+        kw = {
+            "wind_speed": float(wx.wind_speed_20ft[i]),
+            "wind_from": float(wx.wind_from[i]) % 360.0,
+            "air_temperature": float(wx.temperature[i]),
+            "relative_humidity": float(wx.relative_humidity[i]),
+            "cloud_cover": float(wx.cloud_cover[i]) / 100.0,
+            "moisture": moisture,
+        }
+        at = (t - t0).total_seconds() / 60.0
+        if at <= 0:
+            current = kw
+        else:
+            sim.schedule_weather(at, **kw)
+            n += 1
+    if current is None:
+        raise ValueError(f"weather starts at {wx.times[0]}, after the simulation start {t0}")
+    sim.set_weather(**current)
+    return n
