@@ -9,6 +9,7 @@ Needs the ``rl`` extra (``pip install simfire[rl]``) for the environments.
 (8, 48, 48)
 """
 
+from simfire.rl.mincut import MinCutPolicy
 from simfire.rl.policies import ContourPolicy, NoAction, PerimeterPolicy, RandomPolicy, evaluate
 from simfire.rl.task import RESOURCES, FireTask, Resource, TaskConfig
 
@@ -18,6 +19,7 @@ __all__ = [
     "FireEnv",
     "FireParallelEnv",
     "FireTask",
+    "MinCutPolicy",
     "NoAction",
     "PerimeterPolicy",
     "RandomPolicy",

@@ -213,6 +213,7 @@ Ideas from Cameron, plus additions. Effort: S, M or L.
     - Calibrate only a few global knobs (e.g., ember rate, wind adjustment).
     - Fit on one set of fires and report skill on held-out fires.
     - Never tune to a single fire.
+- **Real historical weather** (M). Hourly RAWS observations and the HRRR archive for replay days, and as *training* weather for RL: real days with wind shifts, afternoon peaks and overnight recovery, instead of the current constant random wind (the moisture model's daily cycle already consumes temperature and RH).
 - **Calibration report** (M). Per fire: the parameters that would have matched best, with uncertainty. This shows where the physics is weak (e.g., systematic under-prediction in grass, which suggests fuel-map error, not model error).
 
 ### Anywhere, including your own place

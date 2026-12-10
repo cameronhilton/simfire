@@ -8,9 +8,20 @@ A task episode:
 * then advances in fixed steps of ``step_minutes`` while each resource moves on the grid
   and builds line at its production rate.
 
-The reward for a step is the area the baseline burned during the step minus the area the
-real run burned, in hectares. Summed over an episode it is the area saved by the actions
-(negative if they made things worse). A resource that ends a step on a flaming cell is
+Two rewards, in hectares, measure the same goal, area saved versus no action:
+
+* ``"forecast"`` (default): how much the step shrank the *forecast* final burned area. After
+  any line is built the task runs the fire to the horizon from the current state. Over an
+  episode that reaches the horizon this sums to the area saved, but a line gets credit as
+  soon as it is built, not hours later when the fire reaches it. Learning is much easier.
+* ``"saved"``: the area the baseline burned during the step minus the area the real run
+  burned. Credit arrives only as the fire spreads.
+
+Either way, the last step settles the account at the horizon, so an episode's return
+(before burnover penalties and line costs) is exactly the baseline's final burned area
+minus the real run's forecast final area, and ``info["saved_ha"]`` reports that.
+
+A resource that ends a step on a flaming cell is
 *burned over*: the episode ends with ``burnover_penalty``. Already-burned ground ("the
 black") is safe, as it is for real crews.
 
@@ -81,6 +92,7 @@ class TaskConfig:
     burnover_penalty: float = 50.0
     # Reward cost per cell of line built, in cell areas (0 = line is free).
     line_cost: float = 0.0
+    reward: str = "forecast"  # or "saved"; see the module docstring
 
     def resource_spec(self) -> Resource:
         return RESOURCES[self.resource]
@@ -156,6 +168,8 @@ class FireTask:
         baseline = sim.copy()
         baseline.advance(c.horizon_minutes - c.preburn_minutes)
         self.baseline_arrival = baseline.arrival
+        self._forecast = int(np.isfinite(baseline.arrival).sum())
+        self._baseline_total = self._forecast
         self.cell_ha = c.cell_size**2 / 1e4
 
         self.positions = np.array([self._start_cell(sim) for _ in range(c.n_agents)])
@@ -222,9 +236,21 @@ class FireTask:
         t = sim.time
         burned = self._burned_by(sim.arrival, t)
         base = self._burned_by(self.baseline_arrival, t)
-        reward = ((base - self._base_prev) - (burned - self._burned_prev)) * self.cell_ha
+        saved = ((base - self._base_prev) - (burned - self._burned_prev)) * self.cell_ha
         self._burned_prev, self._base_prev = burned, base
-        self.saved_ha += reward
+        self.saved_ha += saved
+        if c.reward == "forecast":
+            # Without new line the forecast cannot change: the engine is deterministic and
+            # independent of step size, so only re-run it after building.
+            reward = 0.0
+            if dug:
+                forecast = sim.copy()
+                forecast.advance(max(0.0, c.horizon_minutes - t))
+                f = int(np.isfinite(forecast.arrival).sum())
+                reward = (self._forecast - f) * self.cell_ha
+                self._forecast = f
+        else:
+            reward = saved
         if c.line_cost and dug:
             reward -= c.line_cost * len(dug) * self.cell_ha
 
@@ -240,11 +266,25 @@ class FireTask:
             reward -= c.burnover_penalty * len(burned_over)
         terminated = bool(burned_over) or sim.is_extinguished
         truncated = not terminated and self.steps >= c.max_steps
+        if terminated or truncated:
+            # Settle the account at the horizon: the baseline keeps burning after a fire is
+            # contained (or a resource is lost), so area saved is the baseline's final area
+            # minus the forecast final area of the real run.
+            if c.reward != "forecast":
+                forecast = sim.copy()
+                forecast.advance(max(0.0, c.horizon_minutes - t))
+                self._forecast = int(np.isfinite(forecast.arrival).sum())
+            final = (self._baseline_total - self._forecast) * self.cell_ha
+            if c.reward != "forecast":
+                reward += final - self.saved_ha
+            self.saved_ha = final
         info = {
             "time": t,
             "burned_ha": burned * self.cell_ha,
             "baseline_burned_ha": base * self.cell_ha,
+            "baseline_final_ha": self._baseline_total * self.cell_ha,
             "saved_ha": self.saved_ha,
+            "forecast_burned_ha": self._forecast * self.cell_ha,
             "line_cells": self.line_cells,
             "burned_over": len(burned_over),
         }

@@ -42,19 +42,26 @@ def test_reset_seed_is_reproducible():
     assert all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))
 
 
-def test_rewards_add_up_to_area_saved():
-    task = FireTask(TaskConfig(size=48))
-    task.reset(seed=4)
-    policy = PerimeterPolicy()
-    total, info = 0.0, {}
-    for _ in range(task.config.max_steps):
-        r, term, trunc, info = task.step(policy.act(task))
-        total += r
-        if term or trunc:
-            break
-    assert info["burned_over"] == 0
-    assert np.isclose(total, info["baseline_burned_ha"] - info["burned_ha"])
-    assert total > 0 and info["line_cells"] > 0
+def test_rewards_add_up_to_area_saved_at_the_horizon():
+    # Both reward modes sum to the baseline's final area minus the real run's final area,
+    # including when the fire is contained early (the baseline keeps burning).
+    totals = []
+    for mode in ("forecast", "saved"):
+        task = FireTask(TaskConfig(size=48, reward=mode))
+        task.reset(seed=4)
+        policy = PerimeterPolicy()
+        total, info = 0.0, {}
+        for _ in range(task.config.max_steps):
+            r, term, trunc, info = task.step(policy.act(task))
+            total += r
+            if term or trunc:
+                break
+        assert info["burned_over"] == 0
+        assert np.isclose(total, info["baseline_final_ha"] - info["forecast_burned_ha"])
+        assert np.isclose(total, info["saved_ha"])
+        assert total > 0 and info["line_cells"] > 0
+        totals.append(total)
+    assert np.isclose(*totals)
 
 
 def test_diagonal_digging_builds_connected_line():

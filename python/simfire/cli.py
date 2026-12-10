@@ -119,6 +119,7 @@ def _export_web(args: argparse.Namespace) -> int:
 def _rl_baselines(args: argparse.Namespace) -> int:
     from simfire.rl import (
         ContourPolicy,
+        MinCutPolicy,
         NoAction,
         PerimeterPolicy,
         RandomPolicy,
@@ -132,8 +133,15 @@ def _rl_baselines(args: argparse.Namespace) -> int:
         "random": RandomPolicy(0),
         "direct attack": PerimeterPolicy(),
         "contour": ContourPolicy(),
+        "min cut": MinCutPolicy(),
     }
-    seeds = range(args.seeds)
+    if args.checkpoint:
+        from simfire.rl.ppo import PPOPolicy
+
+        policies["ppo"] = PPOPolicy.load(args.checkpoint)
+    # Training draws episode seeds at random from [0, 2^31), so a small evaluation range
+    # is effectively unseen by any trained policy.
+    seeds = range(args.seed_start, args.seed_start + args.seeds)
     print(f"{args.agents} x {args.resource}, {args.size}² cells, {args.seeds} episodes")
     print(f"{'policy':14s} {'return':>8s} {'saved ha':>9s} {'burnovers':>9s}")
     for name, policy in policies.items():
@@ -142,6 +150,23 @@ def _rl_baselines(args: argparse.Namespace) -> int:
         saved = np.mean([x["saved_ha"] for x in r])
         burnovers = sum(x["burned_over"] for x in r)
         print(f"{name:14s} {ret:8.1f} {saved:9.1f} {burnovers:9d}")
+    return 0
+
+
+def _rl_train(args: argparse.Namespace) -> int:
+    import json
+
+    from simfire.rl import TaskConfig
+    from simfire.rl.ppo import PPOConfig, save, train
+
+    task = TaskConfig(size=args.size, resource=args.resource, n_agents=args.agents)
+    cfg = PPOConfig(total_steps=args.steps, n_envs=args.envs, seed=args.seed, device=args.device)
+    net, history = train(task, cfg)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save(net, out, task, history)
+    out.with_suffix(".json").write_text(json.dumps(history))
+    print(f"saved {out}")
     return 0
 
 
@@ -205,7 +230,20 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--resource", choices=["crew", "dozer"], default="dozer")
     b.add_argument("--agents", type=int, default=1)
     b.add_argument("--seeds", type=int, default=20)
+    b.add_argument("--seed-start", type=int, default=0, help="first evaluation seed")
+    b.add_argument("--checkpoint", help="also score a PPO checkpoint from rl-train")
     b.set_defaults(func=_rl_baselines)
+
+    t = sub.add_parser("rl-train", help="train a PPO policy on the RL task (needs [train])")
+    t.add_argument("--size", type=int, default=64)
+    t.add_argument("--resource", choices=["crew", "dozer"], default="dozer")
+    t.add_argument("--agents", type=int, default=1)
+    t.add_argument("--steps", type=int, default=1_000_000)
+    t.add_argument("--envs", type=int, default=16)
+    t.add_argument("--seed", type=int, default=0)
+    t.add_argument("--device", default="auto", help="auto, mps, cuda or cpu")
+    t.add_argument("--out", default="out/ppo/dozer.pt")
+    t.set_defaults(func=_rl_train)
 
     args = p.parse_args(argv)
     return args.func(args)

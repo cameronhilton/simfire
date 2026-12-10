@@ -121,15 +121,21 @@ obs, info = env.reset(seed=0)
 obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 ```
 
-`simfire rl-baselines` scores the classical baselines that a learned policy has to beat.
-One dozer, 64² cells, 20 episodes:
+The reward is credited when line is built: it is the drop in the forecast final burned area
+(the task runs the fire to the horizon after each build). An episode's return is the
+hectares saved at the horizon, compared with no action.
 
-| Policy | Return | Saved (ha) | Burnovers |
+`simfire rl-baselines` scores the classical baselines that a learned policy has to beat,
+and `simfire rl-train` trains PPO (on Apple GPUs via MPS; needs the `train` extra). Over 30
+episodes on 64² cells:
+
+| Policy | 1 dozer: saved (ha) | 3 crews: saved (ha) | Burnovers |
 |---|---|---|---|
-| none (stand still) | -40.0 | 0.0 | 16 |
-| random | -39.2 | 0.8 | 16 |
-| direct attack (line 2 cells outside the edge) | 42.9 | 42.9 | 0 |
-| contour (line the forecast arrival contour) | 30.3 | 30.3 | 0 |
+| none (stand still) | 0.0 | 0.0 | most episodes |
+| random | 2.3 | 2.2 | most episodes |
+| direct attack (line 2 cells outside the edge) | 78.8 | 34.7 | 0 |
+| forecast contour | 30.6 | 13.2 | 0 / 6 |
+| min cut + replanning (MPC) | 78.6 | 37.2 | 0 |
 
 ## Layout
 
