@@ -189,3 +189,75 @@ Honorable mentions:
 - `simfire dataset` emulator data factory (S).
 - Pluggable `SpreadModel` for FBP (L).
 - Pyretechnics as a second parity oracle (S).
+
+Status (2026-12-09): #2 acceleration and #3 what-if compare are done; #1 shipped as an NFDRS 1978 timelag model rather than Nelson (licensing, see PLAN.md).
+
+## 6. Backlog additions (2026-12-09)
+
+Ideas from Cameron, plus additions. Effort: S, M or L.
+
+### Real fires: replay, comparison, drift
+- **Historical replay in the viewer** (M–L, extends §5 #5).
+  - Load observed progression for a past fire and draw it under or beside the simulation on the same clock, with a skill score (Sørensen/Jaccard of burned area per day, arrival-time error) updated live.
+  - Sources:
+    - NIFC/WFIGS perimeters (public, daily-ish)
+    - VIIRS/MODIS active-fire detections from NASA FIRMS (sub-daily arrival times; the API needs a free MAP_KEY, so getting one is Cameron's call)
+    - MTBS burn severity
+    - FIRED event polygons
+    - BurnMD (fires plus documented mitigations)
+  - Weather from RAWS stations or the HRRR archive.
+- **Drift regression suite** (S).
+  - A pinned set of 5–10 historical fires and synthetic scenarios.
+  - CI records burned area, arrival-time quantiles and a skill score per fire, and fails on unexplained changes, like `behave_parity.rs` does for single-point behavior.
+  - Protect against overfitting:
+    - Calibrate only a few global knobs (e.g., ember rate, wind adjustment).
+    - Fit on one set of fires and report skill on held-out fires.
+    - Never tune to a single fire.
+- **Calibration report** (M). Per fire: the parameters that would have matched best, with uncertainty. This shows where the physics is weak (e.g., systematic under-prediction in grass, which suggests fuel-map error, not model error).
+
+### Anywhere, including your own place
+- **Simulate any map area from the viewer** (M). Draw a box on a basemap and the page fetches LANDFIRE fuels, terrain and canopy, then runs.
+  - LFPS needs a contact email per request, so this goes through a small local or self-hosted proxy with the operator's address, never the visitor's.
+  - Alternative: pre-tiled national bundles on object storage.
+- **Basemap integration** (M). MapLibre GL with satellite and topo tiles under a semi-transparent sim layer.
+  - The bundle's corner coordinates already geolocate the grid.
+  - Export runs as GeoJSON isochrones and Cloud-Optimized GeoTIFF for QGIS, Google Earth and ArcGIS.
+- **Home and neighborhood what-ifs** (L). Fine-scale fuels at 1–5 m:
+  - Classify NAIP (0.6 m aerial) or similar imagery into grass, shrub, tree, structure and bare, map those to fuel models, and add building footprints (Microsoft / Overture).
+  - Users then paint defensible space (clear to 30 m or 100 ft, remove a tree, add a gravel strip) and compare runs.
+  - Needs structure-ignition modeling (radiant and ember exposure, see §5 #9) to say anything about the house itself.
+  - **Caution**: this would be advice to property owners. Ship it as educational, show uncertainty prominently, and point to CAL FIRE / local fire-safe council assessments. Never imply an insurance-grade or official risk rating. Imagery-guessed fuels can be badly wrong, so let users correct them.
+- **Community and WUI view** (M). Run burn-probability ensembles around a town and rank parcels or roads by exposure and time to impact. Add evacuation clocks: "fire reaches this road in P10/P50/P90 of X hours".
+
+### Visualization
+- **3D terrain** (M).
+  - Render the elevation grid as a mesh (three.js or MapLibre terrain), drape the fuel/fire texture the renderer already produces, and add a tilt/orbit camera.
+  - Show fire running upslope, ridgeline spotting and smoke columns rising with intensity.
+- **Selectable layers** (S–M). One layer menu covering:
+  - Inputs: fuel model, canopy cover/height/base height/bulk density, slope, aspect, hillshade.
+  - Conditions: dead fuel moisture (now modeled), wind vectors.
+  - Outputs: spread rate, flame length, fireline intensity, crown state, arrival-time isochrones every N hours, spotting heatmap, burn probability.
+  - Opacity sliders and an identify tool (the hover panel already does this).
+- **Day/night lighting** (S). Tie the hillshade sun to the moisture model's clock: shadows sweep across the terrain and the fire glows at night.
+- **Smoke plume** (M). A simple Gaussian/Briggs-rise plume from intensity and wind, drawn as a translucent layer; later a sky view.
+- **Time-lapse export** (S). A GIF or MP4 straight from the viewer, with an overlaid clock and stats.
+
+### Resources on the map (fun and useful)
+- **Animated suppression resources** (M, a toggle). Small sprites:
+  - Crews walk along a hand line as it gets dug, at real production rates.
+  - Dozers crawl along dozer lines.
+  - Engines drive roads and spray water (wet line).
+  - Helicopters bucket-drop, and air tankers fly a pass and lay a retardant streak.
+  - This is the visible side of §5 #6 (production rates): a line exists only up to where the crew has reached.
+- **Historical resources** (L, research).
+  - ICS-209 reports give daily resource counts per incident, but not positions.
+  - Aircraft tracks for tankers and helicopters are available from ADS-B archives, e.g. OpenSky (check licensing).
+  - Replaying real drops along real tracks, beside the simulation, would show where suppression mattered.
+- **Incident-commander game mode** (§3.5) builds on this: a budget of crews and aircraft, and a timer.
+
+### More ideas
+- **Shareable scenario links** (S, from §5 honorable mentions): bundle, seed, weather, actions in the URL; the viewer replays exactly.
+- **Ensemble "cone of uncertainty"** (M): like hurricane cones, P10/P50/P90 arrival contours from browser ensembles (§3.2).
+- **Teach mode** (S–M): side-by-side panes with one slider changed (wind, slope, moisture), explained with the parity-tested equations.
+- **Mobile/tablet touch drawing** (S): the pointer events already exist; mainly layout work.
+- **Accessibility** (S): colorblind-safe fire and diff palettes, keyboard-only line drawing, and screen-reader stats (already aria-live).
