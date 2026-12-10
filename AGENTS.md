@@ -1,0 +1,61 @@
+# AGENTS.md: working in `simfire`
+_Updated 2026-12-09. Read this before changing anything in this repo. Keep it short and current: if a rule here turns out to be wrong, fix the rule in the same change._
+
+## What this repo is
+SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0). It pairs a Rust spread engine with Python bindings and a Python data pipeline. The legacy v2 Python/pygame code lives on `main`. The v3 work happens on the `v3` branch. **[docs/PLAN.md](docs/PLAN.md)** holds the design, the phases and the open decisions. Check it before starting anything non-trivial, and update it when a decision changes.
+
+| Path | What lives there |
+|---|---|
+| `crates/simfire-core/` | Rust engine: fuels, Rothermel/Albini surface fire, landscape, minimum-travel-time spread, procedural terrain |
+| `crates/simfire-py/` | PyO3 bindings, built as `simfire._core` |
+| `crates/simfire-wasm/` | C-ABI WebAssembly build of the engine for the browser viewer |
+| `web/` | static browser viewer. `tools/build_web.sh` builds `web/simfire.wasm` (untracked build output); serve with `python -m http.server -d web 8000` |
+| `python/simfire/` | Python API, scenarios, units, CLI (`simfire fetch`, `simfire run`), viz, `data/` (LANDFIRE and friends) |
+| `tests/` | pytest suite (Python side) |
+| `crates/simfire-core/tests/` | Rust integration tests, including BehavePlus parity |
+| `tools/` | gate script, web build, fuel-table generator, behave oracle |
+| `out/`, `logs/`, `target/` | scratch output, git-ignored. Never commit generated runs |
+
+## Setup
+```bash
+uv sync --all-extras          # creates .venv and builds the Rust extension into it via maturin
+tools/check.sh                # the gate; see below
+```
+- Rust tooling may not be on `PATH`. rustup lives at `/opt/homebrew/opt/rustup/bin`. `tools/check.sh` finds it on its own.
+- Clippy or check on `simfire-py` outside maturin needs `PYO3_PYTHON=.venv/bin/python`. The gate sets it.
+- After editing engine code the viewer uses, rerun `tools/build_web.sh` before judging anything in the browser. The page loads whatever `web/simfire.wasm` was last built.
+- After editing Rust, rebuild with `uv sync --all-extras --reinstall-package simfire` (the full gate does this). Plain `uv sync` reuses the cached wheel while the version is unchanged, so Python would silently test a stale `_core`.
+
+## The gate
+```bash
+tools/check.sh          # full gate: cargo fmt/clippy/test, ruff, extension build, pytest -m "not network"
+tools/check.sh --fast   # Rust and ruff only, for quick iteration
+```
+- Run the full gate before calling a change done or committing it. The last line reads `GATE GREEN` or `GATE RED: <steps>`.
+- A "green" claim quotes the real counts the gate prints (e.g. `rust tests: 8 passed, 0 failed`, pytest's summary line). An exit code alone doesn't count.
+- If the gate is red on files you didn't touch, say so and leave them alone. Don't "fix" another session's in-progress code to get your change through.
+- A test that can't run must fail loudly. Don't skip, xfail or loosen an assertion to get green without saying so in the commit.
+
+## Engineering rules
+1. **Physics changes need evidence.** Any change to fire behavior (`surface.rs`, `fuel.rs`, spread math in `engine.rs`) keeps `crates/simfire-core/tests/behave_parity.rs` passing against its `behave_reference.csv`. If a change is meant to move results, explain why in the commit and add a test that pins the new behavior.
+2. **Generated files are generated.** `crates/simfire-core/src/fuel_table.rs` comes from `tools/gen_fuel_table.py`, and `behave_reference.csv` comes from `tools/behave_oracle/`. Change the generator and regenerate. Never hand-edit the output.
+3. **Units:** the engine uses SI (meters, minutes, m/s wind) at its boundaries. Imperial units appear only inside the Rothermel math, with named conversion constants. Python callers convert with `simfire.units` (`mph()`, `kmh()`).
+4. **Determinism:** a run is reproducible from (scenario, seed, actions). Don't add unseeded randomness, wall-clock time or iteration-order dependence (e.g. `HashMap` iteration) to the engine.
+5. **Network stays out of the default suite.** Tests that hit external services carry `@pytest.mark.network`. Real-data runs use cached scenario bundles.
+6. **Never commit secrets or personal data.** The LANDFIRE client reads its email from `SIMFIRE_LANDFIRE_EMAIL` or `~/.config/simfire/config.toml`. Never write an address into code, tests, fixtures or docs.
+7. **Attribution:** keep the MITRE copyright notice, `LICENSE` and `CITATION.cff` intact. Public behavior ported from v2 should say so.
+8. **Don't hard-code engine internals in docs** (stencil size, the `Treatment` variants and so on). They are still moving. Point at the source file instead.
+
+## Git and approvals
+- Work on `v3` or on a branch cut from it. Never commit to `main` directly.
+- Small, single-topic commits that state the topic in the first line. Stage by explicit path. Never use `git add -A` or `commit -a` when anyone else's changes are in the tree.
+- **Cameron's call, not the agent's:** pushing, opening PRs, publishing to PyPI or crates.io, changing repo visibility, and anything sent to an outside service on the user's behalf (including emailing MITRE). Agents draft and verify. Cameron decides what leaves the machine. Never force-push.
+- Verify outcomes directly (re-run the test, open the output file). Don't trust a tool's success message.
+
+## When more than one session is working here
+Usually one agent works here at a time. When several do:
+- **Look before you start.** Check `ListAgents` for another `simfire-*` session, plus `git status` and `git log --since="2 hours ago"`. A dirty tree you didn't create belongs to someone else. Don't edit, stage, stash or revert those files.
+- **Say what you're taking.** Message the other session with the paths you'll edit before you start, and again when you land (with the SHA from `git rev-parse --short HEAD`, never typed by hand).
+- **Separate trees for overlapping work.** If two sessions need to change code at the same time, the second one works in its own worktree (`git worktree add ~/git/simfire-worktrees/<name> -b <name> v3`) and runs `uv sync --all-extras` there. Sharing one checkout means sharing one `.venv` and one `_core` build.
+- **Hand reviews to a separate session.** A reviewer reads a committed head, not a live working tree, and cites that SHA.
+- If this starts happening often, adopt the fuller lane protocol from `~/git/career/AGENTS.md`. Until then this section is enough.
