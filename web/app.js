@@ -41,6 +41,7 @@ const state = {
   weatherAppliedAt: 0,
   fuelLabels: new Map(),
   startHour: null, // local solar time at t=0 when the fuel moisture model is on
+  layerTime: -Infinity, // sim time the base layer was last refreshed
 };
 
 // ---- controls ---------------------------------------------------------------------------
@@ -104,7 +105,36 @@ function advance(minutes) {
 function setWeather(w) {
   state.sim.setWeather(w);
   state.baseline?.setWeather(w);
+  refreshLayer();
 }
+
+// Base layers: name and units for the legend; layers 4 and 5 change over time.
+const LAYERS = [
+  null,
+  ["Elevation", (v) => `${v.toFixed(0)} m`],
+  ["Slope", (v) => `${v.toFixed(0)}°`],
+  ["Canopy cover", (v) => `${(v * 100).toFixed(0)}%`],
+  ["Spread rate (log)", (v) => `${v.toFixed(v < 10 ? 1 : 0)} m/min`],
+  ["1-h fuel moisture", (v) => `${v.toFixed(0)}%`],
+];
+const DYNAMIC_LAYER_MINUTES = 30;
+
+function refreshLayer() {
+  if (!state.sim || !state.renderer) return;
+  const layer = +$("layer").value;
+  const [lo, hi] = state.renderer.setLayer(state.sim, layer);
+  state.layerTime = state.sim.time;
+  $("ramp").hidden = !LAYERS[layer];
+  if (LAYERS[layer]) {
+    const [title, fmt] = LAYERS[layer];
+    $("ramp-title").textContent = title;
+    $("ramp-lo").textContent = fmt(lo);
+    $("ramp-hi").textContent = fmt(hi);
+  }
+  state.dirty = true;
+}
+$("layer").onchange = refreshLayer;
+$("contours").onchange = () => (state.dirty = true);
 
 $("step").onclick = () => advance(60);
 $("reset").onclick = () => resetSimulation();
@@ -124,7 +154,7 @@ $("restore").onclick = () => {
   state.baseline?.free();
   state.baseline = state.snapshot.clone();
   state.weatherDirty = true; // replay the moment under the current weather controls
-  state.dirty = true;
+  refreshLayer();
 };
 $("compare").onchange = () => (state.dirty = true);
 
@@ -283,6 +313,7 @@ function resetSimulation() {
   state.startHour = $("moisture-model").checked ? +$("start-hour").value : null;
   const ig = state.meta.ignition;
   if (ig) state.sim.ignite(ig[0], ig[1]);
+  refreshLayer();
   setPlaying(false);
   state.dirty = true;
 }
@@ -512,8 +543,12 @@ function flash(text) {
 
 function render() {
   const { scale, ox, oy } = state.view;
+  const layer = +$("layer").value;
+  if ((layer === 4 || layer === 5) && Math.abs(state.sim.time - state.layerTime) >= DYNAMIC_LAYER_MINUTES) {
+    refreshLayer();
+  }
   const baseline = $("compare").checked ? state.baseline : null;
-  offctx.putImageData(state.renderer.draw(state.sim, 45, baseline), 0, 0);
+  offctx.putImageData(state.renderer.draw(state.sim, 45, baseline, +$("contours").value), 0, 0);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#0b0c0d";
   ctx.fillRect(0, 0, canvas.width, canvas.height);

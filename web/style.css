@@ -288,3 +288,26 @@ button.primary {
 #legend-compare:not([hidden]) {
   display: contents;
 }
+
+#ramp {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 180px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(18, 18, 20, 0.85);
+  font-size: 12px;
+}
+#ramp i {
+  display: block;
+  height: 10px;
+  margin: 4px 0 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #440154, #3b528b, #21918c, #5ec962, #fde725);
+}
+#ramp > span:last-child {
+  display: flex;
+  justify-content: space-between;
+  opacity: 0.8;
+}

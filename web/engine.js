@@ -241,9 +241,25 @@ export class Renderer {
    * Draw `sim`. With a `baseline` run at the same time, also tint the cells that burn in
    * only one of them; `this.diff` then holds { saved, extra } cell counts.
    */
-  draw(sim, emberMinutes = 45, baseline = null) {
+  /**
+   * Choose the base layer: 0 fuel, 1 elevation, 2 slope, 3 canopy cover, 4 spread rate,
+   * 5 1-h dead fuel moisture. Returns the [min, max] of its color ramp (0, 0 for fuel).
+   * Spread rate and moisture change over time: call again to refresh.
+   */
+  setLayer(sim, layer) {
     const x = this.engine.x;
-    let ptr = x.renderer_draw(this.handle, sim.handle, emberMinutes);
+    const ptr = x.alloc(16);
+    try {
+      x.renderer_set_layer(this.handle, sim.handle, layer, ptr);
+      return [...new Float64Array(x.memory.buffer, ptr, 2)];
+    } finally {
+      x.dealloc(ptr, 16);
+    }
+  }
+
+  draw(sim, emberMinutes = 45, baseline = null, contourMinutes = 0) {
+    const x = this.engine.x;
+    let ptr = x.renderer_draw(this.handle, sim.handle, emberMinutes, contourMinutes);
     this.diff = null;
     if (baseline) {
       const counts = x.alloc(8);

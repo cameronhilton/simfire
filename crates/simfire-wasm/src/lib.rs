@@ -407,23 +407,134 @@ fn hillshade(land: &Landscape) -> Vec<f32> {
     out
 }
 
+/// Fuel colors lit by the hillshade: the default base layer.
+fn fuel_base(land: &Landscape, shade: &[f32]) -> Vec<[f32; 3]> {
+    let lut = fuel_palette();
+    land.fuel()
+        .iter()
+        .zip(shade)
+        .map(|(&f, &s)| lut[f as usize].map(|c| (c * (0.45 + 0.75 * s)).clamp(0.0, 255.0)))
+        .collect()
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn renderer_new(land: *const Land) -> *mut Renderer {
     let land = unsafe { &(*land).0 };
-    let lut = fuel_palette();
     let shade = hillshade(land);
-    let base = land
-        .fuel()
-        .iter()
-        .zip(&shade)
-        .map(|(&f, &s)| lut[f as usize].map(|c| (c * (0.45 + 0.75 * s)).clamp(0.0, 255.0)))
-        .collect();
+    let base = fuel_base(land, &shade);
     Box::into_raw(Box::new(Renderer {
         width: land.width(),
         base,
         shade,
         frame: vec![255; land.len() * 4],
     }))
+}
+
+/// Viridis, sampled at 5 stops (perceptually uniform, colorblind-safe).
+const RAMP: [[f32; 3]; 5] = [
+    [68.0, 1.0, 84.0],
+    [59.0, 82.0, 139.0],
+    [33.0, 145.0, 140.0],
+    [94.0, 201.0, 98.0],
+    [253.0, 231.0, 37.0],
+];
+
+fn ramp(t: f32) -> [f32; 3] {
+    let x = t.clamp(0.0, 1.0) * (RAMP.len() - 1) as f32;
+    let lo = (x.floor() as usize).min(RAMP.len() - 2);
+    let f = x - lo as f32;
+    [0, 1, 2].map(|c| RAMP[lo][c] * (1.0 - f) + RAMP[lo + 1][c] * f)
+}
+
+/// Base layers for [`renderer_set_layer`]; any other value (0) is fuel and terrain.
+const LAYER_ELEVATION: u32 = 1;
+const LAYER_SLOPE: u32 = 2;
+const LAYER_CANOPY: u32 = 3;
+const LAYER_SPREAD: u32 = 4;
+const LAYER_MOISTURE: u32 = 5;
+
+/// Recolor the base layer under the fire. Returns the layer's value range as written to
+/// `range` (min, max, in the layer's units: m, degrees, fraction, m/min, %), for a legend.
+/// Spread rate and moisture change with weather and time: call again to refresh them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_set_layer(
+    r: *mut Renderer,
+    sim: *const Simulation,
+    layer: u32,
+    range: *mut f64,
+) {
+    let (r, sim) = unsafe { (&mut *r, &*sim) };
+    let land = sim.landscape();
+    let nonburnable = |i: usize| !matches!(land.fuel()[i], 1..=90 | 100..=255);
+    let (values, lo, hi, log): (Vec<f32>, f32, f32, bool) = match layer {
+        LAYER_ELEVATION => {
+            let z = land.elevation();
+            let lo = z.iter().copied().fold(f32::INFINITY, f32::min);
+            let hi = z.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            (z.to_vec(), lo, hi.max(lo + 1.0), false)
+        }
+        LAYER_SLOPE => (
+            land.tan_slope()
+                .iter()
+                .map(|t| t.atan().to_degrees())
+                .collect(),
+            0.0,
+            45.0,
+            false,
+        ),
+        LAYER_CANOPY => (land.canopy_cover().to_vec(), 0.0, 1.0, false),
+        LAYER_SPREAD => {
+            let ros = sim.rate_of_spread();
+            let hi = ros.iter().copied().fold(1.0f32, f32::max);
+            (ros, 0.0, hi, true)
+        }
+        LAYER_MOISTURE => {
+            // Fit the ramp to the current spread (at least 2 points of moisture), so slope
+            // and shade differences stay visible on a uniformly dry afternoon.
+            let m: Vec<f32> = sim.dead_moisture(0).iter().map(|m| m * 100.0).collect();
+            let burnable = |i: &usize| !nonburnable(*i);
+            let lo = (0..m.len())
+                .filter(burnable)
+                .map(|i| m[i])
+                .fold(f32::INFINITY, f32::min);
+            let hi = (0..m.len())
+                .filter(burnable)
+                .map(|i| m[i])
+                .fold(0.0f32, f32::max);
+            let lo = if lo.is_finite() { lo } else { 0.0 };
+            (m, lo, hi.max(lo + 2.0), false)
+        }
+        _ => {
+            r.base = fuel_base(land, &r.shade);
+            if !range.is_null() {
+                unsafe { std::ptr::copy_nonoverlapping([0.0, 0.0].as_ptr(), range, 2) };
+            }
+            return;
+        }
+    };
+    let norm = |v: f32| {
+        if log {
+            (1.0 + v.max(0.0)).ln() / (1.0 + hi).ln()
+        } else {
+            (v - lo) / (hi - lo)
+        }
+    };
+    r.base = values
+        .iter()
+        .zip(&r.shade)
+        .enumerate()
+        .map(|(i, (&v, &s))| {
+            let light = 0.6 + 0.5 * s;
+            if nonburnable(i) && layer != LAYER_ELEVATION && layer != LAYER_SLOPE {
+                [90.0 * light, 90.0 * light, 95.0 * light]
+            } else {
+                ramp(norm(v)).map(|c| (c * light).clamp(0.0, 255.0))
+            }
+        })
+        .collect();
+    if !range.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping([lo as f64, hi as f64].as_ptr(), range, 2) };
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -440,6 +551,7 @@ pub unsafe extern "C" fn renderer_draw(
     r: *mut Renderer,
     sim: *const Simulation,
     ember_minutes: f64,
+    contour_minutes: f64,
 ) -> *const u8 {
     let (r, sim) = unsafe { (&mut *r, &*sim) };
     debug_assert_eq!(r.width, sim.landscape().width());
@@ -477,10 +589,30 @@ pub unsafe extern "C" fn renderer_draw(
             }
             _ => {}
         }
+        if contour_minutes > 0.0
+            && state[i] == 2
+            && is_contour(arrival, i, r.width, contour_minutes)
+        {
+            px = [255.0, 245.0, 225.0];
+        }
         let rgb = treatment_color(treat[i]).unwrap_or(px.map(|c| c as u8));
         r.frame[4 * i..4 * i + 3].copy_from_slice(&rgb);
     }
     r.frame.as_ptr()
+}
+
+/// True where cell `i` burned in a later `every`-minute band than its east or south
+/// neighbor: the cells along arrival-time contours.
+fn is_contour(arrival: &[f64], i: usize, width: usize, every: f64) -> bool {
+    let band = |t: f64| (t / every).floor();
+    let b = band(arrival[i]);
+    let x = i % width;
+    let east = (x + 1 < width).then(|| arrival[i + 1]);
+    let south = arrival.get(i + width).copied();
+    [east, south]
+        .into_iter()
+        .flatten()
+        .any(|t| t.is_finite() && band(t) != b)
 }
 
 /// Tint for cells that burn in the baseline but not in the drawn run (saved by actions).
@@ -551,12 +683,19 @@ mod tests {
             // Modeled 1-h moisture at 14:00 with a 12% afternoon low is a few percent.
             assert!(info[10] > 0.01 && info[10] < 0.08, "{}", info[10]);
             sim_set_weather(branch, w.as_ptr());
-            let frame = std::slice::from_raw_parts(renderer_draw(r, sim, 45.0), 64 * 48 * 4);
+            let frame = std::slice::from_raw_parts(renderer_draw(r, sim, 45.0, 60.0), 64 * 48 * 4);
+            let mut range = [0.0; 2];
+            for layer in 0..=5 {
+                renderer_set_layer(r, sim, layer, range.as_mut_ptr());
+                assert!(range[1] >= range[0]);
+            }
+            renderer_set_layer(r, sim, LAYER_ELEVATION, range.as_mut_ptr());
+            assert!(range[1] > range[0]);
             assert!(frame.chunks(4).all(|p| p[3] == 255));
             // The branch with a dozer line ahead of the fire, compared with the plain run.
             sim_advance(sim, 600.0);
             sim_advance(branch, 600.0);
-            renderer_draw(r, branch, 45.0);
+            renderer_draw(r, branch, 45.0, 0.0);
             let mut counts = [0u32; 2];
             renderer_compare(r, branch, sim, counts.as_mut_ptr());
             // (Lines can reroute embers, so a few extra cells are possible in general.)

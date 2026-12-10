@@ -61,6 +61,28 @@
         </section>
 
         <section>
+          <h2>Map</h2>
+          <label>Layer
+            <select id="layer">
+              <option value="0" selected>Fuel and terrain</option>
+              <option value="1">Elevation</option>
+              <option value="2">Slope</option>
+              <option value="3">Canopy cover</option>
+              <option value="4">Spread rate (now)</option>
+              <option value="5">1-h fuel moisture (now)</option>
+            </select>
+          </label>
+          <label>Arrival contours
+            <select id="contours">
+              <option value="0" selected>off</option>
+              <option value="30">every 30 min</option>
+              <option value="60">every hour</option>
+              <option value="180">every 3 hours</option>
+            </select>
+          </label>
+        </section>
+
+        <section>
           <h2>Weather</h2>
           <div class="wind">
             <canvas id="compass" width="112" height="112" aria-label="Wind direction"></canvas>
@@ -125,6 +147,11 @@
       <div id="view">
         <canvas id="map"></canvas>
         <div id="hover" hidden></div>
+        <div id="ramp" hidden>
+          <span id="ramp-title"></span>
+          <i></i>
+          <span><span id="ramp-lo"></span><span id="ramp-hi"></span></span>
+        </div>
         <div id="legend">
           <span><i style="background: #ffd65a"></i>Flaming front</span>
           <span><i style="background: #2c2624"></i>Burned</span>
