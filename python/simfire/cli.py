@@ -217,6 +217,26 @@ def _rl_baselines(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rl_bench(args: argparse.Namespace) -> int:
+    import json
+    from dataclasses import asdict
+
+    from simfire.rl import bench
+
+    policies = {}
+    for path in args.checkpoint or []:
+        from simfire.rl.ppo import PPOPolicy
+
+        policies[Path(path).stem] = PPOPolicy.load(path)
+    seeds = range(bench.TEST_SEEDS.start, bench.TEST_SEEDS.start + args.seeds)
+    scores = bench.run(policies, tracks=args.tracks or tuple(bench.TRACKS), seeds=seeds)
+    print(bench.table(scores))
+    if args.json:
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json).write_text(json.dumps([asdict(s) for s in scores], indent=1))
+    return 0
+
+
 def _rl_train(args: argparse.Namespace) -> int:
     import json
 
@@ -339,6 +359,13 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--seed-start", type=int, default=0, help="first evaluation seed")
     b.add_argument("--checkpoint", help="also score a PPO checkpoint from rl-train")
     b.set_defaults(func=_rl_baselines)
+
+    bb = sub.add_parser("rl-bench", help="benchmark policies on fixed tracks and held-out seeds")
+    bb.add_argument("--checkpoint", action="append", help="PPO checkpoint (repeatable)")
+    bb.add_argument("--tracks", nargs="+", help="subset of tracks (default: all)")
+    bb.add_argument("--seeds", type=int, default=40, help="test episodes per track")
+    bb.add_argument("--json", help="also write the scores as JSON")
+    bb.set_defaults(func=_rl_bench)
 
     t = sub.add_parser("rl-train", help="train a PPO policy on the RL task (needs [train])")
     t.add_argument("--size", type=int, default=64)
