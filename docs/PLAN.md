@@ -373,7 +373,7 @@ Each item is done when its acceptance check passes and its §0 row (or IDEAS ent
 | N1 | **Multi-fire validation set.** 6–10 historical fires (mixed fuels, regions, wind regimes), cached and reproducible, with a fit/held-out split decided *before* any tuning | One command reruns the whole set and prints Dice per perimeter time plus area ratio per fire; a cropped subset joins the drift suite | In progress: simfire-6d subagent (fetch + manifest) |
 | N1b | Viewer replay overlay (observed perimeters under the sim, live skill) | Observed perimeters draw on the sim clock in `web/`; the score matches `simfire replay` | In progress: simfire-6d subagent |
 | N2 | **Calibration of global knobs** (ember rate, wind adjustment, dead-moisture offset) on the fit fires only | Held-out skill reported before/after; no per-fire tuning; knob values and fit procedure documented | Open; blocked on N1 |
-| N3 | **Terrain-aware wind** (WindNinja CLI in the pipeline, cached in the bundle; HRRR as a weather source) | Skill on the N1 set with and without downscaling, per fire | Open; needs Cameron's OK to install WindNinja (external binary) |
+| N3 | **Terrain-aware wind** (options below; HRRR as a weather source) | Skill on the N1 set with and without downscaling, per fire | Parked (Cameron, 2026-12-10): option not chosen yet |
 | N4a | Wet line and retardant decay over time | Rust test: effect fades on a documented schedule; drift suite unchanged unless cases use them | **Done** (simfire-c1): opt-in `wetline_duration` / `retardant_duration` (default never); the expiry is an exact-time event, so step-size invariant. Off by default, so the drift suite and all three RL benchmark tracks are unchanged (40 seeds, identical output). Defaults are not fitted: picking realistic durations needs a source |
 | N4b | Spotting distance terrain correction (behave's ridge/valley "mountain" correction) | Parity with behave on spotting cases over terrain | Open (Rust engine) |
 | N4c | Rain in the dead fuel moisture model | Test: moisture rises with precipitation and dries back; Open-Meteo precipitation feeds it in replay | Open (engine + replay weather) |
@@ -383,7 +383,18 @@ Each item is done when its acceptance check passes and its §0 row (or IDEAS ent
 | N5 | **RL generalization**: train across tracks and map sizes, real-terrain bundles, historical weather | Normalized score ≥ 0.9 on all three benchmark tracks, from `simfire rl-bench` | simfire-6d (RL owner) |
 | N6 | Workflow: training runs in a dedicated worktree with its own `.venv`; CI calls `tools/check.sh` | Documented in AGENTS.md; CI runs the same gate | simfire-c1 (AGENTS.md); CI switch: simfire-6d |
 
+#### N3 wind options (checked 2026-12-10)
+WindNinja (USFS Missoula Fire Sciences Lab, `firelab/windninja`) is public domain (17 U.S.C. 105) with BSD-licensed outside contributions, so it is compatible with this repo and can be read and ported freely. It is actively maintained and validated on the Askervein and Bolund field campaigns. Its default mode is a mass-conserving solver; the optional momentum solver runs OpenFOAM.
+
+| Option | Effort | Pros | Cons |
+|---|---|---|---|
+| A. Shell out to the WindNinja CLI in the data pipeline; cache the grid in the bundle | ~1 day | Validated, standard (FARSITE/FlamMap) | Heavy native build (GDAL, Boost, OpenFOAM for momentum mode; not yet tried here); slow external step; not available in the browser or on weather changes mid-run |
+| B. Terrain weighting heuristic (MicroMet-style: curvature speed-up, slope deflection) into `wind_grid` | < 1 hour | Trivial, instant, runs everywhere | A rule of thumb with no validation; can't show it beats uniform wind |
+| C. **Port the mass-conserving solver to Rust** (terrain-following mesh, one sparse linear solve), validated against WindNinja outputs as an oracle | ~1–2 days | Plugs straight into `wind_grid`; runs in Python, CLI and WASM; fast enough to recompute on weather changes (estimate: sub-second at 512², unmeasured); no runtime dependency | Needs WindNinja installed once locally to generate reference outputs; momentum mode not covered |
+
+Recommendation if chosen: C, with A used only to produce the reference outputs.
+
 ### Decisions needed from Cameron
-1. **WindNinja** (N3): OK to install it locally as an external tool the pipeline shells out to?
+1. **Wind** (N3): which option, if any (see N3 wind options)? Option C still needs WindNinja installed locally once, for reference outputs.
 2. **NASA FIRMS MAP_KEY** (sub-daily arrival times from VIIRS, for N1/N2): get a free key, configured locally and never committed like the LANDFIRE email?
 3. **Validation set scope**: is CONUS-only, 6–10 fires enough for a first public skill number, or should the target be 15–20 before quoting results?
