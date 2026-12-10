@@ -30,8 +30,10 @@ tools/check.sh                # the gate; see below
 ```bash
 tools/check.sh          # full gate: cargo fmt/clippy/test, ruff, extension build, pytest -m "not network"
 tools/check.sh --fast   # Rust and ruff only, for quick iteration
+tools/check.sh --web    # opt-in: also build the viewer and run tools/web_smoke.py (combine with --fast)
 ```
 - The full gate takes a few minutes, mostly the drift suite (about 110 s of pytest as of 2026-12-09). Iterate with `--fast` or `uv run pytest tests/<file>`, then run the full gate once at the end.
+- `--web` drives `web/` in headless Chromium (page loads, sim runs, no console errors). It needs Playwright, which is not a project dependency: the step runs it through `uv run --with playwright`, and a missing browser needs `uv run --no-sync --with playwright playwright install --only-shell chromium` once (about 210 MB, headless shell only; check `df -h ~` first). Run it after changing `web/` or the wasm engine.
 - Run the full gate before calling a change done or committing it. The last line reads `GATE GREEN` or `GATE RED: <steps>`.
 - A "green" claim quotes the real counts the gate prints (e.g. `rust tests: 8 passed, 0 failed`, pytest's summary line). An exit code alone doesn't count.
 - If the gate is red on files you didn't touch, say so and leave them alone. Don't "fix" another session's in-progress code to get your change through.
@@ -44,7 +46,7 @@ tools/check.sh --fast   # Rust and ruff only, for quick iteration
 2. **Generated files are generated.** `crates/simfire-core/src/fuel_table.rs` comes from `tools/gen_fuel_table.py`, `behave_reference.csv` comes from `tools/behave_oracle/`, and `tests/data/drift_reference.json` comes from `tests/drift_suite.py --update`. Change the generator and regenerate. Never hand-edit the output.
 3. **Units:** the engine uses SI (meters, minutes, m/s wind) at its boundaries. Imperial units appear only inside the Rothermel math, with named conversion constants. Python callers convert with `simfire.units` (`mph()`, `kmh()`).
 4. **Determinism:** a run is reproducible from (scenario, seed, actions). Don't add unseeded randomness, wall-clock time or iteration-order dependence (e.g. `HashMap` iteration) to the engine.
-5. **Network stays out of the default suite.** Tests that hit external services carry `@pytest.mark.network`. Real-data runs use cached scenario bundles.
+5. **Network stays out of the default suite.** Tests that hit external services carry `@pytest.mark.network`; `tests/conftest.py` blocks connections to other hosts in every unmarked test. Real-data runs use cached scenario bundles.
 6. **Never commit secrets or personal data.** The LANDFIRE client reads its email from `SIMFIRE_LANDFIRE_EMAIL` or `~/.config/simfire/config.toml`. Never write an address into code, tests, fixtures or docs.
 7. **Attribution:** keep the MITRE copyright notice, `LICENSE`, `NOTICE`, `ACKNOWLEDGMENTS.md` and the original SimFire entry in `CITATION.cff` intact, and keep the upstream author credits in the README. Public behavior ported from v2 should say so. Code ported from another project (e.g. `behave`) names it in the file header and in `ACKNOWLEDGMENTS.md`.
 8. **Don't hard-code engine internals in docs** (stencil size, the `Treatment` variants and so on). They are still moving. Point at the source file instead.
