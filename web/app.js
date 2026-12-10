@@ -38,17 +38,29 @@ const state = {
   weatherDirty: false,
   weatherAppliedAt: 0,
   fuelLabels: new Map(),
+  startHour: null, // local solar time at t=0 when the fuel moisture model is on
 };
 
 // ---- controls ---------------------------------------------------------------------------
 
+// Daily cycle used when "Daily cycle" is on: the sliders give the afternoon high and
+// humidity low; nights are this much cooler and more humid.
+const NIGHT_COOLING_C = 16;
+const NIGHT_RH_RISE = 40;
+
 function weather() {
+  const temp = +$("temp").value;
+  const rh = +$("rh").value;
   return {
     windMph: +$("wind").value,
     windFrom: +$("dir").value,
     moisture: MOISTURE[$("moisture").value],
-    airTemp: +$("temp").value,
+    airTemp: temp,
     foliar: +$("foliar").value / 100,
+    rh,
+    diurnal: $("diurnal").checked
+      ? { tMin: temp - NIGHT_COOLING_C, tMax: temp, rhMin: rh, rhMax: Math.min(95, rh + NIGHT_RH_RISE) }
+      : null,
   };
 }
 
@@ -56,11 +68,18 @@ function syncOutputs() {
   $("wind-out").value = `${$("wind").value} mph`;
   $("dir-out").value = `${$("dir").value}°`;
   $("temp-out").value = `${$("temp").value} °C`;
+  $("rh-out").value = `${$("rh").value}%`;
+  const cycle = $("diurnal").checked;
+  $("temp-label").textContent = cycle ? "Afternoon high" : "Air temperature";
+  $("rh-label").textContent = cycle ? "Afternoon humidity" : "Humidity";
   $("foliar-out").value = `${$("foliar").value}%`;
   drawCompass();
 }
 
-for (const id of ["wind", "dir", "moisture", "temp", "foliar"]) {
+for (let h = 0; h < 24; h++) $("start-hour").add(new Option(`${String(h).padStart(2, "0")}:00`, h));
+$("start-hour").value = 13;
+
+for (const id of ["wind", "dir", "moisture", "temp", "rh", "diurnal", "foliar"]) {
   $(id).addEventListener("input", () => {
     syncOutputs();
     state.weatherDirty = true;
@@ -215,6 +234,12 @@ async function loadScenario(key) {
   fitView();
 }
 
+/** Latitude of a georeferenced scenario's center, else central California. */
+function scenarioLatitude() {
+  const c = state.meta?.corners;
+  return c ? c.reduce((sum, p) => sum + p[1], 0) / c.length : 37;
+}
+
 function resetSimulation() {
   state.sim?.free();
   state.snapshot?.free();
@@ -225,7 +250,12 @@ function resetSimulation() {
     crownFire: $("crown").checked,
     acceleration: $("accel").checked,
     seed: +$("seed").value,
+    moistureModel: $("moisture-model").checked,
+    latitude: scenarioLatitude(),
+    dayOfYear: +$("month").value,
+    startHour: +$("start-hour").value,
   });
+  state.startHour = $("moisture-model").checked ? +$("start-hour").value : null;
   const ig = state.meta.ignition;
   if (ig) state.sim.ignite(ig[0], ig[1]);
   setPlaying(false);
@@ -429,6 +459,7 @@ function updateHover() {
     );
   }
   if (c.treatment > 0) rows.push(["Treatment", TREATMENTS[c.treatment]]);
+  if (state.startHour !== null && (c.fuel < 91 || c.fuel > 99)) rows.push(["1-h moisture", `${(c.m1 * 100).toFixed(1)}%`]);
   const ll = lonLat(x, y);
   rows.push(["Cell", ll ? `${ll[1].toFixed(4)}, ${ll[0].toFixed(4)}` : `${x}, ${y}`]);
   const dl = document.createElement("dl");
@@ -474,6 +505,11 @@ function render() {
   }
   const s = state.sim.stats();
   $("stat-time").textContent = clock(s.time);
+  $("stat-clock-wrap").hidden = state.startHour === null;
+  if (state.startHour !== null) {
+    const m = Math.floor(state.startHour * 60 + s.time) % 1440;
+    $("stat-clock").textContent = `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  }
   $("stat-area").textContent = Math.round(s.areaHa).toLocaleString();
   $("stat-spots").textContent = s.spotFires.toLocaleString();
   $("stat-crown").textContent = `${(((s.crowning + s.torching) * state.land.cellSize ** 2) / 1e4).toFixed(0)} ha`;

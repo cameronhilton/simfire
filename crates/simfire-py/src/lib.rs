@@ -8,7 +8,9 @@ use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use simfire_core::procgen::{ProcgenParams, generate};
-use simfire_core::{FuelCatalog, Moisture, SimConfig, Simulation, Treatment, Weather};
+use simfire_core::{
+    Clock, DiurnalCycle, FuelCatalog, Moisture, SimConfig, Simulation, Treatment, Weather,
+};
 
 fn grid<'py, T: numpy::Element>(
     py: Python<'py>,
@@ -299,16 +301,31 @@ fn parse_treatment(kind: &str) -> PyResult<Treatment> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Air and canopy conditions of a weather keyword set.
+struct Air {
+    temperature: f64,
+    relative_humidity: f64,
+    cloud_cover: f64,
+    diurnal: Option<(f64, f64, f64, f64)>,
+    foliar_moisture: f64,
+}
+
 fn make_weather(
     land: &simfire_core::Landscape,
     wind_speed: f64,
     wind_from: f64,
     moisture: Option<PyMoisture>,
-    air_temperature: f64,
-    foliar_moisture: f64,
+    air: Air,
     wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
 ) -> PyResult<Weather> {
+    if !(0.0..=100.0).contains(&air.relative_humidity) {
+        return Err(PyValueError::new_err(
+            "relative_humidity must be in 0..100 (%)",
+        ));
+    }
+    if !(0.0..=1.0).contains(&air.cloud_cover) {
+        return Err(PyValueError::new_err("cloud_cover must be in 0..1"));
+    }
     if !(wind_speed.is_finite() && wind_speed >= 0.0) {
         return Err(PyValueError::new_err(
             "wind_speed must be finite and >= 0 (m/s)",
@@ -330,8 +347,18 @@ fn make_weather(
         wind_speed,
         wind_from,
         moisture: moisture.map_or_else(Moisture::default, |m| m.0),
-        air_temperature,
-        foliar_moisture,
+        air_temperature: air.temperature,
+        relative_humidity: air.relative_humidity,
+        cloud_cover: air.cloud_cover,
+        diurnal: air
+            .diurnal
+            .map(|(temp_min, temp_max, rh_min, rh_max)| DiurnalCycle {
+                temp_min,
+                temp_max,
+                rh_min,
+                rh_max,
+            }),
+        foliar_moisture: air.foliar_moisture,
         wind_grid,
     })
 }
@@ -345,7 +372,7 @@ struct PySimulation(Simulation);
 #[pymethods]
 impl PySimulation {
     #[new]
-    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115))]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         landscape: &PyLandscape,
@@ -353,6 +380,9 @@ impl PySimulation {
         wind_from: f64,
         moisture: Option<PyMoisture>,
         air_temperature: f64,
+        relative_humidity: f64,
+        cloud_cover: f64,
+        diurnal: Option<(f64, f64, f64, f64)>,
         foliar_moisture: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
         wind_limit: bool,
@@ -369,14 +399,27 @@ impl PySimulation {
         ember_spread_deg: f64,
         spot_delay: f64,
         acceleration: f64,
+        moisture_model: bool,
+        latitude: f64,
+        day_of_year: f64,
+        start_hour: f64,
+        moisture_step: f64,
     ) -> PyResult<Self> {
+        if !(moisture_step.is_finite() && moisture_step >= 1.0) {
+            return Err(PyValueError::new_err("moisture_step must be >= 1 minute"));
+        }
         let weather = make_weather(
             &landscape.0,
             wind_speed,
             wind_from,
             moisture,
-            air_temperature,
-            foliar_moisture,
+            Air {
+                temperature: air_temperature,
+                relative_humidity,
+                cloud_cover,
+                diurnal,
+                foliar_moisture,
+            },
             wind_grid,
         )?;
         let config = SimConfig {
@@ -394,6 +437,13 @@ impl PySimulation {
             ember_spread_deg,
             spot_delay,
             acceleration,
+            moisture_model,
+            clock: Clock {
+                latitude,
+                day_of_year,
+                start_hour,
+            },
+            moisture_step,
         };
         Ok(Self(Simulation::new(landscape.0.clone(), weather, config)))
     }
@@ -422,13 +472,17 @@ impl PySimulation {
     }
 
     /// Change the weather now.
-    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, air_temperature=25.0, foliar_moisture=1.0, wind_grid=None))]
+    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None))]
+    #[allow(clippy::too_many_arguments)]
     fn set_weather(
         &mut self,
         wind_speed: f64,
         wind_from: f64,
         moisture: Option<PyMoisture>,
         air_temperature: f64,
+        relative_humidity: f64,
+        cloud_cover: f64,
+        diurnal: Option<(f64, f64, f64, f64)>,
         foliar_moisture: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
     ) -> PyResult<()> {
@@ -437,8 +491,13 @@ impl PySimulation {
             wind_speed,
             wind_from,
             moisture,
-            air_temperature,
-            foliar_moisture,
+            Air {
+                temperature: air_temperature,
+                relative_humidity,
+                cloud_cover,
+                diurnal,
+                foliar_moisture,
+            },
             wind_grid,
         )?;
         self.0.set_weather(w);
@@ -446,7 +505,7 @@ impl PySimulation {
     }
 
     /// Schedule a weather change at absolute time `at` (minutes).
-    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, air_temperature=25.0, foliar_moisture=1.0, wind_grid=None))]
+    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None))]
     #[allow(clippy::too_many_arguments)]
     fn schedule_weather(
         &mut self,
@@ -455,6 +514,9 @@ impl PySimulation {
         wind_from: f64,
         moisture: Option<PyMoisture>,
         air_temperature: f64,
+        relative_humidity: f64,
+        cloud_cover: f64,
+        diurnal: Option<(f64, f64, f64, f64)>,
         foliar_moisture: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
     ) -> PyResult<()> {
@@ -463,8 +525,13 @@ impl PySimulation {
             wind_speed,
             wind_from,
             moisture,
-            air_temperature,
-            foliar_moisture,
+            Air {
+                temperature: air_temperature,
+                relative_humidity,
+                cloud_cover,
+                diurnal,
+                foliar_moisture,
+            },
             wind_grid,
         )?;
         self.0.schedule_weather(at, w);
@@ -559,6 +626,25 @@ impl PySimulation {
     fn crown_state<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<u8>> {
         let l = self.0.landscape();
         grid(py, l.height(), l.width(), self.0.crown_state().to_vec())
+    }
+    /// Dead fuel moisture (fraction) per cell for `size_class` 0 (1-h), 1 (10-h) or
+    /// 2 (100-h): the modeled state with `moisture_model=True`, else the weather's value.
+    #[pyo3(signature = (size_class=0))]
+    fn dead_moisture<'py>(
+        &self,
+        py: Python<'py>,
+        size_class: usize,
+    ) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        if size_class > 2 {
+            return Err(PyValueError::new_err("size_class must be 0, 1 or 2"));
+        }
+        let l = self.0.landscape();
+        Ok(grid(
+            py,
+            l.height(),
+            l.width(),
+            self.0.dead_moisture(size_class),
+        ))
     }
     /// Treatment per cell: 0 none, 1 handline, 2 wetline, 3 retardant, 4 dozer line.
     #[getter]

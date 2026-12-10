@@ -268,5 +268,12 @@ class Scenario:
     # ---- simulation -------------------------------------------------------------------
 
     def simulation(self, **kwargs) -> Simulation:
-        """Create a :class:`Simulation` on this scenario's landscape."""
+        """Create a :class:`Simulation` on this scenario's landscape.
+
+        For georeferenced scenarios the latitude used by the fuel moisture model defaults to
+        the scenario's center.
+        """
+        if "latitude" not in kwargs and self.crs and self.transform:
+            _, south, _, north = self.bounds_lonlat()
+            kwargs["latitude"] = (south + north) / 2
         return Simulation(self.landscape, **kwargs)

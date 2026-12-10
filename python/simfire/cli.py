@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import sys
 import time
 from pathlib import Path
@@ -49,6 +50,24 @@ def _ignition(scn: Scenario, args: argparse.Namespace) -> tuple[int, int]:
     return int(xs[k]), int(ys[k])
 
 
+def _moisture_kwargs(args: argparse.Namespace) -> dict:
+    """Keyword arguments for the dead fuel moisture model, if it is on."""
+    if not args.moisture_model:
+        return {}
+    month, day = (int(v) for v in args.date.split("-"))
+    kw: dict = {
+        "moisture_model": True,
+        "relative_humidity": args.rh,
+        "cloud_cover": args.cloud / 100,
+        "start_hour": args.start_hour,
+        "day_of_year": float(datetime.date(2025, month, day).timetuple().tm_yday),
+    }
+    if args.diurnal:
+        tmin, tmax, rhmin, rhmax = (float(v) for v in args.diurnal.split(","))
+        kw["diurnal"] = (tmin, tmax, rhmin, rhmax)
+    return kw
+
+
 def _run(args: argparse.Namespace) -> int:
     from simfire import viz
 
@@ -63,6 +82,7 @@ def _run(args: argparse.Namespace) -> int:
         acceleration=0.0 if args.no_acceleration else 0.115,
         foliar_moisture=args.foliar_moisture / 100,
         seed=args.seed,
+        **_moisture_kwargs(args),
     )
     x, y = _ignition(scn, args)
     if not sim.ignite(x, y):
@@ -123,6 +143,20 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--no-crown-fire", action="store_true", help="keep fire on the surface")
     r.add_argument("--no-acceleration", action="store_true", help="new fires start at full rate")
     r.add_argument("--foliar-moisture", type=float, default=100.0, help="foliar moisture, %%")
+    r.add_argument(
+        "--moisture-model",
+        action="store_true",
+        help="model dead fuel moisture from weather, sun and terrain (--moisture sets 10/100-h)",
+    )
+    r.add_argument("--rh", type=float, default=20.0, help="relative humidity, %% (moisture model)")
+    r.add_argument("--cloud", type=float, default=0.0, help="cloud cover, %% (moisture model)")
+    r.add_argument(
+        "--diurnal",
+        metavar="TMIN,TMAX,RHMIN,RHMAX",
+        help="daily temperature (°C) and humidity (%%) cycle; overrides --air-temp and --rh",
+    )
+    r.add_argument("--start-hour", type=float, default=13.0, help="local solar time at start")
+    r.add_argument("--date", default="07-15", help="MM-DD of the run (sun position)")
     r.add_argument("--hours", type=float, default=6.0)
     r.add_argument("--frame-minutes", type=float, default=10.0)
     r.add_argument("--scale", type=int, default=2)

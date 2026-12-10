@@ -39,6 +39,12 @@ exploration and reinforcement learning.
   probability, which depends on fine fuel moisture, air temperature and shade. Both models are
   ported from BehavePlus and checked against it. Embers cross rivers and dozer lines. Runs stay
   reproducible from a seed, independent of step size.
+- **Fire acceleration.** New fires build up to their equilibrium rate (Alexander 1985, the
+  FARSITE default), so a fresh spot fire is weaker than the head fire that launched it.
+- **Fuel moisture that follows the day.** With `moisture_model=True` (CLI `--moisture-model`),
+  dead fuels dry and wet per cell with temperature, humidity, the sun on each slope and canopy
+  shade, using NFDRS 1978 timelags ([moisture.rs](crates/simfire-core/src/moisture.rs)). An
+  optional daily cycle makes afternoon runs and night runs behave differently.
 - **Real data in one call.** A client for the LANDFIRE Product Service v2 fetches fuels,
   elevation and canopy for any CONUS bounding box on a native 30 m equal-area grid, then
   caches it.

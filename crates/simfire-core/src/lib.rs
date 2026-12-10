@@ -4,6 +4,7 @@
 //! * [`crown`] - crown fire initiation and spread (Scott & Reinhardt, from USFS behave)
 //! * [`landscape`] - gridded fuels, terrain and canopy
 //! * [`engine`] - event-driven minimum-travel-time fire spread with mitigations
+//! * [`moisture`] - dead fuel moisture from weather, sun and terrain (NFDRS 1978 timelags)
 //! * [`spotting`] - ember spotting distance and firebrand ignition (from USFS behave)
 
 pub mod crown;
@@ -11,6 +12,7 @@ pub mod engine;
 pub mod fuel;
 mod fuel_table;
 pub mod landscape;
+pub mod moisture;
 pub mod procgen;
 mod rng;
 pub mod spotting;
@@ -20,4 +22,5 @@ pub use crown::{Canopy, CrownFire, FireType};
 pub use engine::{BurnState, CrownState, SimConfig, Simulation, Treatment, Weather};
 pub use fuel::{FuelCatalog, FuelModel, Moisture};
 pub use landscape::{Landscape, LandscapeError};
+pub use moisture::{Clock, DiurnalCycle};
 pub use surface::{Fuelbed, Spread};

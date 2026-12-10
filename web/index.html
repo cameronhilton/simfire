@@ -12,6 +12,7 @@
       <select id="scenario" aria-label="Scenario"></select>
       <div class="stats" aria-live="polite">
         <span><b id="stat-time">0:00</b> elapsed</span>
+        <span id="stat-clock-wrap" hidden><b id="stat-clock">13:00</b> local</span>
         <span><b id="stat-area">0</b> ha</span>
         <span><b id="stat-spots">0</b> spot fires</span>
         <span><b id="stat-crown">0</b> crown fire</span>
@@ -76,8 +77,14 @@
               <option>wet</option>
             </select>
           </label>
-          <label>Air temperature <output id="temp-out">25 °C</output>
+          <label><span id="temp-label">Air temperature</span> <output id="temp-out">25 °C</output>
             <input id="temp" type="range" min="0" max="45" value="25" />
+          </label>
+          <label><span id="rh-label">Humidity</span> <output id="rh-out">20%</output>
+            <input id="rh" type="range" min="3" max="90" value="20" />
+          </label>
+          <label class="check" title="Temperature peaks at 15:00 and bottoms out at 06:00, 16 °C cooler; humidity rises by up to 40 points overnight">
+            <input id="diurnal" type="checkbox" /> Daily cycle (sliders set the afternoon)
           </label>
           <label>Foliar moisture <output id="foliar-out">100%</output>
             <input id="foliar" type="range" min="70" max="140" value="100" />
@@ -89,6 +96,24 @@
           <label class="check"><input id="spotting" type="checkbox" checked /> Ember spotting</label>
           <label class="check"><input id="crown" type="checkbox" checked /> Crown fire</label>
           <label class="check"><input id="accel" type="checkbox" checked /> Fire acceleration</label>
+          <label class="check" title="Dead fuels dry and wet with temperature, humidity, sun, slope, aspect and canopy shade. The fuel moisture preset sets the 10-h, 100-h and live fuels.">
+            <input id="moisture-model" type="checkbox" /> Fuel moisture model
+          </label>
+          <div class="row">
+            <label>Start
+              <select id="start-hour"></select>
+            </label>
+            <label>Month
+              <select id="month">
+                <option value="15">Jan</option><option value="46">Feb</option>
+                <option value="74">Mar</option><option value="105">Apr</option>
+                <option value="135">May</option><option value="166">Jun</option>
+                <option value="196" selected>Jul</option><option value="227">Aug</option>
+                <option value="258">Sep</option><option value="288">Oct</option>
+                <option value="319">Nov</option><option value="349">Dec</option>
+              </select>
+            </label>
+          </div>
           <label>Seed <input id="seed" type="number" min="0" value="0" /></label>
         </section>
       </aside>

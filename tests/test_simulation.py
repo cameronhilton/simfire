@@ -169,3 +169,30 @@ def test_crown_fire_in_a_low_canopy_stand():
     assert not surface.crown_state.any()
     assert crown.burned_cells > 2 * surface.burned_cells
     assert crown.fireline_intensity.max() > 10_000
+
+
+def test_fuel_moisture_model_follows_the_day():
+    land = Landscape.procedural(48, 48, seed=3)
+    kw = dict(
+        wind_speed=mph(8),
+        wind_from=270,
+        moisture=Moisture.dry(),
+        diurnal=(12.0, 32.0, 12.0, 65.0),
+        moisture_model=True,
+        start_hour=6.0,
+    )
+    sim = Simulation(land, **kw)
+    dawn = sim.dead_moisture(0)
+    assert dawn.shape == (48, 48) and dawn.dtype == np.float32
+    sim.advance(9 * 60)  # 15:00
+    afternoon = sim.dead_moisture(0)
+    assert afternoon.mean() < 0.6 * dawn.mean()
+    # 10-h fuels start at the scenario value and move slowly.
+    assert abs(float(sim.dead_moisture(1).mean()) - 0.07) < 0.03
+    # Off by default: moisture is the weather's.
+    plain = Simulation(land, moisture=Moisture.dry())
+    assert np.all(plain.dead_moisture(0) == np.float32(0.06))
+    with pytest.raises(ValueError):
+        plain.dead_moisture(3)
+    with pytest.raises(ValueError):
+        Simulation(land, relative_humidity=120.0)

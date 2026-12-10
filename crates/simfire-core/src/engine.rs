@@ -22,6 +22,11 @@
 //! event that lands downwind and may start a new fire there, even across barriers. Every
 //! random draw is keyed by `(seed, cell)`, so a run stays reproducible and independent of
 //! step size.
+//!
+//! With [`SimConfig::moisture_model`] on, dead fuel moisture is a per-cell state that
+//! responds to air temperature, humidity and the sun over each cell's slope (see
+//! [`crate::moisture`]). It is updated on a fixed clock (`moisture_step`) and at weather
+//! changes, so it too is independent of step size.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -33,6 +38,7 @@ use rayon::prelude::*;
 use crate::crown::{Canopy, CrownFire, thomas_flame_length};
 use crate::fuel::{FuelCatalog, Moisture};
 use crate::landscape::Landscape;
+use crate::moisture::{Clock, DiurnalCycle, TIMELAG_MIN, emc_simard, fuel_level, solar_exposure};
 use crate::rng::Rng;
 use crate::spotting::{
     active_crown_max_spot_distance, firebrand_ignition_probability, surface_fire_max_spot_distance,
@@ -47,6 +53,9 @@ const KW_PER_M_PER_BTU_FT_S: f64 = 3.461_306;
 /// Ember landing distances are exponential with this mean, as a fraction of the Albini
 /// maximum spotting distance, truncated at the maximum.
 const EMBER_DISTANCE_SCALE: f64 = 0.25;
+/// Modeled dead fuel moisture is rounded to this (fraction) when choosing a fuelbed, so
+/// cells with nearly equal moisture share one.
+const DEAD_MOISTURE_QUANTUM: f64 = 0.001;
 
 fn catalog() -> &'static FuelCatalog {
     static CATALOG: OnceLock<FuelCatalog> = OnceLock::new();
@@ -90,7 +99,7 @@ const fn opposite(k: usize) -> usize {
 }
 
 /// Fuel model 10 (timber with litter and understory) is Rothermel's (1991) crown fuel.
-const CROWN_FUEL_MODEL: usize = 10;
+const CROWN_FUEL_MODEL: u8 = 10;
 
 /// LANDFIRE "urban/developed" fuel code: on a 30 m grid, single-cell lines of it are roads.
 const NB_URBAN: u8 = 91;
@@ -103,8 +112,16 @@ pub struct Weather {
     /// Meteorological direction the wind blows *from*, degrees clockwise from north.
     pub wind_from: f64,
     pub moisture: Moisture,
-    /// Air temperature, °C (drives firebrand ignition probability).
+    /// Air temperature, °C (drives firebrand ignition probability and, with the moisture
+    /// model on, dead fuel moisture).
     pub air_temperature: f64,
+    /// Relative humidity, % (used by the moisture model).
+    pub relative_humidity: f64,
+    /// Cloud cover fraction, 0-1 (shades fuels in the moisture model).
+    pub cloud_cover: f64,
+    /// A daily temperature and humidity cycle that replaces `air_temperature` and
+    /// `relative_humidity` while this weather is in effect.
+    pub diurnal: Option<DiurnalCycle>,
     /// Foliar moisture content of the canopy, fraction (1.0 = 100%).
     pub foliar_moisture: f64,
     /// Optional per-cell wind (speed m/s, from-direction degrees) overriding the uniform wind.
@@ -118,6 +135,9 @@ impl Default for Weather {
             wind_from: 0.0,
             moisture: Moisture::default(),
             air_temperature: 25.0,
+            relative_humidity: 20.0,
+            cloud_cover: 0.0,
+            diurnal: None,
             foliar_moisture: 1.0,
             wind_grid: None,
         }
@@ -188,6 +208,14 @@ pub struct SimConfig {
     /// Fire acceleration constant, 1/min (Alexander 1985; FARSITE's default for point
     /// sources). 0 makes new fires spread at their equilibrium rate immediately.
     pub acceleration: f64,
+    /// Model dead fuel moisture per cell from weather, sun and terrain instead of holding
+    /// it at the weather's values. The 1-h class starts at its equilibrium; the 10-h and
+    /// 100-h classes start at the weather's values.
+    pub moisture_model: bool,
+    /// Place, date and time of day, for the sun in the moisture model.
+    pub clock: Clock,
+    /// Minutes between moisture model updates.
+    pub moisture_step: f64,
 }
 
 impl Default for SimConfig {
@@ -207,6 +235,9 @@ impl Default for SimConfig {
             ember_spread_deg: 10.0,
             spot_delay: 5.0,
             acceleration: 0.115,
+            moisture_model: false,
+            clock: Clock::default(),
+            moisture_step: 60.0,
         }
     }
 }
@@ -373,8 +404,16 @@ pub struct Simulation {
     schedule: Vec<(f64, Weather)>,
     /// Per-cell wind adjustment factor (static: depends on fuel depth and canopy).
     waf: Vec<f32>,
-    /// Fuelbed per fuel model number under the current moisture.
+    /// Distinct fuelbeds under the current moisture; `bed_of` and `crown_bed_of` index it.
     beds: Vec<Fuelbed>,
+    bed_of: Vec<u32>,
+    crown_bed_of: Vec<u32>,
+    /// Modeled dead fuel moisture (1-h, 10-h, 100-h fractions) per cell; empty unless the
+    /// moisture model is on.
+    dead: Vec<[f32; 3]>,
+    /// Time the moisture state was last brought up to date, and the next scheduled update.
+    moisture_time: f64,
+    next_moisture: f64,
     spread: Vec<CellSpread>,
     treatment: Vec<u8>,
     /// Effective width (m) of each barrier cell; 0 where fire can enter the cell.
@@ -426,6 +465,11 @@ impl Simulation {
             schedule: Vec::new(),
             waf,
             beds: Vec::new(),
+            bed_of: Vec::new(),
+            crown_bed_of: Vec::new(),
+            dead: Vec::new(),
+            moisture_time: 0.0,
+            next_moisture: f64::INFINITY,
             spread: vec![CellSpread::default(); n],
             treatment: vec![0; n],
             barrier_width: vec![0.0; n],
@@ -446,6 +490,9 @@ impl Simulation {
             burned_cells: 0,
         };
         sim.barrier_width = (0..n).map(|i| sim.compute_barrier_width(i)).collect();
+        if sim.config.moisture_model {
+            sim.init_moisture();
+        }
         sim.recompute_all_spread();
         sim
     }
@@ -512,6 +559,39 @@ impl Simulation {
                 .all(|e| self.arrival[e.cell as usize].is_finite())
     }
 
+    /// Dead fuel moisture (fraction) per cell for class 0 (1-h), 1 (10-h) or 2 (100-h): the
+    /// modeled state with the moisture model on, otherwise the weather's value.
+    pub fn dead_moisture(&self, class: usize) -> Vec<f32> {
+        let class = class.min(2);
+        if self.dead.is_empty() {
+            let m = &self.weather.moisture;
+            let v = [m.dead_1h, m.dead_10h, m.dead_100h][class] as f32;
+            vec![v; self.land.len()]
+        } else {
+            self.dead.iter().map(|d| d[class]).collect()
+        }
+    }
+
+    /// Dead fuel moisture (fraction) of one cell; see [`Self::dead_moisture`].
+    pub fn dead_moisture_at(&self, i: usize, class: usize) -> f64 {
+        let class = class.min(2);
+        match self.dead.get(i) {
+            Some(d) => d[class] as f64,
+            None => {
+                let m = &self.weather.moisture;
+                [m.dead_1h, m.dead_10h, m.dead_100h][class]
+            }
+        }
+    }
+
+    /// Air temperature (°C) and relative humidity (%) at time `t` under the current weather.
+    pub fn air_at(&self, t: f64) -> (f64, f64) {
+        match &self.weather.diurnal {
+            Some(c) => c.at(self.config.clock.at(t).1),
+            None => (self.weather.air_temperature, self.weather.relative_humidity),
+        }
+    }
+
     /// Head fire rate of spread (m/min) under current conditions, per cell, including
     /// torching and crowning.
     pub fn rate_of_spread(&self) -> Vec<f32> {
@@ -544,6 +624,8 @@ impl Simulation {
 
     /// Change weather immediately.
     pub fn set_weather(&mut self, weather: Weather) {
+        // Dead fuels dried (or wetted) under the old weather up to now.
+        self.update_moisture(self.now);
         self.weather = weather;
         let old = self.spread.clone();
         self.recompute_all_spread();
@@ -629,6 +711,7 @@ impl Simulation {
                 }
             };
             let next_ember = self.embers.peek().map_or(f64::INFINITY, |e| e.time);
+            let next_weather = next_weather.min(self.next_moisture);
             if next_event <= target && next_event <= next_weather && next_event <= next_ember {
                 let e = self.heap.pop().expect("peeked");
                 let src = self.source[e.cell as usize];
@@ -641,9 +724,21 @@ impl Simulation {
                 let e = self.embers.pop().expect("peeked");
                 self.land_ember(e);
             } else if next_weather <= target {
-                let (t, w) = self.schedule.remove(0);
-                self.now = self.now.max(t);
-                self.set_weather(w);
+                if self
+                    .schedule
+                    .first()
+                    .is_some_and(|(t, _)| *t <= next_weather)
+                {
+                    let (t, w) = self.schedule.remove(0);
+                    self.now = self.now.max(t);
+                    self.set_weather(w);
+                } else {
+                    self.now = self.now.max(next_weather);
+                    self.update_moisture(next_weather);
+                    let old = self.spread.clone();
+                    self.recompute_all_spread();
+                    self.rebuild_frontier(&|i| old[i]);
+                }
             } else {
                 break;
             }
@@ -679,14 +774,14 @@ impl Simulation {
 
     fn cell_spread(&self, i: usize) -> CellSpread {
         let land = &self.land;
-        let Some(fm) = catalog().get(land.fuel[i]) else {
+        let Some(_) = catalog().get(land.fuel[i]) else {
             return CellSpread::default();
         };
         let treat = self.treatment[i];
         if Treatment::from_u8(treat).is_some_and(Treatment::is_line) {
             return CellSpread::default();
         }
-        let bed = &self.beds[fm.number as usize];
+        let bed = &self.beds[self.bed_of[i] as usize];
         if !bed.is_burnable() {
             return CellSpread::default();
         }
@@ -721,7 +816,7 @@ impl Simulation {
             let c = CrownFire::new(
                 bed,
                 &s,
-                &self.beds[CROWN_FUEL_MODEL],
+                &self.beds[self.crown_bed_of[i] as usize],
                 self.waf[i] as f64,
                 speed * FTPM_PER_MPS,
                 heading,
@@ -897,10 +992,14 @@ impl Simulation {
         if self.arrival[c].is_finite() || self.spread[c].ros <= 0.0 {
             return;
         }
+        let dead_1h = self
+            .dead
+            .get(c)
+            .map_or(self.weather.moisture.dead_1h, |d| d[0] as f64);
         let p = firebrand_ignition_probability(
-            self.weather.air_temperature,
+            self.air_at(e.time).0,
             self.land.canopy_cover[c] as f64,
-            self.weather.moisture.dead_1h,
+            dead_1h,
         ) * self.treatment_factor(c);
         let mut rng = Rng::keyed(self.config.seed, c as u64, 1 + e.stamp as u64);
         if rng.uniform() < p {
@@ -909,16 +1008,117 @@ impl Simulation {
         }
     }
 
-    fn recompute_all_spread(&mut self) {
-        // Fuelbed depends only on (fuel model, moisture): compute it once per model.
+    /// Start the moisture model: 1-h fuels at their equilibrium now, slower fuels at the
+    /// weather's values.
+    fn init_moisture(&mut self) {
         let m = self.weather.moisture;
-        self.beds = (0..=255u8)
-            .map(|f| {
-                catalog()
-                    .get(f)
-                    .map_or_else(Fuelbed::default, |fm| Fuelbed::new(fm, &m))
+        let (sun, (t, rh)) = (self.config.clock.sun(self.now), self.air_at(self.now));
+        self.dead = (0..self.land.len())
+            .map(|i| {
+                let (tf, hf) = fuel_level(t, rh, self.exposure(i, sun));
+                [
+                    emc_simard(tf, hf) as f32,
+                    m.dead_10h as f32,
+                    m.dead_100h as f32,
+                ]
             })
             .collect();
+        self.moisture_time = self.now;
+        self.next_moisture = self.now + self.config.moisture_step.max(1.0);
+    }
+
+    /// Solar exposure of cell `i`'s fuels with the sun at `sun`.
+    fn exposure(&self, i: usize, sun: (f64, f64)) -> f64 {
+        solar_exposure(
+            sun,
+            self.land.tan_slope[i] as f64,
+            self.land.upslope[i] as f64,
+            self.weather.cloud_cover,
+            self.land.canopy_cover[i] as f64,
+        )
+    }
+
+    /// Bring the moisture state up to time `to` under the current weather, using the
+    /// conditions at the middle of the interval. Moves the update clock past `to`.
+    fn update_moisture(&mut self, to: f64) {
+        if self.dead.is_empty() || to <= self.moisture_time {
+            return;
+        }
+        let dt = to - self.moisture_time;
+        let mid = self.moisture_time + 0.5 * dt;
+        let (sun, (t, rh)) = (self.config.clock.sun(mid), self.air_at(mid));
+        let decay = TIMELAG_MIN.map(|tau| (-dt / tau).exp());
+        let n = self.dead.len();
+        for i in 0..n {
+            let (tf, hf) = fuel_level(t, rh, self.exposure(i, sun));
+            let e = emc_simard(tf, hf);
+            let d = &mut self.dead[i];
+            for k in 0..3 {
+                d[k] = (e + (d[k] as f64 - e) * decay[k]) as f32;
+            }
+        }
+        self.moisture_time = to;
+        let step = self.config.moisture_step.max(1.0);
+        while self.next_moisture <= to {
+            self.next_moisture += step;
+        }
+    }
+
+    /// Dead moisture of cell `i` as used for its fuelbed.
+    #[inline]
+    fn cell_dead(&self, i: usize) -> [f64; 3] {
+        match self.dead.get(i) {
+            Some(d) => {
+                d.map(|m| (m as f64 / DEAD_MOISTURE_QUANTUM).round() * DEAD_MOISTURE_QUANTUM)
+            }
+            None => {
+                let m = &self.weather.moisture;
+                [m.dead_1h, m.dead_10h, m.dead_100h]
+            }
+        }
+    }
+
+    fn recompute_all_spread(&mut self) {
+        // A fuelbed depends only on (fuel model, moisture): build each distinct one once.
+        // Indices are assigned in cell order, so the result is deterministic.
+        let w = self.weather.moisture;
+        let n = self.land.len();
+        let mut index: HashMap<(u8, [u64; 3]), u32> = HashMap::new();
+        let mut specs: Vec<(u8, Moisture)> = Vec::new();
+        let mut intern = |f: u8, d: [f64; 3]| -> u32 {
+            *index.entry((f, d.map(f64::to_bits))).or_insert_with(|| {
+                specs.push((
+                    f,
+                    Moisture::new(d[0], d[1], d[2], w.live_herb, w.live_woody),
+                ));
+                (specs.len() - 1) as u32
+            })
+        };
+        let mut bed_of = vec![u32::MAX; n];
+        let mut crown_bed_of = vec![u32::MAX; n];
+        for i in 0..n {
+            let f = self.land.fuel[i];
+            if catalog().get(f).is_none() {
+                continue;
+            }
+            let d = self.cell_dead(i);
+            bed_of[i] = intern(f, d);
+            if self.config.crown_fire {
+                crown_bed_of[i] = intern(CROWN_FUEL_MODEL, d);
+            }
+        }
+        let build = |(f, m): &(u8, Moisture)| {
+            catalog()
+                .get(*f)
+                .map_or_else(Fuelbed::default, |fm| Fuelbed::new(fm, m))
+        };
+        #[cfg(feature = "parallel")]
+        let beds = specs.par_iter().map(build).collect();
+        #[cfg(not(feature = "parallel"))]
+        let beds = specs.iter().map(build).collect();
+        self.beds = beds;
+        self.bed_of = bed_of;
+        self.crown_bed_of = crown_bed_of;
         let n = self.land.len();
         let this = &*self;
         #[cfg(feature = "parallel")]

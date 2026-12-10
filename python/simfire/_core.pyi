@@ -65,6 +65,8 @@ class Landscape:
     aspect: npt.NDArray[np.float32]
 
 WindGrid = tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]
+# Daily cycle: (temp_min °C, temp_max °C, rh_min %, rh_max %).
+Diurnal = tuple[float, float, float, float]
 
 class Simulation:
     def __init__(
@@ -75,6 +77,9 @@ class Simulation:
         wind_from: float = 0.0,
         moisture: Moisture | None = None,
         air_temperature: float = 25.0,
+        relative_humidity: float = 20.0,
+        cloud_cover: float = 0.0,
+        diurnal: Diurnal | None = None,
         foliar_moisture: float = 1.0,
         wind_grid: WindGrid | None = None,
         wind_limit: bool = False,
@@ -91,6 +96,11 @@ class Simulation:
         ember_spread_deg: float = 10.0,
         spot_delay: float = 5.0,
         acceleration: float = 0.115,
+        moisture_model: bool = False,
+        latitude: float = 37.0,
+        day_of_year: float = 196.0,
+        start_hour: float = 13.0,
+        moisture_step: float = 60.0,
     ) -> None: ...
     def ignite(self, x: int, y: int) -> bool: ...
     def advance(self, minutes: float) -> None: ...
@@ -101,6 +111,9 @@ class Simulation:
         wind_from: float,
         moisture: Moisture | None = None,
         air_temperature: float = 25.0,
+        relative_humidity: float = 20.0,
+        cloud_cover: float = 0.0,
+        diurnal: Diurnal | None = None,
         foliar_moisture: float = 1.0,
         wind_grid: WindGrid | None = None,
     ) -> None: ...
@@ -112,11 +125,15 @@ class Simulation:
         wind_from: float,
         moisture: Moisture | None = None,
         air_temperature: float = 25.0,
+        relative_humidity: float = 20.0,
+        cloud_cover: float = 0.0,
+        diurnal: Diurnal | None = None,
         foliar_moisture: float = 1.0,
         wind_grid: WindGrid | None = None,
     ) -> None: ...
     def apply_treatment(self, cells: list[tuple[int, int]], kind: str) -> None: ...
     def copy(self) -> Simulation: ...
+    def dead_moisture(self, size_class: int = 0) -> npt.NDArray[np.float32]: ...
     landscape: Landscape
     time: float
     burned_cells: int

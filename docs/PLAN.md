@@ -12,6 +12,8 @@ _Review date: 2026-12-09. Repos reviewed: `simfire` @ 04905b1 (last commit Nov 2
 | 1: Rust engine | **Done (MVP)** | Behave parity on 12,720 surface-fire cases; MTT spread with 24-offset stencil; barrier breaching (Wilson 1988); weather schedule; `copy()` for counterfactuals. 512² at ~0.06 ms/step (~2,200× v2) |
 | 5a: Ember spotting | **Done** | Albini surface-fire and active-crown max spot distance + Schroeder ignition probability, parity with behave on 360 cases; seeded, step-size invariant. `ember_rate` 0.005/MW/m is a rough calibration (Julian 25 mph very dry: 2.5–6.5k ha in 8 h vs 0.7k without spotting), not yet fitted to observed fires |
 | 5b: Crown fire | **Done** | Scott & Reinhardt (Van Wagner initiation, Rothermel 1991 crown ROS, CFB), parity with behave on 2,016 cases; per-direction torching/crowning; LANDFIRE CBH/CBD in scenario bundles (format 2). Julian 25 mph very dry: 8.6k ha in 8 h vs 2.5k surface-only |
+| 5c: Fire acceleration | **Done** | Alexander (1985) `R = R_eq(1 - e^(-aτ))`, a = 0.115/min (FARSITE point-source default), τ from each fire's ignition or spot landing; edge times integrate the accelerating rate exactly; intensity and flame length scale with it. Julian 4 h: 1.7k ha vs 4.6k without |
+| 5d: Dead fuel moisture | **Done (opt-in)** | `moisture_model=True`: per-cell 1/10/100-h moisture relaxes toward Simard (1968) EMC at the fuel surface, with NFDRS 1978 sun conditioning scaled by solar incidence on each cell's slope and aspect, cloud and canopy shade; optional daily temperature/RH cycle; hourly updates on a fixed clock (step-size invariant). Julian 8 h from 13:00: 8.7k ha vs 4.5k from 01:00. Not Nelson (2000): the reference implementation (NFDRS4 `deadfuelmoisture.cpp`) is GPL-2.0, incompatible with this Apache-2.0 repo. A clean-room port from the paper is still open. No rain yet |
 | 2: Data pipeline | **Done (MVP)** | LANDFIRE LFPS v2 client (`simfire fetch`), cached scenario bundles, procedural terrain, PNG/GIF/WebP render, `simfire run` CLI |
 | 3: Web viewer | **Done (MVP)** | `crates/simfire-wasm` (C-ABI, ~180 KB, no imports) + `web/` (vanilla JS): ignite, dozer/hand/wet lines, retardant, live wind and moisture, snapshot/restore, hover readout, LANDFIRE bundles via `simfire export-web`. Results match native bit-for-bit (Julian 8 h: 8,640.81 ha). No basemap yet |
 | 4: RL | Not started | |
@@ -19,7 +21,7 @@ _Review date: 2026-12-09. Repos reviewed: `simfire` @ 04905b1 (last commit Nov 2
 
 Comparator scan and ranked improvement ideas: [IDEAS.md](IDEAS.md).
 
-Known gaps in the current engine: torching trees spot with the surface model (behave's torching-tree model needs species and DBH), foliar moisture is one value per weather period, spotting distance ignores terrain (behave's mountain correction), procgen is single-threaded, `is_extinguished` ignores scheduled weather, and wetline/retardant don't decay.
+Known gaps in the current engine: torching trees spot with the surface model (behave's torching-tree model needs species and DBH), foliar moisture is one value per weather period, spotting distance ignores terrain (behave's mountain correction), procgen is single-threaded, `is_extinguished` ignores scheduled weather, wetline/retardant don't decay, the moisture model has no rain and measures aspect from grid north (LANDFIRE's Albers grid is rotated a few degrees from true north).
 
 ---
 

@@ -97,24 +97,63 @@ export class Landscape {
   }
 }
 
-/** Weather: { windMph, windFrom, moisture: [5], airTemp °C, foliar fraction }. */
+/**
+ * Weather: { windMph, windFrom, moisture: [5], airTemp °C, foliar fraction, rh %, cloud
+ * fraction, diurnal: null | { tMin, tMax, rhMin, rhMax } }.
+ * Packed as the f64 record the C ABI expects (make_weather in crates/simfire-wasm).
+ */
+function weatherRecord(w) {
+  const d = w.diurnal;
+  return new Float64Array([
+    w.windMph * 0.44704,
+    w.windFrom,
+    ...w.moisture,
+    w.airTemp,
+    w.foliar,
+    w.rh ?? 20,
+    w.cloud ?? 0,
+    d ? 1 : 0,
+    d?.tMin ?? 0,
+    d?.tMax ?? 0,
+    d?.rhMin ?? 0,
+    d?.rhMax ?? 0,
+  ]);
+}
+
 export class Simulation {
-  constructor(engine, landscape, weather, { spotting = true, crownFire = true, acceleration = true, seed = 0 } = {}) {
+  /**
+   * Options: spotting, crownFire, acceleration, seed, and the fuel moisture model with
+   * the clock that places the sun (latitude °N, dayOfYear, startHour local solar time).
+   */
+  constructor(
+    engine,
+    landscape,
+    weather,
+    {
+      spotting = true,
+      crownFire = true,
+      acceleration = true,
+      seed = 0,
+      moistureModel = false,
+      latitude = 37,
+      dayOfYear = 196,
+      startHour = 13,
+    } = {},
+  ) {
     this.engine = engine;
     this.landscape = landscape;
-    const m = new Float64Array(weather.moisture);
-    this.handle = engine.withBuffer(m, (mp) =>
+    this.handle = engine.withBuffer(weatherRecord(weather), (wp) =>
       engine.x.sim_new(
         landscape.handle,
-        weather.windMph * 0.44704,
-        weather.windFrom,
-        mp,
-        weather.airTemp,
-        weather.foliar,
+        wp,
         spotting ? 1 : 0,
         crownFire ? 1 : 0,
         seed >>> 0,
         acceleration ? 0.115 : 0,
+        moistureModel ? 1 : 0,
+        latitude,
+        dayOfYear,
+        startHour,
       ),
     );
   }
@@ -136,9 +175,7 @@ export class Simulation {
 
   setWeather(w) {
     const e = this.engine;
-    e.withBuffer(new Float64Array(w.moisture), (mp) =>
-      e.x.sim_set_weather(this.handle, w.windMph * 0.44704, w.windFrom, mp, w.airTemp, w.foliar),
-    );
+    e.withBuffer(weatherRecord(w), (wp) => e.x.sim_set_weather(this.handle, wp));
   }
 
   ignite(x, y) {
@@ -180,14 +217,14 @@ export class Simulation {
 
   cellInfo(cx, cy) {
     const e = this.engine;
-    const ptr = e.x.alloc(80);
+    const ptr = e.x.alloc(88);
     try {
       e.x.sim_cell_info(this.handle, cx, cy, ptr);
-      const v = new Float64Array(e.x.memory.buffer, ptr, 10);
-      const [fuel, elevation, slope, cover, cbh, arrival, flame, intensity, crown, treatment] = v;
-      return { fuel, elevation, slope, cover, cbh, arrival, flame, intensity, crown, treatment };
+      const v = new Float64Array(e.x.memory.buffer, ptr, 11);
+      const [fuel, elevation, slope, cover, cbh, arrival, flame, intensity, crown, treatment, m1] = v;
+      return { fuel, elevation, slope, cover, cbh, arrival, flame, intensity, crown, treatment, m1 };
     } finally {
-      e.x.dealloc(ptr, 80);
+      e.x.dealloc(ptr, 88);
     }
   }
 }

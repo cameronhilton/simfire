@@ -9,7 +9,10 @@
 use std::sync::Arc;
 
 use simfire_core::procgen::{ProcgenParams, generate};
-use simfire_core::{FuelCatalog, Landscape, Moisture, SimConfig, Simulation, Treatment, Weather};
+use simfire_core::{
+    Clock, DiurnalCycle, FuelCatalog, Landscape, Moisture, SimConfig, Simulation, Treatment,
+    Weather,
+};
 
 // ---- memory ---------------------------------------------------------------------------
 
@@ -137,60 +140,66 @@ pub unsafe extern "C" fn fuel_label(number: u32, out: *mut u8, cap: usize) -> us
 
 // ---- simulations ----------------------------------------------------------------------
 
+/// Number of f64 values in a weather record; see [`make_weather`].
+pub const WEATHER_LEN: usize = 16;
+
+/// `config` options: spotting, crown fire, moisture model are 0/1; the clock places the
+/// sun for the moisture model.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn sim_new(
     land: *const Land,
-    wind_speed: f64,
-    wind_from: f64,
-    moisture: *const f64,
-    air_temperature: f64,
-    foliar_moisture: f64,
+    weather: *const f64,
     spotting: u32,
     crown_fire: u32,
     seed: u32,
     acceleration: f64,
+    moisture_model: u32,
+    latitude: f64,
+    day_of_year: f64,
+    start_hour: f64,
 ) -> *mut Simulation {
-    let weather = unsafe {
-        make_weather(
-            wind_speed,
-            wind_from,
-            moisture,
-            air_temperature,
-            foliar_moisture,
-        )
-    };
+    let weather = unsafe { make_weather(weather) };
     let config = SimConfig {
         spotting: spotting != 0,
         crown_fire: crown_fire != 0,
         seed: seed as u64,
         acceleration: acceleration.max(0.0),
+        moisture_model: moisture_model != 0,
+        clock: Clock {
+            latitude,
+            day_of_year,
+            start_hour,
+        },
         ..Default::default()
     };
     let land = unsafe { (*land).0.clone() };
     Box::into_raw(Box::new(Simulation::new(land, weather, config)))
 }
 
-/// `moisture` points at 5 fractions: 1-h, 10-h, 100-h dead, live herb, live woody.
-unsafe fn make_weather(
-    wind_speed: f64,
-    wind_from: f64,
-    moisture: *const f64,
-    air_temperature: f64,
-    foliar_moisture: f64,
-) -> Weather {
-    let m = unsafe { slice(moisture, 5) };
-    let moisture = if m.len() == 5 {
-        Moisture::new(m[0], m[1], m[2], m[3], m[4])
-    } else {
-        Moisture::DRY
-    };
+/// A weather record is [`WEATHER_LEN`] f64 values: wind speed m/s, wind from degrees,
+/// 5 moisture fractions (1-h, 10-h, 100-h dead, live herb, live woody), air temperature
+/// °C, foliar moisture fraction, relative humidity %, cloud cover fraction, then a daily
+/// cycle flag (0/1) and its temp min, temp max (°C), RH min, RH max (%).
+unsafe fn make_weather(w: *const f64) -> Weather {
+    let w = unsafe { slice(w, WEATHER_LEN) };
+    if w.len() != WEATHER_LEN {
+        return Weather::default();
+    }
     Weather {
-        wind_speed: wind_speed.max(0.0),
-        wind_from,
-        moisture,
-        air_temperature,
-        foliar_moisture,
+        wind_speed: w[0].max(0.0),
+        wind_from: w[1],
+        moisture: Moisture::new(w[2], w[3], w[4], w[5], w[6]),
+        air_temperature: w[7],
+        foliar_moisture: w[8],
+        relative_humidity: w[9].clamp(0.0, 100.0),
+        cloud_cover: w[10].clamp(0.0, 1.0),
+        diurnal: (w[11] != 0.0).then_some(DiurnalCycle {
+            temp_min: w[12],
+            temp_max: w[13],
+            rh_min: w[14].clamp(0.0, 100.0),
+            rh_max: w[15].clamp(0.0, 100.0),
+        }),
         wind_grid: None,
     }
 }
@@ -208,24 +217,10 @@ pub unsafe extern "C" fn sim_clone(sim: *const Simulation) -> *mut Simulation {
     Box::into_raw(Box::new(unsafe { (*sim).clone() }))
 }
 
+/// Change the weather now; `weather` is a record as for [`sim_new`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_set_weather(
-    sim: *mut Simulation,
-    wind_speed: f64,
-    wind_from: f64,
-    moisture: *const f64,
-    air_temperature: f64,
-    foliar_moisture: f64,
-) {
-    let w = unsafe {
-        make_weather(
-            wind_speed,
-            wind_from,
-            moisture,
-            air_temperature,
-            foliar_moisture,
-        )
-    };
+pub unsafe extern "C" fn sim_set_weather(sim: *mut Simulation, weather: *const f64) {
+    let w = unsafe { make_weather(weather) };
     unsafe { (*sim).set_weather(w) };
 }
 
@@ -288,9 +283,9 @@ pub unsafe extern "C" fn sim_crown_cells(sim: *const Simulation, state: u32) -> 
         .count() as u32
 }
 
-/// Writes 10 values describing cell (x, y) into `out`: fuel model, elevation m, slope
+/// Writes 11 values describing cell (x, y) into `out`: fuel model, elevation m, slope
 /// degrees, canopy cover, canopy base height m, arrival min (inf if unburned), flame
-/// length m, fireline intensity kW/m, crown state, treatment.
+/// length m, fireline intensity kW/m, crown state, treatment, 1-h dead fuel moisture.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_cell_info(sim: *const Simulation, x: u32, y: u32, out: *mut f64) {
     let sim = unsafe { &*sim };
@@ -310,6 +305,7 @@ pub unsafe extern "C" fn sim_cell_info(sim: *const Simulation, x: u32, y: u32, o
         sim.fireline_intensity()[i] as f64,
         sim.crown_state()[i] as f64,
         sim.treatment()[i] as f64,
+        sim.dead_moisture_at(i, 0),
     ];
     unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len()) };
 }
@@ -496,8 +492,11 @@ mod tests {
         unsafe {
             let land = landscape_procedural(64, 48, 1, 600.0);
             assert_eq!((landscape_width(land), landscape_height(land)), (64, 48));
-            let m = [0.06, 0.07, 0.08, 0.6, 0.9];
-            let sim = sim_new(land, 5.0, 270.0, m.as_ptr(), 25.0, 1.0, 1, 1, 0, 0.115);
+            let w: [f64; WEATHER_LEN] = [
+                5.0, 270.0, 0.06, 0.07, 0.08, 0.6, 0.9, 25.0, 1.0, 20.0, 0.0, 1.0, 12.0, 32.0,
+                12.0, 60.0,
+            ];
+            let sim = sim_new(land, w.as_ptr(), 1, 1, 0, 0.115, 1, 37.0, 196.0, 13.0);
             let r = renderer_new(land);
             // Find a burnable cell near the middle and burn for an hour.
             let lit = (20..44).any(|x| sim_ignite(sim, x, 24) == 1);
@@ -507,9 +506,12 @@ mod tests {
             let branch = sim_clone(sim);
             let line: Vec<u32> = (0..48).flat_map(|y| [50, y]).collect();
             sim_apply_treatment(branch, line.as_ptr(), 48, 4);
-            let mut info = [0.0; 10];
+            let mut info = [0.0; 11];
             sim_cell_info(branch, 50, 10, info.as_mut_ptr());
             assert_eq!(info[9], 4.0);
+            // Modeled 1-h moisture at 14:00 with a 12% afternoon low is a few percent.
+            assert!(info[10] > 0.01 && info[10] < 0.08, "{}", info[10]);
+            sim_set_weather(branch, w.as_ptr());
             let frame = std::slice::from_raw_parts(renderer_draw(r, sim, 45.0), 64 * 48 * 4);
             assert!(frame.chunks(4).all(|p| p[3] == 255));
             let mut buf = [0u8; 64];
