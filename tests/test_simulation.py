@@ -196,3 +196,28 @@ def test_fuel_moisture_model_follows_the_day():
         plain.dead_moisture(3)
     with pytest.raises(ValueError):
         Simulation(land, relative_humidity=120.0)
+
+
+@pytest.mark.parametrize("fuel", [102, 145])  # GR2 grass, SH5 brush
+def test_results_converge_across_cell_sizes(fuel):
+    # The same fire on 30, 10 and 5 m grids: burned area agrees within 3% and the head fire
+    # matches ROS x t within one cell, so finer grids are a valid choice, not a new model.
+    areas = []
+    for cs in (30.0, 10.0, 5.0):
+        n = int(2400 / cs)
+        land = Landscape(np.full((n, n), fuel, np.uint8), np.full((n, n), 100, np.float32), cs)
+        sim = Simulation(
+            land,
+            wind_speed=4.0,
+            wind_from=270,
+            moisture=Moisture.dry(),
+            spotting=False,
+            acceleration=0.0,
+        )
+        cx, cy = n // 5, n // 2
+        sim.ignite(cx, cy)
+        sim.advance(45)
+        head = (np.nonzero(np.isfinite(sim.arrival[cy]))[0].max() - cx) * cs
+        assert abs(head - sim.rate_of_spread[cy, cx] * 45) <= cs
+        areas.append(sim.burned_area_ha)
+    assert max(areas) / min(areas) < 1.03, areas
