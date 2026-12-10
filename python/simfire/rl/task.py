@@ -36,6 +36,7 @@ not calibrated.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -45,6 +46,17 @@ from simfire._core import Landscape, Moisture, Simulation
 MOVES = np.array([(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, 0)])
 N_MOVES = len(MOVES)
 STAY = 8
+
+
+@lru_cache
+def _shield_offsets(walk: int) -> np.ndarray:
+    """(8, walk + 1, 2) cells a move may cross: its path, and the east/west cell a diagonal
+    dig builds."""
+    out = np.zeros((STAY, walk + 1, 2), np.int64)
+    for k, (dx, dy) in enumerate(MOVES[:STAY]):
+        out[k, :walk] = [(dx * j, dy * j) for j in range(1, walk + 1)]
+        out[k, walk] = (dx, 0)
+    return out
 
 
 @dataclass(frozen=True)
@@ -297,15 +309,13 @@ class FireTask:
         east/west cell a diagonal dig builds) is burning. Staying is always allowed.
         """
         c = self.config
-        burning = self.sim.burn_state == 1
-        x, y = self.positions[agent]
+        cells = _shield_offsets(c.walk_cells) + self.positions[agent]
+        cx, cy = cells[..., 0], cells[..., 1]
+        inside = (cx >= 0) & (cx < c.size) & (cy >= 0) & (cy < c.size)
+        hit = np.zeros(inside.shape, bool)
+        hit[inside] = self.sim.burn_state[cy[inside], cx[inside]] == 1
         ok = np.ones(len(MOVES), bool)
-        for k, (dx, dy) in enumerate(MOVES[:STAY]):
-            cells = [(x + dx * j, y + dy * j) for j in range(1, c.walk_cells + 1)]
-            cells.append((x + dx, y))
-            ok[k] = not any(
-                0 <= cx < c.size and 0 <= cy < c.size and burning[cy, cx] for cx, cy in cells
-            )
+        ok[:STAY] = ~hit.any(1)
         return ok
 
     # ---- observation -----------------------------------------------------------------

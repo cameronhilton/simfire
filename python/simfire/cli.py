@@ -238,12 +238,11 @@ def _rl_bench(args: argparse.Namespace) -> int:
 
 
 def _rl_train(args: argparse.Namespace) -> int:
-    import json
-
-    from simfire.rl import TaskConfig
-    from simfire.rl.ppo import PPOConfig, PPOPolicy, save, train
+    from simfire.rl import PerimeterPolicy, TaskConfig
+    from simfire.rl.ppo import NetConfig, PPOConfig, PPOPolicy, dagger, save, train
 
     task = TaskConfig(size=args.size, resource=args.resource, n_agents=args.agents)
+    net_cfg = NetConfig() if args.arch == "resnet" else NetConfig(arch="cnn", zooms=(1,))
     cfg = PPOConfig(
         total_steps=args.steps,
         n_envs=args.envs,
@@ -252,14 +251,36 @@ def _rl_train(args: argparse.Namespace) -> int:
         lr=args.lr,
         entropy=args.entropy,
         shield=not args.no_shield,
+        target_kl=args.target_kl or None,
+        eval_every=args.eval_every,
+        net=net_cfg,
     )
-    init = PPOPolicy.load(args.init).net if args.init else None
-    net, history = train(task, cfg, net=init)
     out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    save(net, out, task, history)
-    out.with_suffix(".json").write_text(json.dumps(history))
-    print(f"saved {out}")
+    if args.init:
+        init = PPOPolicy.load(args.init).net
+    elif args.warm_start == "dagger":
+        init = dagger(
+            PerimeterPolicy(),
+            task,
+            net_config=net_cfg,
+            demo_episodes=args.demo_episodes,
+            rounds=args.dagger_rounds,
+            seed=args.seed,
+            device=args.device,
+        )
+        save(init, out.with_suffix(".dagger.pt"), task, [])
+    else:
+        init = None
+    if not args.steps:  # imitation only
+        if init is None:
+            raise SystemExit("--steps 0 needs --warm-start dagger or --init")
+        save(init, out, task, [])
+        print(f"saved {out}")
+        return 0
+    logdir = args.logdir or f"logs/tb/{out.stem}"
+    train(task, cfg, net=init, out=out, logdir=logdir)
+    best = out.with_suffix(".best.pt")
+    print(f"saved {out} and {best} (best on validation seeds); TensorBoard logs in {logdir}")
     return 0
 
 
@@ -379,6 +400,18 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--lr", type=float, default=3e-4)
     t.add_argument("--entropy", type=float, default=0.01, help="entropy bonus coefficient")
     t.add_argument("--no-shield", action="store_true", help="allow moves into flames")
+    t.add_argument("--arch", choices=["resnet", "cnn"], default="resnet")
+    t.add_argument(
+        "--warm-start",
+        choices=["dagger", "none"],
+        default="dagger",
+        help="imitate the direct-attack planner (BC + DAgger) before PPO",
+    )
+    t.add_argument("--demo-episodes", type=int, default=250)
+    t.add_argument("--dagger-rounds", type=int, default=4)
+    t.add_argument("--target-kl", type=float, default=0.03, help="0 disables KL early stop")
+    t.add_argument("--eval-every", type=int, default=25, help="iterations between validations")
+    t.add_argument("--logdir", help="TensorBoard directory (default: logs/tb/<out stem>)")
     t.add_argument("--out", default="out/ppo/dozer.pt")
     t.set_defaults(func=_rl_train)
 

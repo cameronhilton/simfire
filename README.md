@@ -140,6 +140,27 @@ episodes on 64² cells:
 | forecast contour | 30.6 | 13.2 | 0 / 6 |
 | min cut + replanning (MPC) | 78.6 | 37.2 | 0 |
 
+`simfire rl-train` follows a standard recipe:
+
+1. Behavior-clone the direct-attack planner.
+2. Run DAgger rounds.
+3. Fine-tune with PPO, using GAE, KL early stopping, and a safety shield that masks moves into flames.
+
+The network is a small IMPALA-style residual CNN with GroupNorm, SiLU and coordinate channels. It looks at two egocentric views of the map: one at full resolution and one coarse view that shows the whole fire.
+
+During training, the greedy policy is scored on held-out validation seeds. The best checkpoint is saved as `<out>.best.pt`, and all statistics go to TensorBoard (`tensorboard --logdir logs/tb`).
+
+`simfire rl-bench` grades checkpoints on fixed tracks and test seeds. It reports the interquartile mean (IQM) of hectares saved with a 95% bootstrap CI, the burnover rate, and a score normalized so that random play is 0 and the best planner is 1 (Agarwal et al. 2021).
+
+On 40 test seeds, the earlier three-layer CNN (DAgger, then 1M PPO steps) matches the planners on the
+track it trained on, but not yet on the others:
+
+| Track | Direct attack, IQM ha [95% CI] | DAgger only | DAgger + PPO | Normalized (DAgger + PPO) |
+|---|---|---|---|---|
+| 1 dozer, 64² (trained) | 72.9 [49.8, 95.3] | 36.1 | 74.0 [51.1, 92.8] | 1.02 |
+| 3 crews, 64² | 16.7 [14.3, 19.9] | 12.3 | 14.1 [12.3, 16.2] | 0.83 |
+| 1 dozer, 96² (larger map) | 87.5 [57.3, 121.4] | 43.2 | 62.8 [45.3, 86.5] | 0.71 |
+
 ### Historical replay
 
 `simfire replay` runs a real fire with the weather it burned in and scores the simulation
