@@ -216,6 +216,18 @@ button.primary {
   cursor: crosshair;
 }
 
+#map3d {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+#map3d[hidden] {
+  display: none;
+}
+
 #hover {
   position: absolute;
   top: 12px;

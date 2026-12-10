@@ -57,7 +57,7 @@
             <button data-tool="wetline" title="Drag a wet line (4)">Wet line</button>
             <button data-tool="retardant" title="Drag a 3-cell retardant drop (5)">Retardant</button>
           </div>
-          <p class="hint">Scroll to zoom, right-drag or shift-drag to pan.</p>
+          <p class="hint" id="tools-hint">Scroll to zoom, right-drag or shift-drag to pan.</p>
         </section>
 
         <section>
@@ -79,6 +79,12 @@
               <option value="60">every hour</option>
               <option value="180">every 3 hours</option>
             </select>
+          </label>
+          <label class="check" title="Drape the map over the terrain (t)">
+            <input id="view3d" type="checkbox" /> 3D terrain
+          </label>
+          <label id="exag-row" hidden>Vertical exaggeration <output id="exag-out">1.5×</output>
+            <input id="exag" type="range" min="1" max="3" step="0.1" value="1.5" />
           </label>
         </section>
 
@@ -146,6 +152,7 @@
 
       <div id="view">
         <canvas id="map"></canvas>
+        <canvas id="map3d" hidden></canvas>
         <div id="hover" hidden></div>
         <div id="ramp" hidden>
           <span id="ramp-title"></span>

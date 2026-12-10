@@ -1,5 +1,6 @@
 // SimFire browser viewer: the Rust engine (WebAssembly) on a pan/zoom canvas.
 import { loadEngine, MOISTURE, Renderer, Simulation } from "./engine.js";
+import { Terrain3D } from "./terrain3d.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("map");
@@ -45,6 +46,8 @@ const state = {
   fuelLabels: new Map(),
   startHour: null, // local solar time at t=0 when the fuel moisture model is on
   layerTime: -Infinity, // sim time the base layer was last refreshed
+  view3d: false,
+  terrain: null, // Terrain3D, created on first use
 };
 
 // ---- controls ---------------------------------------------------------------------------
@@ -162,6 +165,7 @@ $("restore").onclick = () => {
 $("compare").onchange = () => (state.dirty = true);
 
 function selectTool(tool) {
+  if (state.view3d && tool !== "ignite") return; // lines are drawn in 2D
   state.tool = tool;
   for (const b of document.querySelectorAll(".tools button")) {
     b.classList.toggle("active", b.dataset.tool === tool);
@@ -181,6 +185,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "r") $("reset").click();
   else if (e.key === "s") $("snapshot").click();
   else if (e.key === "b") $("restore").click();
+  else if (e.key === "t") $("view3d").click();
   else if (e.key === "c" && !$("compare").disabled) {
     $("compare").checked = !$("compare").checked;
     state.dirty = true;
@@ -395,10 +400,13 @@ canvas.addEventListener("pointerdown", (e) => {
     state.stroke = [clampCell(cell)];
     return;
   }
-  if (!inside(cell)) return;
+  if (inside(cell)) igniteAt(cell);
+});
+
+function igniteAt(cell) {
   if (state.sim.ignite(cell[0], cell[1])) state.dirty = true;
   else flash(`Can't ignite here: ${fuelLabel(state.sim.cellInfo(...cell).fuel)}`);
-});
+}
 
 canvas.addEventListener("pointermove", (e) => {
   if (state.pan) {
@@ -475,6 +483,47 @@ function rasterize(points, radius) {
   }
   return out;
 }
+
+// ---- 3D view (web/terrain3d.js) ---------------------------------------------------------
+
+const HINT_2D = $("tools-hint").textContent;
+const HINT_3D = "Drag to orbit, right-drag or shift-drag to pan, scroll to zoom. Click to ignite; lines are drawn in 2D (t).";
+
+function set3D(on) {
+  if (on && !state.terrain) {
+    try {
+      state.terrain = new Terrain3D($("map3d"), {
+        onClick: igniteAt,
+        onHover: (cell) => {
+          state.hover = cell;
+          updateHover();
+        },
+      });
+      state.terrain.setExaggeration(+$("exag").value);
+    } catch (err) {
+      $("view3d").checked = false;
+      flash(`3D unavailable: ${err.message}`);
+      return;
+    }
+  }
+  state.view3d = on;
+  if (on) selectTool("ignite");
+  for (const b of document.querySelectorAll(".tools button")) b.disabled = on && b.dataset.tool !== "ignite";
+  $("map3d").hidden = !on;
+  $("exag-row").hidden = !on;
+  $("tools-hint").textContent = on ? HINT_3D : HINT_2D;
+  state.hover = null;
+  updateHover();
+  state.dirty = true; // upload the current frame, or recompose the 2D view
+}
+$("view3d").onchange = () => {
+  set3D($("view3d").checked);
+  $("view3d").blur(); // keep the keyboard shortcuts live
+};
+$("exag").oninput = () => {
+  $("exag-out").value = `${(+$("exag").value).toFixed(1)}×`;
+  state.terrain?.setExaggeration(+$("exag").value);
+};
 
 // ---- hover readout ----------------------------------------------------------------------
 
@@ -553,8 +602,10 @@ function render() {
     refreshLayer();
   }
   const baseline = $("compare").checked ? state.baseline : null;
-  offctx.putImageData(state.renderer.draw(state.sim, 45, baseline, +$("contours").value), 0, 0);
-  compose();
+  const image = state.renderer.draw(state.sim, 45, baseline, +$("contours").value);
+  offctx.putImageData(image, 0, 0);
+  if (state.view3d) state.terrain.update(state.land, image);
+  else compose();
   updateStats();
 }
 
@@ -615,7 +666,8 @@ function frame(now) {
     }
     if (state.playing) advance(dt * +$("speed").value);
     if (state.dirty) render();
-    else if (state.viewDirty) compose();
+    else if (state.viewDirty && !state.view3d) compose();
+    if (state.view3d) state.terrain.frame();
     state.dirty = state.viewDirty = false;
   }
   requestAnimationFrame(frame);

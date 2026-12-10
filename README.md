@@ -82,6 +82,7 @@ the snapshot forward without your later actions alongside yours: cells your line
 cells that burned only because of your actions show magenta.
 The Map panel switches the base layer (fuel, elevation, slope, canopy, live spread rate, fuel
 moisture) and draws arrival-time contours over the burned area.
+"3D terrain" (or `t`) drapes the live map over a WebGL2 terrain mesh you can orbit, with 1–3× vertical exaggeration; click to ignite there, and draw lines in 2D.
 Procedural landscapes work without any exported data.
 
 From Python:
