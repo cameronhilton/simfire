@@ -8,6 +8,7 @@ __pycache__/
 .ruff_cache/
 dist/
 /out/
+/logs/
 node_modules/
 web/dist/
 .DS_Store
