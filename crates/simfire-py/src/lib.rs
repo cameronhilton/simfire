@@ -372,7 +372,7 @@ struct PySimulation(Simulation);
 #[pymethods]
 impl PySimulation {
     #[new]
-    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0))]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, wetline_duration=f64::INFINITY, retardant_duration=f64::INFINITY, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         landscape: &PyLandscape,
@@ -388,6 +388,8 @@ impl PySimulation {
         wind_limit: bool,
         wetline_factor: f64,
         retardant_factor: f64,
+        wetline_duration: f64,
+        retardant_duration: f64,
         handline_width: f64,
         dozer_width: f64,
         road_width: f64,
@@ -426,6 +428,8 @@ impl PySimulation {
             wind_limit,
             wetline_factor,
             retardant_factor,
+            wetline_duration,
+            retardant_duration,
             handline_width,
             dozer_width,
             road_width,

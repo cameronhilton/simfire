@@ -85,6 +85,8 @@ class Simulation:
         wind_limit: bool = False,
         wetline_factor: float = 0.25,
         retardant_factor: float = 0.1,
+        wetline_duration: float = ...,  # minutes; default inf (never dries out)
+        retardant_duration: float = ...,  # minutes; default inf (never wears off)
         handline_width: float = 1.0,
         dozer_width: float = 4.0,
         road_width: float = 8.0,

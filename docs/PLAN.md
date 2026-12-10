@@ -23,7 +23,7 @@ _Review date: 2026-12-09. Repos reviewed: `simfire` @ 04905b1 (last commit Nov 2
 
 Comparator scan and ranked improvement ideas: [IDEAS.md](IDEAS.md). Current bottlenecks and the prioritized backlog: [§10](#10-bottlenecks-and-next-work-2026-12-10).
 
-Known gaps in the current engine: torching trees spot with the surface model (behave's torching-tree model needs species and DBH), foliar moisture is one value per weather period, spotting distance ignores terrain (behave's mountain correction), procgen is single-threaded, `is_extinguished` ignores scheduled weather, wetline/retardant don't decay, the moisture model has no rain and measures aspect from grid north (LANDFIRE's Albers grid is rotated a few degrees from true north).
+Known gaps in the current engine: torching trees spot with the surface model (behave's torching-tree model needs species and DBH), foliar moisture is one value per weather period, spotting distance ignores terrain (behave's mountain correction), procgen is single-threaded, the moisture model has no rain and measures aspect from grid north (LANDFIRE's Albers grid is rotated a few degrees from true north).
 
 ---
 
@@ -361,7 +361,7 @@ Engine speed is no longer a constraint (512² at ~0.06 ms/step; RL env stepping 
 | B1 | **No evidence that simulated fires match real ones** | Behave parity proves the equations, not the spread. One replay (Post 2024): Dice ≈ 0.4–0.5, area about half the observed through the first night. `ember_rate` is uncalibrated | A frozen multi-fire set with fit/held-out split, skill reported for every physics change, then calibration of a few global knobs (N1, N2) |
 | B2 | **Wind has no terrain response** | Post's main miss is local Gorman winds; the engine takes a per-cell wind grid but nothing fills it | Terrain-aware wind in the pipeline, scored on the N1 set (N3) |
 | B3 | **RL policies don't generalize** | Normalized score 1.02 on the trained track, 0.83 with crews, 0.71 on a larger map; episodes are procedural only; compute is network-bound, not env-bound | Mixed-track curriculum, real-terrain and real-weather episodes, network design (N5) |
-| B4 | **Documented physics gaps** | §0 "Known gaps": no treatment decay, no rain, spotting ignores terrain and torching-tree physics, Nelson moisture blocked on a clean-room port | Small, independently testable fixes (N4) |
+| B4 | **Documented physics gaps** | §0 "Known gaps": no rain, spotting ignores terrain and torching-tree physics, Nelson moisture blocked on a clean-room port | Small, independently testable fixes (N4) |
 | B5 | **Shared-checkout workflow** | One `.venv`: a training run blocks the full gate for ~1 h; full gate takes minutes; all merges go through one integrating session | Train from a dedicated worktree; keep the gate fast (N6) |
 
 ### Backlog, in priority order
@@ -374,11 +374,11 @@ Each item is done when its acceptance check passes and its §0 row (or IDEAS ent
 | N1b | Viewer replay overlay (observed perimeters under the sim, live skill) | Observed perimeters draw on the sim clock in `web/`; the score matches `simfire replay` | In progress: simfire-6d subagent |
 | N2 | **Calibration of global knobs** (ember rate, wind adjustment, dead-moisture offset) on the fit fires only | Held-out skill reported before/after; no per-fire tuning; knob values and fit procedure documented | Open; blocked on N1 |
 | N3 | **Terrain-aware wind** (WindNinja CLI in the pipeline, cached in the bundle; HRRR as a weather source) | Skill on the N1 set with and without downscaling, per fire | Open; needs Cameron's OK to install WindNinja (external binary) |
-| N4a | Wet line and retardant decay over time | Rust test: effect fades on a documented schedule; drift suite unchanged unless cases use them | Open (Rust engine) |
+| N4a | Wet line and retardant decay over time | Rust test: effect fades on a documented schedule; drift suite unchanged unless cases use them | **Done** (simfire-c1): opt-in `wetline_duration` / `retardant_duration` (default never); the expiry is an exact-time event, so step-size invariant. Off by default, so the drift suite and all three RL benchmark tracks are unchanged (40 seeds, identical output). Defaults are not fitted: picking realistic durations needs a source |
 | N4b | Spotting distance terrain correction (behave's ridge/valley "mountain" correction) | Parity with behave on spotting cases over terrain | Open (Rust engine) |
 | N4c | Rain in the dead fuel moisture model | Test: moisture rises with precipitation and dries back; Open-Meteo precipitation feeds it in replay | Open (engine + replay weather) |
 | N4d | Torching-tree spotting (species/DBH defaults from LANDFIRE EVT) | Parity with behave's torching-tree model | Open |
-| N4e | `is_extinguished` respects scheduled weather; multithreaded procgen | Unit tests | Open (Rust engine, small) |
+| N4e | `is_extinguished` respects scheduled weather; multithreaded procgen | Unit tests | **Done** for `is_extinguished` (simfire-c1): not extinguished while a weather change or treatment expiry is pending, unless nothing burnable borders the fire; moisture-model updates still don't count. Procgen threading dropped: env stepping is under 10% of RL time, and threads would risk determinism |
 | N4f | Nelson (2000) dead fuel moisture, clean-room from the paper | Matches published curves; no GPL source consulted | Open (L) |
 | N5 | **RL generalization**: train across tracks and map sizes, real-terrain bundles, historical weather | Normalized score ≥ 0.9 on all three benchmark tracks, from `simfire rl-bench` | simfire-6d (RL owner) |
 | N6 | Workflow: training runs in a dedicated worktree with its own `.venv`; CI calls `tools/check.sh` | Documented in AGENTS.md; CI runs the same gate | simfire-c1 (AGENTS.md); CI switch: simfire-6d |

@@ -28,7 +28,8 @@ exploration and reinforcement learning.
   spotting and crown fire on (over 1,000× faster than v2).
 - **Barriers that behave like barriers.** Hand lines, dozer lines and roads have real widths.
   They hold unless the flame length is long enough to breach them (Wilson 1988), so the
-  simulation reproduces the tactical limits crews use. Wet lines and retardant slow spread.
+  simulation reproduces the tactical limits crews use. Wet lines and retardant slow spread,
+  and can be set to wear off after a given time (`wetline_duration`, `retardant_duration`).
 - **Crown fire.** Where LANDFIRE has canopy fuel, fires torch and crown following Van Wagner
   (1977) initiation, Rothermel (1991) crown spread and Scott & Reinhardt (2001) crown fraction
   burned. The port matches BehavePlus on **2,016 crown fire cases**. The engine evaluates

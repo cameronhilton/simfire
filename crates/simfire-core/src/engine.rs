@@ -6,8 +6,11 @@
 //! (half the distance at each). Ignitions are processed in time order with a priority
 //! queue (Dijkstra on a time-dependent graph), so `advance` is exact for any step size.
 //!
-//! Conditions change piecewise: on a weather change or a new treatment, pending edges
-//! keep the fraction of the distance they already covered and finish at the new rate.
+//! Conditions change piecewise: on a weather change, a new treatment or a treatment wearing
+//! off, pending edges keep the fraction of the distance they already covered and finish at
+//! the new rate. Wet lines and retardant can expire after a set time
+//! ([`SimConfig::wetline_duration`], [`SimConfig::retardant_duration`]); the expiry is an
+//! event at an exact time, so it too is independent of step size.
 //!
 //! Where there is canopy fuel, each direction of spread can torch or crown (see
 //! [`crate::crown`]): the surface fire's rate in that direction decides it, so backing and
@@ -184,6 +187,11 @@ pub struct SimConfig {
     pub wind_limit: bool,
     pub wetline_factor: f64,
     pub retardant_factor: f64,
+    /// Minutes a wet line keeps its effect before the cell reverts to untreated fuel.
+    /// Infinite (the default) means it never dries out.
+    pub wetline_duration: f64,
+    /// Minutes retardant keeps its effect. Infinite (the default) means it never wears off.
+    pub retardant_duration: f64,
     /// Effective width (m) of a hand line.
     pub handline_width: f64,
     /// Effective width (m) of a dozer line.
@@ -224,6 +232,8 @@ impl Default for SimConfig {
             wind_limit: false,
             wetline_factor: 0.25,
             retardant_factor: 0.1,
+            wetline_duration: f64::INFINITY,
+            retardant_duration: f64::INFINITY,
             handline_width: 1.0,
             dozer_width: 4.0,
             road_width: 8.0,
@@ -416,6 +426,10 @@ pub struct Simulation {
     next_moisture: f64,
     spread: Vec<CellSpread>,
     treatment: Vec<u8>,
+    /// When each cell's treatment wears off (`inf` for permanent or no treatment).
+    treated_until: Vec<f64>,
+    /// Pending treatment expiries; an entry is stale unless it matches `treated_until`.
+    expiries: BinaryHeap<Event>,
     /// Effective width (m) of each barrier cell; 0 where fire can enter the cell.
     barrier_width: Vec<f32>,
     arrival: Vec<f64>,
@@ -472,6 +486,8 @@ impl Simulation {
             next_moisture: f64::INFINITY,
             spread: vec![CellSpread::default(); n],
             treatment: vec![0; n],
+            treated_until: vec![f64::INFINITY; n],
+            expiries: BinaryHeap::new(),
             barrier_width: vec![0.0; n],
             arrival: vec![f64::INFINITY; n],
             tentative: vec![f64::INFINITY; n],
@@ -546,7 +562,11 @@ impl Simulation {
     pub fn spot_fires(&self) -> usize {
         self.spot_fires
     }
-    /// True when no further spread is possible (with current conditions).
+    /// True when the fire cannot spread any further: nothing is spreading or in flight, and
+    /// no scheduled weather change or treatment expiry is left that could restart it (unless
+    /// no burned cell borders unburned fuel). Moisture model updates are not counted: with
+    /// the moisture model on, a stalled fire reports extinguished even though drying fuels
+    /// could later let it resume.
     pub fn is_extinguished(&self) -> bool {
         self.burned_cells > 0
             && self
@@ -557,6 +577,19 @@ impl Simulation {
                 .embers
                 .iter()
                 .all(|e| self.arrival[e.cell as usize].is_finite())
+            && (!self.has_open_frontier()
+                || (self.schedule.is_empty() && self.next_expiry().is_infinite()))
+    }
+
+    /// Some burned cell still borders unburned, burnable fuel.
+    fn has_open_frontier(&self) -> bool {
+        self.frontier.iter().any(|&a| {
+            (0..STENCIL.len()).any(|k| {
+                self.neighbor(a as usize, k).is_some_and(|b| {
+                    self.arrival[b].is_infinite() && !self.spread_of_fuel_is_zero(b)
+                })
+            })
+        })
     }
 
     /// Dead fuel moisture (fraction) per cell for class 0 (1-h), 1 (10-h) or 2 (100-h): the
@@ -645,14 +678,52 @@ impl Simulation {
         true
     }
 
-    /// Apply a treatment to cells. Treatments on burned cells are ignored.
+    /// Apply a treatment to cells. Treatments on burned cells are ignored. Re-applying a
+    /// wet line or retardant to a cell that already has it restarts its duration.
     pub fn apply_treatment(&mut self, cells: &[(usize, usize)], kind: Treatment) {
-        let mut old: HashMap<usize, (CellSpread, f32)> = HashMap::new();
+        let duration = match kind {
+            Treatment::Wetline => self.config.wetline_duration,
+            Treatment::Retardant => self.config.retardant_duration,
+            _ => f64::INFINITY,
+        };
+        let until = self.now + duration.max(0.0);
+        let mut changed = Vec::with_capacity(cells.len());
         for &(x, y) in cells {
             if x >= self.land.width() || y >= self.land.height() {
                 continue;
             }
             let i = self.land.index(x, y);
+            if self.arrival[i] <= self.now {
+                continue;
+            }
+            self.treated_until[i] = until;
+            if until.is_finite() {
+                self.expiries.push(Event {
+                    time: until,
+                    cell: i as u32,
+                    stamp: 0,
+                });
+            }
+            if self.treatment[i] != kind as u8 {
+                changed.push(i);
+            }
+        }
+        self.retreat(&changed, kind);
+    }
+
+    /// Time of the next pending treatment expiry (`inf` if none).
+    fn next_expiry(&self) -> f64 {
+        self.expiries
+            .iter()
+            .filter(|e| self.treated_until[e.cell as usize] == e.time)
+            .map(|e| e.time)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Set the treatment of unburned cells (by index) and re-time the edges that change.
+    fn retreat(&mut self, cells: &[usize], kind: Treatment) {
+        let mut old: HashMap<usize, (CellSpread, f32)> = HashMap::new();
+        for &i in cells {
             if self.arrival[i] <= self.now || self.treatment[i] == kind as u8 {
                 continue;
             }
@@ -711,8 +782,21 @@ impl Simulation {
                 }
             };
             let next_ember = self.embers.peek().map_or(f64::INFINITY, |e| e.time);
+            let next_expiry = loop {
+                match self.expiries.peek() {
+                    Some(e) if self.treated_until[e.cell as usize] != e.time => {
+                        self.expiries.pop();
+                    }
+                    Some(e) => break e.time,
+                    None => break f64::INFINITY,
+                }
+            };
             let next_weather = next_weather.min(self.next_moisture);
-            if next_event <= target && next_event <= next_weather && next_event <= next_ember {
+            if next_event <= target
+                && next_event <= next_weather
+                && next_event <= next_ember
+                && next_event <= next_expiry
+            {
                 let e = self.heap.pop().expect("peeked");
                 let src = self.source[e.cell as usize];
                 self.burn(
@@ -720,9 +804,26 @@ impl Simulation {
                     e.time,
                     (src != u32::MAX).then_some(src as usize),
                 );
-            } else if next_ember <= target && next_ember <= next_weather {
+            } else if next_ember <= target
+                && next_ember <= next_weather
+                && next_ember <= next_expiry
+            {
                 let e = self.embers.pop().expect("peeked");
                 self.land_ember(e);
+            } else if next_expiry <= target && next_expiry <= next_weather {
+                let mut cells = Vec::new();
+                while let Some(e) = self.expiries.peek()
+                    && e.time == next_expiry
+                {
+                    let i = e.cell as usize;
+                    self.expiries.pop();
+                    if self.treated_until[i] == next_expiry {
+                        self.treated_until[i] = f64::INFINITY;
+                        cells.push(i);
+                    }
+                }
+                self.now = self.now.max(next_expiry);
+                self.retreat(&cells, Treatment::None);
             } else if next_weather <= target {
                 if self
                     .schedule

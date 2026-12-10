@@ -67,6 +67,27 @@ def test_handline_vs_dozer_line():
     assert not crossed("dozer")
 
 
+def test_wetline_dries_out_after_its_duration():
+    def run(**kw):
+        sim = Simulation(
+            flat(80), wind_speed=5, wind_from=270, spotting=False, wetline_factor=0.0, **kw
+        )
+        sim.apply_treatment([(x, y) for x in range(40, 45) for y in range(80)], "wetline")
+        sim.ignite(10, 40)
+        sim.advance(2000)
+        return sim
+
+    held = run()  # default: the wet line never dries
+    assert np.isfinite(held.arrival[40, 39])
+    assert np.isinf(held.arrival[40, 45:]).all()
+    assert held.is_extinguished
+
+    dried = run(wetline_duration=200)
+    assert dried.arrival[40, 39] < 200
+    assert dried.arrival[40, 45] >= 200
+    assert np.isfinite(dried.arrival[40, 79])
+
+
 def test_errors():
     sim = Simulation(flat())
     with pytest.raises(IndexError):
