@@ -180,14 +180,19 @@ During training, the greedy policy is scored on held-out validation seeds. The b
 
 `simfire rl-bench` grades checkpoints on fixed tracks and test seeds. It reports the interquartile mean (IQM) of hectares saved with a 95% bootstrap CI, the burnover rate, and a score normalized so that random play is 0 and the best planner is 1 (Agarwal et al. 2021).
 
-On 40 test seeds, the earlier three-layer CNN (DAgger, then 1M PPO steps) matches the planners on the
-track it trained on, but not yet on the others:
+On 40 held-out test seeds, the residual policy was trained on the 1-dozer, 64² track only.
+It matches the planners there and on 3 crews, and reaches 0.88 of them on the larger map,
+with no burnovers anywhere. The confidence intervals are wide and overlap. Each cell is the
+IQM of ha saved [95% CI], with the normalized score in parentheses:
 
-| Track | Direct attack, IQM ha [95% CI] | DAgger only | DAgger + PPO | Normalized (DAgger + PPO) |
+| Track | Direct attack | Old CNN, DAgger + PPO | ResNet, DAgger only | ResNet, DAgger + PPO |
 |---|---|---|---|---|
-| 1 dozer, 64² (trained) | 72.9 [49.8, 95.3] | 36.1 | 74.0 [51.1, 92.8] | 1.02 |
-| 3 crews, 64² | 16.7 [14.3, 19.9] | 12.3 | 14.1 [12.3, 16.2] | 0.83 |
-| 1 dozer, 96² (larger map) | 87.5 [57.3, 121.4] | 43.2 | 62.8 [45.3, 86.5] | 0.71 |
+| 1 dozer, 64² (trained) | 72.9 [49.8, 95.3] (1.00) | 74.0 (1.02) | 25.5 (0.34) | **76.6** [54.4, 96.1] (1.05) |
+| 3 crews, 64² | 16.7 [14.3, 19.9] (1.00) | 14.1 (0.83), 10% burnovers | 10.5 (0.60) | **16.2** [14.1, 18.9] (0.97) |
+| 1 dozer, 96² (larger map) | 87.5 [57.3, 121.4] (1.00) | 62.8 (0.71) | 30.9 (0.34) | **77.2** [58.5, 100.4] (0.88) |
+
+Both PPO runs were 1M steps from their DAgger start (lr 1e-4, entropy 0.003). The ResNet run
+trains at about 700 steps/s on an M4 Pro, versus 370 for the old network.
 
 ### Historical replay
 
