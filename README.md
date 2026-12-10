@@ -5,9 +5,10 @@ exploration and reinforcement learning.
 
 <p align="center">
   <img src="assets/julian_santa_ana.jpg" width="560"
-       alt="Simulated 10-hour Santa Ana wind fire near Julian, California on LANDFIRE fuels and terrain">
-  <br><em>10 hours of a 25 mph northeast-wind fire near Julian, CA, on real LANDFIRE 2025 fuels and
-  terrain. The fire breaches roads only where its flames are long enough.</em>
+       alt="Simulated 8-hour Santa Ana wind fire near Julian, California on LANDFIRE fuels and terrain">
+  <br><em>8 hours of a 25 mph northeast-wind fire near Julian, CA, on real LANDFIRE 2025 fuels and
+  terrain. Embers start spot fires downwind that grow into fingers; the main fire breaches roads
+  only where its flames are long enough.</em>
 </p>
 
 > **v3 is a ground-up rewrite** of [MITRE SimFire](https://github.com/mitrefireline/simfire)
@@ -21,12 +22,18 @@ exploration and reinforcement learning.
   matches it on **12,720 test cases** (every standard fuel model × moisture × wind × slope ×
   direction × canopy combination). All 13 Anderson and 40 Scott & Burgan fuel models are included.
 - **Event-driven minimum-travel-time spread.** Each cell records the fire's arrival time,
-  processed in time order on a 16-neighbor stencil, so there are no octagon artifacts and step
+  processed in time order on a multi-ring neighbor stencil
+  ([engine.rs](crates/simfire-core/src/engine.rs)), so there are no octagon artifacts and step
   size does not change the result. 512² grids advance in ~0.06 ms per simulated minute
   (~2,000× faster than v2).
 - **Barriers that behave like barriers.** Hand lines, dozer lines and roads have real widths.
   They hold unless the flame length is long enough to breach them (Wilson 1988), so the
   simulation reproduces the tactical limits crews use. Wet lines and retardant slow spread.
+- **Ember spotting.** Burning cells launch embers downwind, up to the maximum spotting distance
+  from Albini's surface fire model. Each ember lights a spot fire with Schroeder's ignition
+  probability, which depends on fine fuel moisture, air temperature and shade. Both models are
+  ported from BehavePlus and checked against it. Embers cross rivers and dozer lines. Runs stay
+  reproducible from a seed, independent of step size.
 - **Real data in one call.** A client for the LANDFIRE Product Service v2 fetches fuels,
   elevation and canopy for any CONUS bounding box on a native 30 m equal-area grid, then
   caches it.
@@ -93,7 +100,7 @@ uv run pytest -m network  # live LANDFIRE test
 
 ## Roadmap
 
-Next up: ember spotting and crown fire, a browser viewer (WebAssembly + MapLibre), Gymnasium
+Next up: crown fire, a browser viewer (WebAssembly + MapLibre), Gymnasium
 and PettingZoo environments with PPO baselines (replacing SimHarness), historical fire replay
 (BurnMD, WFIGS) and calibration. See [docs/PLAN.md](docs/PLAN.md).
 
