@@ -94,7 +94,7 @@ class Simulation:
         breach_factor: float = 1.5,
         crown_fire: bool = True,
         spotting: bool = True,
-        seed: int = 0,
+        seed: int = 0,  # u64; the wasm build takes u32 (same run below 2**32)
         ember_rate: float = 0.005,
         ember_spread_deg: float = 10.0,
         spot_delay: float = 5.0,
@@ -152,7 +152,7 @@ class Simulation:
     embers_launched: int
     spot_fires: int
     is_extinguished: bool
-    arrival: npt.NDArray[np.float32]
+    arrival: npt.NDArray[np.float32]  # minutes, inf if unburned; float32 here, f64 in wasm
     burn_state: npt.NDArray[np.uint8]
     flame_length: npt.NDArray[np.float32]
     fireline_intensity: npt.NDArray[np.float32]

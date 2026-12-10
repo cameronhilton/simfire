@@ -45,7 +45,9 @@ export class Engine {
   }
 
   proceduralLandscape(width, height, seed, relief = 600) {
-    return new Landscape(this, this.x.landscape_procedural(width, height, seed, relief));
+    const handle = this.x.landscape_procedural(width, height, seed, relief);
+    if (!handle) throw new Error(`invalid procedural landscape parameters (relief ${relief})`);
+    return new Landscape(this, handle);
   }
 
   /** Build a landscape from a `simfire export-web` bundle (meta JSON + ArrayBuffer). */
@@ -188,7 +190,8 @@ export class Simulation {
   /** Change the weather at absolute simulation time `at` (minutes). */
   scheduleWeather(at, w) {
     const e = this.engine;
-    e.withBuffer(weatherRecord(w), (wp) => e.x.sim_schedule_weather(this.handle, at, wp));
+    const ok = e.withBuffer(weatherRecord(w), (wp) => e.x.sim_schedule_weather(this.handle, at, wp));
+    if (!ok) throw new Error(`invalid weather change time ${at}`);
   }
 
   /**
@@ -206,7 +209,9 @@ export class Simulation {
   }
 
   advance(minutes) {
-    this.engine.x.sim_advance(this.handle, minutes);
+    if (!this.engine.x.sim_advance(this.handle, minutes)) {
+      throw new Error(`advance needs a finite, non-negative step, got ${minutes}`);
+    }
   }
 
   treat(cells, kind) {

@@ -104,6 +104,31 @@ def test_errors():
     assert not unburnable.ignite(5, 5)
 
 
+def test_input_validation():
+    """Review N9 (E4, E5, B4, B7): bad inputs raise instead of hanging or misreading."""
+    sim = Simulation(flat(), moisture_model=True)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            sim.advance(bad)
+    with pytest.raises(ValueError, match="weather change time"):
+        sim.schedule_weather(float("nan"), wind_speed=0, wind_from=0)
+    assert sim.time == 0
+    # Canopy layers with the right length but the wrong shape (transposed).
+    fuel, elev = np.full((4, 6), GR2, np.uint8), np.zeros((4, 6), np.float32)
+    for layer in ("canopy_cover", "canopy_height", "canopy_base_height", "canopy_bulk_density"):
+        with pytest.raises(ValueError, match=layer):
+            Landscape(fuel, elev, 30.0, **{layer: np.zeros((6, 4), np.float32)})
+    Landscape(fuel, elev, 30.0, canopy_cover=np.zeros((4, 6), np.float32))
+    for kw in (
+        {"width": 0},
+        {"cell_size": 0.0},
+        {"feature_scale": float("nan")},
+        {"relief": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            Landscape.procedural(**{"width": 16, "height": 16, **kw})
+
+
 def test_wind_grid_and_weather_schedule():
     n = 50
     land = flat(n)

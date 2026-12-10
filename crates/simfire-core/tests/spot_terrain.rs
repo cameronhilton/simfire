@@ -93,7 +93,8 @@ fn procgen() -> Arc<Landscape> {
         height: 160,
         seed: 3,
         ..Default::default()
-    });
+    })
+    .expect("valid params");
     let land = Landscape::new(
         g.width(),
         g.height(),

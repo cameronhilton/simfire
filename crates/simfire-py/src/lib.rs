@@ -130,12 +130,24 @@ impl PyLandscape {
         canopy_bulk_density: Option<PyReadonlyArray2<'_, f32>>,
     ) -> PyResult<Self> {
         let [h, w] = fuel.shape().try_into().expect("2-D");
-        if elevation.shape() != [h, w] {
-            return Err(PyValueError::new_err(format!(
-                "elevation shape {:?} != fuel shape {:?}",
-                elevation.shape(),
-                [h, w]
-            )));
+        // The core checks only lengths; a transposed layer has the right length.
+        let layers = [
+            ("elevation", Some(&elevation)),
+            ("canopy_cover", canopy_cover.as_ref()),
+            ("canopy_height", canopy_height.as_ref()),
+            ("canopy_base_height", canopy_base_height.as_ref()),
+            ("canopy_bulk_density", canopy_bulk_density.as_ref()),
+        ];
+        for (name, layer) in layers {
+            if let Some(a) = layer
+                && a.shape() != [h, w]
+            {
+                return Err(PyValueError::new_err(format!(
+                    "{name} shape {:?} != fuel shape {:?}",
+                    a.shape(),
+                    [h, w]
+                )));
+            }
         }
         let land = simfire_core::Landscape::new(
             w,
@@ -175,9 +187,6 @@ impl PyLandscape {
         feature_scale: f64,
         road: bool,
     ) -> PyResult<Self> {
-        if width == 0 || height == 0 {
-            return Err(PyValueError::new_err("width and height must be positive"));
-        }
         let p = ProcgenParams {
             width,
             height,
@@ -188,7 +197,10 @@ impl PyLandscape {
             feature_scale,
             road,
         };
-        Ok(Self(Arc::new(py.detach(|| generate(&p)))))
+        let land = py
+            .detach(|| generate(&p))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self(Arc::new(land)))
     }
 
     #[getter]
@@ -508,8 +520,8 @@ impl PySimulation {
             return Err(PyValueError::new_err("minutes must be finite and >= 0"));
         }
         let sim = &mut self.0;
-        py.detach(|| sim.advance(minutes));
-        Ok(())
+        py.detach(|| sim.try_advance(minutes))
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// Change the weather now.
@@ -543,8 +555,9 @@ impl PySimulation {
             },
             wind_grid,
         )?;
-        self.0.set_weather(w);
-        Ok(())
+        self.0
+            .try_set_weather(w)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// Schedule a weather change at absolute time `at` (minutes).
@@ -579,8 +592,9 @@ impl PySimulation {
             },
             wind_grid,
         )?;
-        self.0.schedule_weather(at, w);
-        Ok(())
+        self.0
+            .try_schedule_weather(at, w)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// Treat cells given as a list of (x, y): kind is "handline" (alias "fireline"),
@@ -632,7 +646,9 @@ impl PySimulation {
     fn is_extinguished(&self) -> bool {
         self.0.is_extinguished()
     }
-    /// Fire arrival time per cell (minutes, inf where unburned).
+    /// Fire arrival time per cell (minutes, inf where unburned), as float32. The engine
+    /// keeps f64 (the wasm `sim_arrival` returns it); float32 resolves about 0.008 min at
+    /// 1e5 min, finer than any spread step.
     #[getter]
     fn arrival<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
         let l = self.0.landscape();

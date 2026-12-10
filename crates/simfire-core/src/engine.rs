@@ -159,6 +159,55 @@ impl Default for Weather {
     }
 }
 
+impl Weather {
+    /// Check the weather against a landscape of `cells` cells: a wind grid must have one
+    /// speed and one direction per cell.
+    pub fn validate(&self, cells: usize) -> Result<(), SimError> {
+        if let Some(g) = &self.wind_grid
+            && (g.0.len() != cells || g.1.len() != cells)
+        {
+            return Err(SimError::WindGridLength {
+                expected: cells,
+                speed: g.0.len(),
+                direction: g.1.len(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Invalid input to a [`Simulation`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SimError {
+    /// A time or duration that must be a finite number of minutes (and, for a step, not
+    /// negative) was not.
+    InvalidTime { what: &'static str, value: f64 },
+    /// A wind grid whose speed or direction layer does not have one value per cell.
+    WindGridLength {
+        expected: usize,
+        speed: usize,
+        direction: usize,
+    },
+}
+
+impl std::fmt::Display for SimError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidTime { what, value } => write!(f, "invalid {what}: {value}"),
+            Self::WindGridLength {
+                expected,
+                speed,
+                direction,
+            } => write!(
+                f,
+                "wind grid has {speed} speeds and {direction} directions, expected {expected} each"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SimError {}
+
 /// Suppression treatment applied to a cell.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -491,8 +540,13 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    /// # Panics
+    /// If `weather` fails [`Weather::validate`] for this landscape.
     pub fn new(land: Arc<Landscape>, weather: Weather, config: SimConfig) -> Self {
         let n = land.len();
+        if let Err(e) = weather.validate(n) {
+            panic!("Simulation::new: {e}");
+        }
         let cat = catalog();
         let waf = (0..n)
             .map(|i| {
@@ -606,11 +660,12 @@ impl Simulation {
     /// the moisture model on, a stalled fire reports extinguished even though drying fuels
     /// could later let it resume.
     pub fn is_extinguished(&self) -> bool {
+        // A heap entry is live only if it is the cell's latest and the cell is unburned
+        // (a cell can burn by ember or ignition while an edge event for it is queued).
         self.burned_cells > 0
-            && self
-                .heap
-                .iter()
-                .all(|e| e.stamp != self.stamp[e.cell as usize])
+            && self.heap.iter().all(|e| {
+                e.stamp != self.stamp[e.cell as usize] || self.arrival[e.cell as usize].is_finite()
+            })
             && self
                 .embers
                 .iter()
@@ -688,13 +743,49 @@ impl Simulation {
     }
 
     /// Schedule a weather change at absolute time `at` (minutes).
+    ///
+    /// # Panics
+    /// On the errors [`Self::try_schedule_weather`] returns.
     pub fn schedule_weather(&mut self, at: f64, weather: Weather) {
+        if let Err(e) = self.try_schedule_weather(at, weather) {
+            panic!("schedule_weather: {e}");
+        }
+    }
+
+    /// Schedule a weather change at absolute time `at` (minutes). Rejects a NaN time (it
+    /// would sort ahead of every later change and block them) and a weather that fails
+    /// [`Weather::validate`]. A time already past applies at the next `advance`.
+    pub fn try_schedule_weather(&mut self, at: f64, weather: Weather) -> Result<(), SimError> {
+        if at.is_nan() {
+            return Err(SimError::InvalidTime {
+                what: "weather change time",
+                value: at,
+            });
+        }
+        weather.validate(self.land.len())?;
         let pos = self.schedule.partition_point(|(t, _)| *t <= at);
         self.schedule.insert(pos, (at, weather));
+        Ok(())
     }
 
     /// Change weather immediately.
+    ///
+    /// # Panics
+    /// If `weather` fails [`Weather::validate`] for this landscape.
     pub fn set_weather(&mut self, weather: Weather) {
+        if let Err(e) = self.try_set_weather(weather) {
+            panic!("set_weather: {e}");
+        }
+    }
+
+    /// Change weather immediately, or reject a weather that fails [`Weather::validate`].
+    pub fn try_set_weather(&mut self, weather: Weather) -> Result<(), SimError> {
+        weather.validate(self.land.len())?;
+        self.apply_weather(weather);
+        Ok(())
+    }
+
+    fn apply_weather(&mut self, weather: Weather) {
         // Dead fuels dried (or wetted) under the old weather up to now.
         self.update_moisture(self.now);
         self.rain_start = if weather.precipitation > 0.0 {
@@ -808,8 +899,26 @@ impl Simulation {
     }
 
     /// Advance the simulation by `minutes`, processing every ignition in time order.
+    ///
+    /// # Panics
+    /// On the errors [`Self::try_advance`] returns.
     pub fn advance(&mut self, minutes: f64) {
-        let target = self.now + minutes.max(0.0);
+        if let Err(e) = self.try_advance(minutes) {
+            panic!("advance: {e}");
+        }
+    }
+
+    /// Advance the simulation by `minutes`, which must be finite and not negative. An
+    /// infinite step would never return with the moisture model on (its clock always has a
+    /// next update), so it is rejected rather than treated as "run to the end".
+    pub fn try_advance(&mut self, minutes: f64) -> Result<(), SimError> {
+        if !(minutes.is_finite() && minutes >= 0.0) {
+            return Err(SimError::InvalidTime {
+                what: "advance step (minutes)",
+                value: minutes,
+            });
+        }
+        let target = self.now + minutes;
         loop {
             let next_weather = self.schedule.first().map_or(f64::INFINITY, |(t, _)| *t);
             let next_event = loop {
@@ -875,7 +984,7 @@ impl Simulation {
                 {
                     let (t, w) = self.schedule.remove(0);
                     self.now = self.now.max(t);
-                    self.set_weather(w);
+                    self.apply_weather(w);
                 } else {
                     self.now = self.now.max(next_weather);
                     self.update_moisture(next_weather);
@@ -888,6 +997,7 @@ impl Simulation {
             }
         }
         self.now = target;
+        Ok(())
     }
 
     // ---- internals -------------------------------------------------------------------

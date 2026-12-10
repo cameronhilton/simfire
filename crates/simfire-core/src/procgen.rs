@@ -1,7 +1,7 @@
 //! Seeded procedural landscapes: fractal terrain with fuels arranged by elevation,
 //! aspect and patch noise, plus canopy for timber and a non-burnable road.
 
-use crate::landscape::Landscape;
+use crate::landscape::{Landscape, LandscapeError};
 use crate::rng::hash;
 
 /// Deterministic 2-D gradient (Perlin-style) noise.
@@ -99,8 +99,23 @@ const TL8: u8 = 188; // long-needle litter
 const NB_ROCK: u8 = 99; // bare ground
 const NB_URBAN: u8 = 91; // urban / road
 
-pub fn generate(p: &ProcgenParams) -> Landscape {
+/// Generate a landscape. Fails if the grid is empty, `cell_size` or `feature_scale` is not
+/// positive and finite, or `relief` or `base_elevation` is not finite.
+pub fn generate(p: &ProcgenParams) -> Result<Landscape, LandscapeError> {
     let (w, h) = (p.width, p.height);
+    if w == 0 || h == 0 {
+        return Err(LandscapeError::Empty);
+    }
+    for (name, value, positive) in [
+        ("cell_size", p.cell_size, true),
+        ("feature_scale", p.feature_scale, true),
+        ("relief", p.relief, false),
+        ("base_elevation", p.base_elevation, false),
+    ] {
+        if !value.is_finite() || (positive && value <= 0.0) {
+            return Err(LandscapeError::InvalidParameter { name, value });
+        }
+    }
     let terrain = Noise::new(p.seed);
     let ridges = Noise::new(p.seed.wrapping_add(1));
     let patches = Noise::new(p.seed.wrapping_add(2));
@@ -124,8 +139,7 @@ pub fn generate(p: &ProcgenParams) -> Landscape {
     let span = (emax - emin).max(1.0);
 
     // Provisional landscape to get slope and aspect for fuel placement.
-    let mut land =
-        Landscape::new(w, h, p.cell_size, vec![GR2; w * h], elev, None, None).expect("valid shape");
+    let mut land = Landscape::new(w, h, p.cell_size, vec![GR2; w * h], elev, None, None)?;
     let mut fuel = vec![GR2; w * h];
     let mut cover = vec![0f32; w * h];
     let mut height_m = vec![0f32; w * h];
@@ -193,5 +207,5 @@ pub fn generate(p: &ProcgenParams) -> Landscape {
     land.canopy_height = height_m;
     land.canopy_base_height = base_m;
     land.canopy_bulk_density = density;
-    land
+    Ok(land)
 }
