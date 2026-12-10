@@ -60,7 +60,8 @@ const state = {
   runStart: null,
   log: [],
   logAtSnapshot: 0,
-  rebuilding: false, // a shared run is being rebuilt
+  rebuilding: false, // the gen of a shared run being rebuilt, else false (see setRebuilding)
+  lockedInputs: null, // [element, was disabled] while rebuilding
   scrubT: null, // time the map shows when scrubbed back (null: live)
   shownBurned: 0, // burned cells in the last frame drawn
   north: null, // true north, radians clockwise from screen up (null: no georeference)
@@ -231,7 +232,7 @@ document.addEventListener("keydown", (e) => {
   const tools = ["ignite", "dozer", "handline", "wetline", "retardant"];
   if (e.key === " ") {
     e.preventDefault();
-    setPlaying(!state.playing);
+    if (!rebuildingNotice()) setPlaying(!state.playing);
   } else if (e.key >= "1" && e.key <= "5") selectTool(tools[+e.key - 1]);
   else if (e.key === "r") $("reset").click();
   else if (e.key === "s") $("snapshot").click();
@@ -287,7 +288,7 @@ function drawCompass() {
 }
 
 function compassPick(e) {
-  if (replayActive()) return;
+  if (replayActive() || rebuildingNotice()) return;
   const rect = compass.getBoundingClientRect();
   const x = e.clientX - rect.left - rect.width / 2;
   const y = e.clientY - rect.top - rect.height / 2;
@@ -443,7 +444,7 @@ function resetSimulation() {
   state.gen++;
   $("busy").hidden = true; // any spin-up, run to a perimeter or rebuild is cancelled
   state.spinSim = null;
-  state.rebuilding = false;
+  setRebuilding(false);
   state.runStart = Object.fromEntries(RUN_CONTROLS.map((id) => [id, controlValue(id)]));
   state.log = [];
   state.logAtSnapshot = 0;
@@ -557,6 +558,7 @@ canvas.addEventListener("pointerdown", (e) => {
     state.pan = { x: e.clientX, y: e.clientY, ox: state.view.ox, oy: state.view.oy };
     return;
   }
+  if (rebuildingNotice()) return;
   const cell = toCell(e).map(Math.floor);
   if (state.tool !== "ignite") {
     // Lines may start just off the map; clamp so the stroke still begins at the edge.
@@ -677,7 +679,7 @@ function set3D(on) {
   if (on && !state.terrain) {
     try {
       state.terrain = new Terrain3D($("map3d"), {
-        onClick: igniteAt,
+        onClick: (cell) => rebuildingNotice() || igniteAt(cell),
         onHover: (cell) => {
           state.hover = cell;
           updateHover();
@@ -991,7 +993,7 @@ function scorePerimeter(i) {
 
 function jumpToPerimeter(i) {
   const r = state.replay;
-  if (!state.sim || i < 0) return;
+  if (!state.sim || i < 0 || rebuildingNotice()) return;
   if (r.times[i] <= r.ignMin) {
     flash("That perimeter was mapped before ignition");
     return;
@@ -1389,6 +1391,31 @@ function checkRunCells(run) {
   }
 }
 
+/**
+ * Start (`gen`: the reset being rebuilt) or end (false) rebuilding a shared run. While it
+ * rebuilds, the inputs that would change the run are disabled; Reset and the scenario
+ * picker stay live and cancel it.
+ */
+function setRebuilding(gen) {
+  if (gen !== false && !state.lockedInputs) {
+    const inputs = [...LOCKED_IDS, ...WEATHER_CONTROLS].map($);
+    inputs.push(...document.querySelectorAll(".tools button"));
+    state.lockedInputs = inputs.map((el) => [el, el.disabled]);
+    for (const el of inputs) el.disabled = true;
+  } else if (gen === false && state.lockedInputs) {
+    for (const [el, was] of state.lockedInputs) el.disabled = was;
+    state.lockedInputs = null;
+  }
+  state.rebuilding = gen;
+}
+const LOCKED_IDS = ["play", "step", "snapshot", "restore", "scrub", "spotting", "crown", "accel", "seed", "replay-mode", "replay-next"];
+
+/** True (after saying so) if a shared run is rebuilding, so input must not change it. */
+function rebuildingNotice() {
+  if (state.rebuilding) flash("Rebuilding the shared run: wait, or press Reset to stop");
+  return state.rebuilding !== false;
+}
+
 /** Reset to the run's scenario and controls, then replay its actions at their times. */
 async function applyRun(run) {
   if (!scenarioForHash(run.s)) throw new Error(`scenario ${run.s.replace(/^bundle:/, "")} is not available here`);
@@ -1404,7 +1431,7 @@ async function applyRun(run) {
   if (!state.sim) throw new Error("the scenario did not start");
   checkRunCells(run);
   const busy = $("busy");
-  state.rebuilding = true;
+  setRebuilding(gen);
   state.weatherDirty = false;
   try {
     for (const a of [...run.a, ["end", run.t]]) {
@@ -1424,9 +1451,9 @@ async function applyRun(run) {
       } else if (a[0] !== "end") throw new Error(`unknown action ${a[0]}`);
     }
   } finally {
+    if (state.rebuilding === gen) setRebuilding(false); // else a reset or newer link took over
     if (gen === state.gen) {
       busy.hidden = true;
-      state.rebuilding = false;
       state.weatherDirty = false;
       state.dirty = true;
     }
@@ -1722,7 +1749,8 @@ function step(now) {
   if (state.sim && state.renderer) {
     // Recomputing spread for every cell takes ~100+ ms on big scenarios: rate-limit it
     // while a slider is being dragged.
-    if (replayActive()) state.weatherDirty = false; // the replay's schedule rules
+    // The replay's schedule rules, and a rebuild applies the run's own weather changes.
+    if (replayActive() || state.rebuilding) state.weatherDirty = false;
     if (state.weatherDirty && now - state.weatherAppliedAt > 250) {
       applyControlsWeather();
       state.weatherDirty = false;

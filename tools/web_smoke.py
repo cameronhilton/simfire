@@ -12,7 +12,8 @@ replay fixture, offline), serves it on a free local port and drives it in headle
 * scenario names are URL-encoded in fetches (N12);
 * viewer basics (N17): the scale bar and north arrow show; the time scrubber draws a past
   time and returns to live; a run link (ignition, line, weather change, snapshot/restore)
-  opened in a new page rebuilds the same run, in plain and replay mode; hostile links
+  opened in a new page rebuilds the same run, in plain and replay mode, and input during
+  the rebuild (Play, a click, the wind slider) doesn't change it; hostile links
   (half-cell, string or huge line points, an unknown tool or control, a huge run time, a
   cell off the grid, an oversize payload, a decompression bomb) show an error instead of
   hanging, and the page stays usable; a hashchange
@@ -389,6 +390,39 @@ def run_checks(url: str, headed: bool) -> bool:
             same_run(got, want) and {"i", "l", "w"} <= set(want["actions"]),
             f"{len(link)} chars, {want['time']:.0f} min, {want['areaHa']:.2f} ha,"
             f" actions {want['actions']}" + ("" if same_run(got, want) else f"; rebuilt {got}"),
+        )
+
+        # Input during a rebuild can't change it: slow the rebuild's yields so it is
+        # caught mid-way, then press Play (button and space), click to ignite and move
+        # the wind slider. The rebuilt run must still match, and the inputs unlock after.
+        slow = browser.new_page()
+        watch(slow)
+        slow.add_init_script(
+            "{ const st = window.setTimeout;"
+            " window.setTimeout = (f, d, ...a) => st(f, Math.max(d || 0, 250), ...a); }"
+        )
+        slow.goto(link)
+        slow.wait_for_function("window.simfire?.rebuilding", timeout=60000, polling=20)
+        locked = slow.evaluate("() => document.querySelector('#play').disabled")
+        slow.evaluate("() => document.querySelector('#play').click()")
+        slow.keyboard.press(" ")
+        slow.mouse.click(*cell_point(slow, 70, 30))
+        box = slow.locator("#wind").bounding_box()
+        slow.mouse.click(box["x"] + box["width"] * 0.1, box["y"] + box["height"] / 2)
+        slow.wait_for_function("!simfire.rebuilding", timeout=60000)
+        slow.wait_for_timeout(500)  # a Play that got through would advance the clock now
+        got = run_fingerprint(slow)
+        after = slow.evaluate(
+            "() => ({playing: simfire.playing, play: document.querySelector('#play').disabled,"
+            " wind: document.querySelector('#wind').disabled})"
+        )
+        slow.close()
+        check(
+            "input during a rebuild doesn't change the run",
+            locked
+            and same_run(got, want)
+            and after == {"playing": False, "play": False, "wind": False},
+            f"locked {locked}, after {after}" + ("" if same_run(got, want) else f"; rebuilt {got}"),
         )
 
         # Hostile or broken links are refused with an error, and the page stays usable.
