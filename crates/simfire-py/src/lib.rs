@@ -386,6 +386,88 @@ fn make_weather(
 
 /// A fire spread simulation. Times are minutes; wind is 20-ft open wind in m/s with the
 /// meteorological "from" direction in degrees.
+/// (speed, direction) grids.
+type WindArrays<'py> = (Bound<'py, PyArray2<f32>>, Bound<'py, PyArray2<f32>>);
+
+/// Terrain-aware wind: WindNinja's mass-conserving solver (see `simfire_core::wind`),
+/// meshed and assembled once for a landscape's elevation.
+#[pyclass(name = "TerrainWind", module = "simfire._core", frozen)]
+struct PyTerrainWind {
+    solver: simfire_core::TerrainWind,
+    shape: (usize, usize),
+}
+
+#[pymethods]
+impl PyTerrainWind {
+    #[new]
+    #[pyo3(signature = (landscape, *, latitude=37.0, mesh_resolution=None, vegetation="grass", input_height=simfire_core::wind::HEIGHT_20FT, output_height=simfire_core::wind::HEIGHT_20FT, layers=20, tolerance=0.1))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        landscape: &PyLandscape,
+        latitude: f64,
+        mesh_resolution: Option<f64>,
+        vegetation: &str,
+        input_height: f64,
+        output_height: f64,
+        layers: usize,
+        tolerance: f64,
+    ) -> PyResult<Self> {
+        use simfire_core::wind::{Roughness, WindConfig};
+        let roughness = match vegetation {
+            "grass" => Roughness::GRASS,
+            "brush" => Roughness::BRUSH,
+            "trees" => Roughness::TREES,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "vegetation must be grass, brush or trees, got {other:?}"
+                )));
+            }
+        };
+        let config = WindConfig {
+            input_height,
+            output_height,
+            roughness,
+            latitude,
+            mesh_resolution,
+            layers,
+            tolerance,
+            ..WindConfig::default()
+        };
+        let land = landscape.0.clone();
+        let solver = py
+            .detach(|| simfire_core::TerrainWind::from_landscape(&land, config))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self {
+            solver,
+            shape: (land.height(), land.width()),
+        })
+    }
+
+    /// Mesh nodes as (columns, rows, layers).
+    #[getter]
+    fn mesh_shape(&self) -> (usize, usize, usize) {
+        self.solver.mesh_shape()
+    }
+
+    /// Horizontal mesh spacing (m).
+    #[getter]
+    fn mesh_resolution(&self) -> f64 {
+        self.solver.mesh_resolution()
+    }
+
+    /// 20-ft (output-height) wind for a domain-average wind of `speed` m/s blowing from
+    /// `wind_from` degrees: (speed m/s, from-direction degrees) as 2-D float32 arrays, ready
+    /// for `wind_grid`.
+    fn solve<'py>(&self, py: Python<'py>, speed: f64, wind_from: f64) -> PyResult<WindArrays<'py>> {
+        let field = py
+            .detach(|| self.solver.solve(speed, wind_from))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let (h, w) = self.shape;
+        Ok((grid(py, h, w, field.speed), grid(py, h, w, field.direction)))
+    }
+}
+
 #[pyclass(name = "Simulation", module = "simfire._core", from_py_object)]
 #[derive(Clone)]
 struct PySimulation(Simulation);
@@ -757,6 +839,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMoisture>()?;
     m.add_class::<PyLandscape>()?;
     m.add_class::<PySimulation>()?;
+    m.add_class::<PyTerrainWind>()?;
     m.add_function(wrap_pyfunction!(fuel_models, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())

@@ -88,6 +88,12 @@ class ReplayConfig:
     #: moisture model computes (about 0.12-0.16 points of moisture per point of RH in the
     #: 10-50% range): a stand-in for a dead-moisture offset the engine doesn't have.
     rh_offset: float = 0.0
+    #: "uniform": each hour's wind is the same everywhere. "terrain": each hour's wind from
+    #: ignition on is downscaled over the terrain (:class:`simfire.wind.DownscaledWind`, the
+    #: WindNinja mass-conserving solver), with the hourly wind as the domain average.
+    wind_model: str = "uniform"
+    #: Horizontal mesh spacing (m) of the terrain wind solver.
+    wind_mesh: float = 120.0
 
 
 @dataclass
@@ -245,6 +251,28 @@ def ignition_cell(
     raise ValueError(f"no burnable region of {need} cells near ({x}, {y})")
 
 
+_TERRAIN_WIND: list[tuple[Any, float, Any]] = []
+
+
+def terrain_wind(scenario, mesh_resolution: float):
+    """The :class:`simfire.wind.DownscaledWind` for ``scenario``'s landscape, reused across
+    runs (e.g. ember seeds) so its mesh and basis solves are computed once. Keeps the last
+    two landscapes."""
+    from simfire.wind import DownscaledWind
+
+    for land, mesh, dw in _TERRAIN_WIND:
+        if land is scenario.landscape and mesh == mesh_resolution:
+            return dw
+    latitude = 37.0
+    if scenario.crs and scenario.transform:
+        _, south, _, north = scenario.bounds_lonlat()
+        latitude = (south + north) / 2
+    dw = DownscaledWind(scenario.landscape, latitude=latitude, mesh_resolution=mesh_resolution)
+    _TERRAIN_WIND.append((scenario.landscape, mesh_resolution, dw))
+    del _TERRAIN_WIND[:-2]
+    return dw
+
+
 def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -> ReplayResult:
     """Replay ``fire`` (:class:`~simfire.data.fires.FireRecord`) on ``scenario`` under hourly
     weather ``wx`` (:class:`~simfire.data.weather.HourlyWeather`)."""
@@ -288,8 +316,27 @@ def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -
         seed=cfg.seed,
         **({} if cfg.ember_rate is None else {"ember_rate": cfg.ember_rate}),
     )
+    downscale = None
+    if cfg.wind_model == "terrain":
+        terrain = terrain_wind(scenario, cfg.wind_mesh)
+        # Only hours the fire can see: spin-up winds don't affect dead fuel moisture.
+        first, last = t_ign - dt.timedelta(hours=1), perims[-1][0].time
+
+        def downscale(t, speed, wind_from):
+            return terrain(speed, wind_from) if first <= t <= last else None
+
+        nx, ny, nz = terrain.solver.mesh_shape
+        say(f"terrain wind on a {nx}x{ny}x{nz} mesh at {terrain.solver.mesh_resolution:g} m")
+    elif cfg.wind_model != "uniform":
+        raise ValueError(f"wind_model must be 'uniform' or 'terrain', got {cfg.wind_model!r}")
     weather.apply(
-        sim, wx, t0, moisture=preset, wind_factor=cfg.wind_factor, rh_offset=cfg.rh_offset
+        sim,
+        wx,
+        t0,
+        moisture=preset,
+        wind_factor=cfg.wind_factor,
+        rh_offset=cfg.rh_offset,
+        downscale=downscale,
     )
     ign_min = cfg.spinup_hours * 60.0
     say(f"conditioning fuels for {cfg.spinup_hours:g} h of weather before ignition")
@@ -461,6 +508,8 @@ def web_block(
     cfg = config or ReplayConfig()
     if cfg.ember_rate is not None:
         raise ValueError("the viewer uses the engine's ember rate; leave ember_rate unset")
+    if cfg.wind_model != "uniform":
+        raise ValueError("the viewer has no terrain wind yet; use wind_model='uniform'")
     res = run(fire, scenario, wx, cfg, progress=progress)
     t_ign = res.ignition_time
     t0 = t_ign - dt.timedelta(hours=cfg.spinup_hours)

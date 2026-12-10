@@ -356,3 +356,20 @@ class Scenario:
             _, south, _, north = self.bounds_lonlat()
             kwargs["latitude"] = (south + north) / 2
         return Simulation(self.landscape, **kwargs)
+
+    def terrain_wind(self, **kwargs):
+        """Terrain-aware wind for this landscape: a :class:`simfire.wind.DownscaledWind`.
+
+        Call it with a 20-ft wind speed (m/s) and direction to get a ``wind_grid`` for
+        :meth:`simulation`, ``set_weather`` or ``schedule_weather``. The latitude defaults
+        to the scenario's center (37° for synthetic landscapes); ``mesh_resolution``
+        defaults to :data:`simfire.wind.DEFAULT_MESH_RESOLUTION`.
+        """
+        from simfire.wind import DownscaledWind
+
+        if "latitude" not in kwargs:
+            kwargs["latitude"] = 37.0
+            if self.crs and self.transform:
+                _, south, _, north = self.bounds_lonlat()
+                kwargs["latitude"] = (south + north) / 2
+        return DownscaledWind(self.landscape, **kwargs)

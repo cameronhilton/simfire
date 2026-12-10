@@ -160,4 +160,23 @@ class Simulation:
     treatment: npt.NDArray[np.uint8]
     rate_of_spread: npt.NDArray[np.float32]
 
+class TerrainWind:
+    def __init__(
+        self,
+        landscape: Landscape,
+        *,
+        latitude: float = 37.0,
+        mesh_resolution: float | None = None,
+        vegetation: str = "grass",
+        input_height: float = 6.096,
+        output_height: float = 6.096,
+        layers: int = 20,
+        tolerance: float = 0.1,
+    ) -> None: ...
+    def solve(
+        self, speed: float, wind_from: float
+    ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]: ...
+    mesh_shape: tuple[int, int, int]
+    mesh_resolution: float
+
 def fuel_models() -> list[dict[str, Any]]: ...

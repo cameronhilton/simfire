@@ -322,6 +322,8 @@ def _replay(args: argparse.Namespace) -> int:
         seed=args.seed,
         spotting=not args.no_spotting,
         crown_fire=not args.no_crown_fire,
+        wind_model=args.wind_model,
+        wind_mesh=args.wind_mesh,
     )
     wx = replay.fetch_weather(fire, cfg)
     results = []
@@ -385,6 +387,8 @@ def _replay_set(args: argparse.Namespace) -> int:
             max_hours=args.max_hours or fire_set.SET_MAX_HOURS,
             spotting=not args.no_spotting,
             crown_fire=not args.no_crown_fire,
+            wind_model=args.wind_model,
+            wind_mesh=args.wind_mesh,
         )
         wx = replay.fetch_weather(fire, cfg)
         t0 = time.perf_counter()
@@ -708,6 +712,19 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--seeds", type=positive_int, default=1, help="run this many ember seeds")
     rp.add_argument("--no-spotting", action="store_true")
     rp.add_argument("--no-crown-fire", action="store_true")
+    rp.add_argument(
+        "--wind-model",
+        choices=["uniform", "terrain"],
+        default="uniform",
+        help="terrain: downscale each hour's wind over the terrain (WindNinja's "
+        "mass-conserving solver, simfire.wind)",
+    )
+    rp.add_argument(
+        "--wind-mesh",
+        type=float,
+        default=120.0,
+        help="terrain wind mesh spacing, m (with --wind-model terrain)",
+    )
     rp.add_argument("--json", help="write the scores as JSON here")
     rp.add_argument("--png", help="write a PNG of the last perimeter over the simulation")
     rp.add_argument("--scale", type=int, default=1)
@@ -833,6 +850,11 @@ _IGNORED: dict[str, list[tuple[tuple[str, ...], object, str]]] = {
             ("save_scenario",),
             lambda a: a.scenario,
             "--save-scenario saves the LANDFIRE download; --scenario skips it",
+        ),
+        (
+            ("wind_mesh",),
+            lambda a: a.wind_model != "terrain",
+            "--wind-mesh sets the terrain wind mesh (--wind-model terrain)",
         ),
     ],
 }

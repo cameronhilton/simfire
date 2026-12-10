@@ -225,6 +225,7 @@ def apply(
     moisture=None,
     wind_factor: float = 1.0,
     rh_offset: float = 0.0,
+    downscale=None,
 ) -> int:
     """Put ``wx`` on ``sim``'s weather schedule, with simulation time 0 at UTC ``t0``.
 
@@ -232,7 +233,16 @@ def apply(
     ``t0`` is applied immediately. Rain is :attr:`HourlyWeather.precipitation_rate`;
     ``wind_factor`` and ``rh_offset`` are as in :func:`hourly_values`. Returns the number of
     scheduled changes.
+
+    ``downscale(time, wind_speed, wind_from)``, if given, returns a ``(speed, direction)``
+    wind grid for that hour (e.g. :class:`simfire.wind.DownscaledWind`), or None to keep the
+    hour's wind uniform.
     """
+
+    def with_grid(t: dt.datetime, kw: dict[str, Any]) -> dict[str, Any]:
+        grid = downscale(t, kw["wind_speed"], kw["wind_from"]) if downscale else None
+        return kw if grid is None else {**kw, "wind_grid": grid}
+
     n = 0
     current = None
     values = hourly_values(wx, wind_factor=wind_factor, rh_offset=rh_offset)
@@ -240,11 +250,11 @@ def apply(
         kw = {**v, "moisture": moisture}
         at = (t - t0).total_seconds() / 60.0
         if at <= 0:
-            current = kw
+            current = (t, kw)
         else:
-            sim.schedule_weather(at, **kw)
+            sim.schedule_weather(at, **with_grid(t, kw))
             n += 1
     if current is None:
         raise ValueError(f"weather starts at {wx.times[0]}, after the simulation start {t0}")
-    sim.set_weather(**current)
+    sim.set_weather(**with_grid(*current))
     return n
