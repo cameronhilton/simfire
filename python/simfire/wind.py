@@ -15,8 +15,9 @@ hour. The combination is exact for the equations; it differs from a direct solve
 through the solver's stopping rule (each solve stops at WindNinja's 10% residual, which
 leaves a field within about 1-2% of the converged one).
 
-Directions are relative to grid north. Scenarios more than 1° from true north are refused on
-load (:data:`simfire.scenario.MAX_GRID_CONVERGENCE_DEG`), so the difference is small.
+Directions are relative to grid north. Turn a true-north direction into the grid frame with
+:meth:`simfire.scenario.Scenario.grid_wind_from`; replays do this for every hour
+(:func:`simfire.data.weather.apply` rotates before it calls the downscaler).
 """
 
 from __future__ import annotations

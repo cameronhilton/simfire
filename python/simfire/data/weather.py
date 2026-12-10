@@ -190,7 +190,11 @@ def fetch(
 
 
 def hourly_values(
-    wx: HourlyWeather, *, wind_factor: float = 1.0, rh_offset: float = 0.0
+    wx: HourlyWeather,
+    *,
+    wind_factor: float = 1.0,
+    rh_offset: float = 0.0,
+    grid_rotation: float = 0.0,
 ) -> list[dict[str, float]]:
     """Engine weather arguments for each hour of ``wx``: 20-ft wind (m/s), wind direction,
     air temperature, relative humidity, cloud cover (fraction) and rain rate (mm/h).
@@ -198,16 +202,22 @@ def hourly_values(
     ``wind_factor`` multiplies the 20-ft wind and ``rh_offset`` adds percentage points to
     the relative humidity (clipped to 0-100): the global knobs of :mod:`simfire.calibrate`.
     The defaults leave the weather as observed.
+
+    Weather sources give wind directions from true north; the engine reads them from grid
+    north. ``grid_rotation`` (degrees, :meth:`simfire.scenario.Scenario.grid_rotation`) is
+    added to each direction to turn it into the grid frame.
     """
     if not (np.isfinite(wind_factor) and wind_factor >= 0):
         raise ValueError(f"wind_factor must be finite and >= 0, got {wind_factor}")
     if not np.isfinite(rh_offset):
         raise ValueError(f"rh_offset must be finite, got {rh_offset}")
+    if not np.isfinite(grid_rotation):
+        raise ValueError(f"grid_rotation must be finite, got {grid_rotation}")
     rain = wx.precipitation_rate
     return [
         {
             "wind_speed": float(wx.wind_speed_20ft[i]) * wind_factor,
-            "wind_from": float(wx.wind_from[i]) % 360.0,
+            "wind_from": (float(wx.wind_from[i]) + grid_rotation) % 360.0,
             "air_temperature": float(wx.temperature[i]),
             "relative_humidity": min(max(float(wx.relative_humidity[i]) + rh_offset, 0.0), 100.0),
             "cloud_cover": float(wx.cloud_cover[i]) / 100.0,
@@ -225,18 +235,20 @@ def apply(
     moisture=None,
     wind_factor: float = 1.0,
     rh_offset: float = 0.0,
+    grid_rotation: float = 0.0,
     downscale=None,
 ) -> int:
     """Put ``wx`` on ``sim``'s weather schedule, with simulation time 0 at UTC ``t0``.
 
     Each hourly value holds from its hour until the next one. The last value at or before
     ``t0`` is applied immediately. Rain is :attr:`HourlyWeather.precipitation_rate`;
-    ``wind_factor`` and ``rh_offset`` are as in :func:`hourly_values`. Returns the number of
-    scheduled changes.
+    ``wind_factor``, ``rh_offset`` and ``grid_rotation`` are as in :func:`hourly_values`
+    (pass the scenario's :meth:`~simfire.scenario.Scenario.grid_rotation` for a
+    georeferenced grid). Returns the number of scheduled changes.
 
     ``downscale(time, wind_speed, wind_from)``, if given, returns a ``(speed, direction)``
     wind grid for that hour (e.g. :class:`simfire.wind.DownscaledWind`), or None to keep the
-    hour's wind uniform.
+    hour's wind uniform. It gets the direction already in the grid frame.
     """
 
     def with_grid(t: dt.datetime, kw: dict[str, Any]) -> dict[str, Any]:
@@ -245,7 +257,9 @@ def apply(
 
     n = 0
     current = None
-    values = hourly_values(wx, wind_factor=wind_factor, rh_offset=rh_offset)
+    values = hourly_values(
+        wx, wind_factor=wind_factor, rh_offset=rh_offset, grid_rotation=grid_rotation
+    )
     for t, v in zip(wx.times, values, strict=True):
         kw = {**v, "moisture": moisture}
         at = (t - t0).total_seconds() / 60.0

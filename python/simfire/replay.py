@@ -336,6 +336,7 @@ def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -
         moisture=preset,
         wind_factor=cfg.wind_factor,
         rh_offset=cfg.rh_offset,
+        grid_rotation=scenario.grid_rotation(),
         downscale=downscale,
     )
     ign_min = cfg.spinup_hours * 60.0
@@ -499,9 +500,10 @@ def web_block(
 
     Runs :func:`run` once, so the viewer ignites the cell a replay ignites and can show the
     offline skill scores next to its own. The weather rows are the schedule :func:`run`
-    puts on the simulation (:func:`simfire.data.weather.apply`): 20-ft wind in m/s and the
-    rain rate in mm/h, the last hour at or before the simulation start at minute 0, then
-    each later hour.
+    puts on the simulation (:func:`simfire.data.weather.apply`): 20-ft wind in m/s, its
+    direction from grid north (the source's true-north direction turned by
+    ``grid_rotation_deg``, so the viewer passes it to the engine as is) and the rain rate in
+    mm/h, the last hour at or before the simulation start at minute 0, then each later hour.
     """
     from simfire.data import fires, weather
 
@@ -521,7 +523,10 @@ def web_block(
         return (t - t0).total_seconds() / 60.0
 
     rows: list[list[float]] = []
-    values = weather.hourly_values(wx, wind_factor=cfg.wind_factor, rh_offset=cfg.rh_offset)
+    rotation = scenario.grid_rotation()
+    values = weather.hourly_values(
+        wx, wind_factor=cfg.wind_factor, rh_offset=cfg.rh_offset, grid_rotation=rotation
+    )
     for t, v in zip(wx.times, values, strict=True):
         row = [
             minutes(t),
@@ -592,6 +597,9 @@ def web_block(
                 "rain_mm_h",
             ],
             "rows": rows,
+            # Added to the source's true-north wind directions to give wind_from_deg, which
+            # is relative to grid north (Scenario.grid_rotation).
+            "grid_rotation_deg": rotation,
             "source": wx.source,
         },
         "perimeters": perimeters,

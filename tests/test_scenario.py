@@ -103,7 +103,8 @@ def test_geotiff_in_feet_is_rejected(tmp_path):
 def test_grid_convergence_is_checked(tmp_path):
     # LFPS output is Albers centred on the data: grid north within a few hundredths of a
     # degree of true north. The same grid in CONUS-wide EPSG:5070 near the Post fire is turned
-    # about 13 degrees, which would turn every true-north wind by as much, so it is refused.
+    # about 13 degrees: wind is rotated, but slope aspects in the moisture model would be off
+    # by as much, so it is refused.
     scn = Scenario.from_geotiff(FIXTURE)
     assert abs(scn.grid_convergence()) < 0.05
     assert Scenario.procedural(8, 8).grid_convergence() == 0.0
@@ -128,6 +129,75 @@ def test_grid_convergence_is_checked(tmp_path):
     assert 10 < abs(scn.grid_convergence()) < 16
     with pytest.raises(ValueError, match="from true north"):
         Scenario.load(scn.save(tmp_path / "conus"))
+
+
+def _rotated(theta_deg: float, n: int = 60, lon0: float = -119.9, lat0: float = 47.9):
+    """A flat grass grid whose grid north points ``theta_deg`` clockwise of true north, by
+    construction: a transverse Mercator CRS centred on the grid (true north is the CRS's
+    +y at its centre) and an affine transform rotated by ``theta_deg``."""
+    from simfire import Landscape
+
+    crs = f"+proj=tmerc +lat_0={lat0} +lon_0={lon0} +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m"
+    s, t = 30.0, np.radians(theta_deg)
+    # One row up (-row) moves s along bearing theta, one column right along theta + 90.
+    a, b, d, e = s * np.cos(t), -s * np.sin(t), -s * np.sin(t), -s * np.cos(t)
+    # Put the grid centre at the CRS origin.
+    c, f = -(a + b) * n / 2, -(d + e) * n / 2
+    land = Landscape(np.full((n, n), 102, np.uint8), np.zeros((n, n), np.float32), s)
+    return Scenario(land, "rotated", rasterio.crs.CRS.from_proj4(crs).to_wkt(), (a, b, c, d, e, f))
+
+
+@pytest.mark.parametrize("theta", [3.0, -2.0, 30.0])
+def test_grid_rotation_sign(theta):
+    scn = _rotated(theta)
+    # True north lies theta counterclockwise of grid north, so a true bearing is theta less
+    # measured from grid north.
+    assert scn.grid_rotation() == pytest.approx(-theta, abs=1e-3)
+    assert scn.grid_convergence() == pytest.approx(-theta, abs=0.05)
+    assert scn.grid_wind_from(90.0) == pytest.approx((90.0 - theta) % 360)
+    assert scn.grid_wind_from(theta / 2) == pytest.approx((-theta / 2) % 360)
+    assert Scenario.procedural(8, 8).grid_wind_from(370.0) == pytest.approx(10.0)
+
+
+def test_rotated_grid_within_bound_loads(tmp_path):
+    from simfire.scenario import MAX_GRID_CONVERGENCE_DEG
+
+    scn = Scenario.load(_rotated(3.0).save(tmp_path / "rot3"))
+    assert scn.grid_rotation() == pytest.approx(-3.0, abs=1e-3)
+    assert MAX_GRID_CONVERGENCE_DEG < 10  # EPSG:5070 in the West stays refused (above)
+    with pytest.raises(ValueError, match="from true north"):
+        Scenario.load(_rotated(MAX_GRID_CONVERGENCE_DEG + 1).save(tmp_path / "rot-big"))
+
+
+def test_rotated_wind_spreads_fire_along_true_bearing():
+    """A true-west wind on a grid turned 30° pushes the fire true east, checked in lon/lat,
+    independent of the sign convention."""
+    import datetime as dt
+
+    from simfire import Moisture
+    from simfire.data import weather
+
+    scn = _rotated(30.0, n=120)
+    t0 = dt.datetime(2025, 7, 1, tzinfo=dt.UTC)
+    hours = 4
+    wx = weather.HourlyWeather(
+        [t0 + dt.timedelta(hours=i) for i in range(hours)],
+        *(np.full(hours, v, np.float64) for v in (30.0, 15.0, 8.0, 270.0, 0.0, 0.0)),
+        source={},
+    )
+    bearings = {}
+    for name, rotation in (("rotated", scn.grid_rotation()), ("unrotated", 0.0)):
+        sim = scn.simulation(moisture=Moisture.dry(), spotting=False, crown_fire=False)
+        weather.apply(sim, wx, t0, moisture=Moisture.dry(), grid_rotation=rotation)
+        assert sim.ignite(30, 60)
+        sim.advance(30)
+        rows, cols = np.nonzero(sim.arrival <= sim.time)
+        lon0, lat0 = scn.cell_to_lonlat(30, 60)
+        lon1, lat1 = scn.cell_to_lonlat(float(cols.mean()), float(rows.mean()))
+        dx = (lon1 - lon0) * np.cos(np.radians(lat0))
+        bearings[name] = float(np.degrees(np.arctan2(dx, lat1 - lat0)))
+    assert bearings["rotated"] == pytest.approx(90.0, abs=3.0)
+    assert bearings["unrotated"] == pytest.approx(120.0, abs=3.0)  # turned by the grid
 
 
 def test_export_web_refuses_unsafe_names(tmp_path):

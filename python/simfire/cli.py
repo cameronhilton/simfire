@@ -123,7 +123,8 @@ def _run(args: argparse.Namespace) -> int:
     scn = _load(args)
     kwargs = {
         "wind_speed": mph(args.wind_mph),
-        "wind_from": args.wind_from,
+        # Degrees from true north; the engine reads them from grid north.
+        "wind_from": scn.grid_wind_from(args.wind_from),
         "moisture": MOISTURE[args.moisture](),
         "air_temperature": args.air_temp,
         "spotting": not args.no_spotting,
@@ -571,7 +572,12 @@ def main(argv: list[str] | None = None) -> int:
     ig.add_argument("--ignite", help="ignition cell as x,y (column,row); default: center")
     ig.add_argument("--ignite-lonlat", help="ignition point as lon,lat (georeferenced scenarios)")
     r.add_argument("--wind-mph", type=float, default=10.0, help="20-ft wind speed")
-    r.add_argument("--wind-from", type=float, default=270.0, help="degrees the wind blows from")
+    r.add_argument(
+        "--wind-from",
+        type=float,
+        default=270.0,
+        help="degrees the wind blows from (true north on a georeferenced scenario)",
+    )
     r.add_argument("--moisture", choices=sorted(MOISTURE), default="dry")
     r.add_argument("--air-temp", type=float, default=25.0, help="air temperature, °C")
     r.add_argument("--no-spotting", action="store_true", help="disable ember spotting")

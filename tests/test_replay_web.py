@@ -92,9 +92,13 @@ def test_perimeters_ordered_in_bounds_and_rasterized(exported):
 
 
 def test_weather_schedule_is_what_replay_applies(exported):
-    _, path, fire, _, wx = exported
+    _, path, fire, scn, wx = exported
     block = json.loads(path.read_text())["replay"]
     rows = block["weather"]["rows"]
+    # Directions are turned from true north to grid north, as replay.run turns them.
+    rotation = block["weather"]["grid_rotation_deg"]
+    assert rotation == scn.grid_rotation() != 0.0
+    assert abs(rotation) < 0.05
     t0 = dt.datetime.fromisoformat(block["sim_start"])
     assert t0 == fire.discovery - dt.timedelta(hours=CFG.spinup_hours)
     assert block["ignition_minutes"] == CFG.spinup_hours * 60
@@ -108,7 +112,7 @@ def test_weather_schedule_is_what_replay_applies(exported):
         assert row[1] == pytest.approx(wx.wind_speed_10m[i] / 1.15)
         assert row[2:] == pytest.approx(
             [
-                wx.wind_from[i] % 360,
+                (wx.wind_from[i] + rotation) % 360,
                 wx.temperature[i],
                 wx.relative_humidity[i],
                 wx.cloud_cover[i] / 100,

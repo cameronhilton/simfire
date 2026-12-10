@@ -41,10 +41,16 @@ _LANDFIRE_LAYERS = {
 
 #: Largest grid convergence (angle between grid north and true north, anywhere on the grid)
 #: a georeferenced scenario may have. The engine reads wind directions and computes aspect
-#: in the grid frame, while weather sources report wind from true north, so a larger angle
-#: would turn every wind by that much. LFPS output (Albers centred on the request) is far
-#: below this; CONUS-wide EPSG:5070 is 10-15 degrees off in the West.
-MAX_GRID_CONVERGENCE_DEG = 1.0
+#: in the grid frame, while weather sources report wind from true north. Wind is rotated
+#: into the grid frame (:meth:`Scenario.grid_rotation`, applied by
+#: :func:`simfire.data.weather.apply` in replays and by ``simfire run --wind-from``), so the
+#: bound no longer protects wind. It remains for what is not rotated: the dead fuel moisture
+#: model measures aspect from grid north, so a slope's solar heating is computed for an
+#: aspect off by the convergence, and wind is rotated by the grid centre's value, so it is
+#: off by the convergence's spread across the grid elsewhere. Both are small below 5°. LFPS
+#: output (Albers centred on the request) is within about 0.2°; CONUS-wide EPSG:5070 is
+#: 10-15° off in the West and is refused.
+MAX_GRID_CONVERGENCE_DEG = 5.0
 
 
 def _require_rasterio():
@@ -113,7 +119,7 @@ class Scenario:
                     "Reproject first to an equal-area projection centred on the data (e.g. "
                     "gdalwarp -t_srs '+proj=aea +lat_1=.. +lat_2=.. +lat_0=.. +lon_0=<centre> "
                     "+datum=NAD83' -tr 30 30); CONUS-wide EPSG:5070 rotates grid north several "
-                    "degrees from true north in the West, which skews wind directions."
+                    "degrees from true north in the West (see MAX_GRID_CONVERGENCE_DEG)."
                 )
             if ds.crs.linear_units_factor[1] != 1.0:
                 raise ValueError(
@@ -309,30 +315,51 @@ class Scenario:
         georeferencing. Convergence varies smoothly, so the corners bound it on the grid."""
         if not (self.crs and self.transform):
             return 0.0
-        fwd, inv = self._transformer(True), self._transformer(False)
-        a, b, c, d, e, f = self.transform
-        det = a * e - b * d
         h, w = self.landscape.shape
-        worst = 0.0
-        for col, row in ((0, 0), (w, 0), (w, h), (0, h), (w / 2, h / 2)):
+        angles = self._convergence_at([(0, 0), (w, 0), (w, h), (0, h), (w / 2, h / 2)])
+        return max(angles, key=abs)
+
+    def grid_rotation(self) -> float:
+        """Degrees to add to a bearing measured from true north (such as a weather source's
+        wind direction) to measure it from grid north, the engine's frame: the convergence
+        at the grid's centre (positive: true north lies clockwise of grid north). 0 without
+        georeferencing. :meth:`grid_wind_from` applies it."""
+        if not (self.crs and self.transform):
+            return 0.0
+        h, w = self.landscape.shape
+        return self._convergence_at([(w / 2, h / 2)])[0]
+
+    def grid_wind_from(self, true_from: float) -> float:
+        """A wind direction (degrees the wind blows from, clockwise from true north) in the
+        engine's grid frame, in [0, 360)."""
+        return (true_from + self.grid_rotation()) % 360.0
+
+    def _convergence_at(self, points: Sequence[tuple[float, float]]) -> list[float]:
+        """Clockwise angle from grid north to true north, degrees, at grid points (col, row)
+        given at cell corners (``(0, 0)`` is the grid's top-left corner)."""
+        fwd, inv = self._transformer(True), self._transformer(False)
+        a, b, c, d, e, f = self.transform  # type: ignore[misc]
+        det = a * e - b * d
+        out = []
+        for col, row in points:
             x, y = a * col + b * row + c, d * col + e * row + f
             lon, lat = fwd.transform(x, y)
             x2, y2 = inv.transform(lon, lat + 1e-3)  # a step towards true north
             dcol = (e * (x2 - x) - b * (y2 - y)) / det
             drow = (-d * (x2 - x) + a * (y2 - y)) / det
-            angle = float(np.degrees(np.arctan2(dcol, -drow)))
-            worst = angle if abs(angle) > abs(worst) else worst
-        return worst
+            out.append(float(np.degrees(np.arctan2(dcol, -drow))))
+        return out
 
     def check_grid_convergence(self, where: str = "scenario") -> None:
         """Raise if grid north is more than :data:`MAX_GRID_CONVERGENCE_DEG` from true north
-        anywhere on the grid (wind directions would be turned by that much)."""
+        anywhere on the grid (slope aspects would be off by that much; see the constant)."""
         angle = self.grid_convergence()
         if abs(angle) > MAX_GRID_CONVERGENCE_DEG:
             raise ValueError(
                 f"{where}: grid north is {angle:+.2f} degrees from true north (limit "
-                f"{MAX_GRID_CONVERGENCE_DEG:g}), so true-north wind directions would be turned "
-                "by that much. Reproject to an equal-area projection centred on the data, e.g. "
+                f"{MAX_GRID_CONVERGENCE_DEG:g}), so slope aspects in the moisture model would "
+                "be off by that much. Reproject to an equal-area projection centred on the "
+                "data, e.g. "
                 "gdalwarp -t_srs '+proj=aea +lat_1=.. +lat_2=.. +lat_0=.. +lon_0=<centre> "
                 "+datum=NAD83' -tr 30 30 (LANDFIRE LFPS output already is)."
             )
@@ -360,7 +387,8 @@ class Scenario:
     def terrain_wind(self, **kwargs):
         """Terrain-aware wind for this landscape: a :class:`simfire.wind.DownscaledWind`.
 
-        Call it with a 20-ft wind speed (m/s) and direction to get a ``wind_grid`` for
+        Call it with a 20-ft wind speed (m/s) and a direction relative to grid north
+        (:meth:`grid_wind_from` turns a true-north one) to get a ``wind_grid`` for
         :meth:`simulation`, ``set_weather`` or ``schedule_weather``. The latitude defaults
         to the scenario's center (37° for synthetic landscapes); ``mesh_resolution``
         defaults to :data:`simfire.wind.DEFAULT_MESH_RESOLUTION`.
