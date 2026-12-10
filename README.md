@@ -1,94 +1,106 @@
-# SimFire Fire Simulator
+# SimFire
+
+Fast, validated wildfire spread simulation on real landscapes, built for interactive
+exploration and reinforcement learning.
 
 <p align="center">
-    <img src="https://raw.githubusercontent.com/mitrefireline/simfire/main/assets/icons/rl_logo_horizontal.png">
+  <img src="assets/julian_santa_ana.jpg" width="560"
+       alt="Simulated 10-hour Santa Ana wind fire near Julian, California on LANDFIRE fuels and terrain">
+  <br><em>10 hours of a 25 mph northeast-wind fire near Julian, CA, on real LANDFIRE 2025 fuels and
+  terrain. The fire breaches roads only where its flames are long enough.</em>
 </p>
 
-## Introduction
+> **v3 is a ground-up rewrite** of [MITRE SimFire](https://github.com/mitrefireline/simfire)
+> (v2 lives in git history). The plan and rationale are in [docs/PLAN.md](docs/PLAN.md).
 
-SimFire uses [PyGame](https://www.pygame.org/wiki/about) to display and simulate different fire spread models, including the Rothermel Surface fire spread model described in [this](https://www.fs.usda.gov/rm/pubs_series/rmrs/gtr/rmrs_gtr371.pdf) paper.
+## What's inside
 
-For more comprehensive documentation, go to our [docs page](https://mitrefireline.github.io/simfire).
+- **Physics validated against BehavePlus.** Rothermel (1972) surface fire with Albini (1976)
+  multi-size-class weighting, dynamic herbaceous curing, wind adjustment factors and elliptical
+  fire shape. This is a port of the USFS [`behave`](https://github.com/firelab/behave) engine and
+  matches it on **12,720 test cases** (every standard fuel model × moisture × wind × slope ×
+  direction × canopy combination). All 13 Anderson and 40 Scott & Burgan fuel models are included.
+- **Event-driven minimum-travel-time spread.** Each cell records the fire's arrival time,
+  processed in time order on a 16-neighbor stencil, so there are no octagon artifacts and step
+  size does not change the result. 512² grids advance in ~0.06 ms per simulated minute
+  (~2,000× faster than v2).
+- **Barriers that behave like barriers.** Hand lines, dozer lines and roads have real widths.
+  They hold unless the flame length is long enough to breach them (Wilson 1988), so the
+  simulation reproduces the tactical limits crews use. Wet lines and retardant slow spread.
+- **Real data in one call.** A client for the LANDFIRE Product Service v2 fetches fuels,
+  elevation and canopy for any CONUS bounding box on a native 30 m equal-area grid, then
+  caches it.
+- **A Rust core** (`crates/simfire-core`) with Python bindings, in the same shape as a future
+  WebAssembly build for the browser viewer.
 
-This repository is part of the MITRE Fireline project and is associated with both [BurnMD](https://github.com/mitrefireline/burnmd) and [SimHarness](https://github.com/mitrefireline/simharness). BurnMD is used in the `HistoricalDataLayer` to provide historical fire data for the simulation. SimHarness is a reinforcement learning training harness that uses this simulator to train agents to fight fires.
+## Quick start
 
-## Running the Simulation
-<figure>
-    <p align="center">
-        <img src="https://raw.githubusercontent.com/mitrefireline/simfire/main/assets/gifs/simulation_33.06N_116.58W.gif" width="225" />
-        <img src="https://raw.githubusercontent.com/mitrefireline/simfire/main/assets/gifs/simulation_39.67N_119.80W.gif" width="225" />
-        <br><b>Left: Fire simulated near Julian, CA. Right: Fire simulated near Reno, NV.
-        <br>Both fires have winds from the east at 20mph<b>
-    </p>
- </figure>
-
-Install `simfire` by following the [installation instructions](#installing-the-package). Then run the `run_game.py` script:
-
-```shell
-python run_game.py
+```bash
+uv sync --all-extras                     # builds the Rust extension (needs a Rust toolchain)
+uv run simfire run --size 320 --seed 4 --wind-mph 14 --wind-from 240 --hours 8 --out fire.gif
 ```
 
-### Running as a Python Module
+Real terrain:
+
+```bash
+# LANDFIRE requires an email address per request (no key). Set it once:
+export SIMFIRE_LANDFIRE_EMAIL=you@example.com
+uv run simfire fetch --bbox -116.70 32.98 -116.52 33.12 --name julian --out scenarios/julian
+uv run simfire run --scenario scenarios/julian --ignite-lonlat=-116.585,33.095 \
+    --wind-mph 25 --wind-from 45 --moisture very-dry --hours 8 --out julian.gif
+```
+
+From Python:
 
 ```python
-from simfire.sim.simulation import FireSimulation
-from simfire.utils.config import Config
+import simfire
+from simfire import viz
 
-config = Config("configs/operational_config.yml")
-sim = FireSimulation(config)
+scn = simfire.Scenario.from_landfire((-116.70, 32.98, -116.52, 33.12), name="julian")
+sim = scn.simulation(wind_speed=simfire.mph(25), wind_from=45, moisture=simfire.Moisture.very_dry())
+sim.ignite(*scn.lonlat_to_cell(-116.585, 33.095))
+sim.advance(120)                                     # minutes
+sim.apply_treatment([(x, 150) for x in range(300, 380)], "dozer")
+counterfactual = sim.copy()                          # cheap: the landscape is shared
+sim.advance(6 * 60)
 
-# Run a 1 hour simulation
-sim.run("1h")
-
-# Run the same simulation for 30 more minutes
-sim.run("30m")
-
-# Render the next 2 hours of simulation
-sim.rendering = True
-sim.run("2h")
-
-# Now save a GIF and fire spread graph from the last 2 hours of simulation
-sim.save_gif()
-sim.save_spread_graph()
-# Saved to the location specified in the config: simulation.sf_home
-
-# Update agents for display
-# (x, y, agent_id)
-agent_0 = (5, 5, 0)
-agent_1 = (5, 5, 1)
-
-agents = [agent_0, agent_1]
-
-# Create the agents on the display
-sim.update_agent_positions(agents)
-
-# Loop through to move agents
-for i in range(5):
-    agent_0 = (5 + i, 5 + i, 0)
-    agent_1 = (5 + i, 5 + i, 1)
-    # Update the agent positions on the simulation
-    sim.update_agent_positions([agent_0, agent_1])
-    # Run for 1 update step
-    sim.run(1)
-
-# Turn off rendering so the display disappears and the simulation continues to run in the
-# background
-sim.rendering = False
+sim.arrival          # float32 [rows, cols]: fire arrival time in minutes (inf = unburned)
+sim.burn_state       # uint8: 0 unburned, 1 burning, 2 burned
+sim.flame_length     # float32: flame length (m) when each cell ignited
+viz.save_png(viz.render(sim), "julian.png")
 ```
 
-## Installing the Package
+Units are SI: meters, minutes, and 20-ft wind in m/s (use `simfire.mph()` / `simfire.kmh()`)
+with the meteorological "from" direction. Row 0 is north.
 
-```shell
-pip install simfire
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/simfire-core` | Rust engine: fuels, surface fire, landscape, spread, procedural terrain |
+| `crates/simfire-py` | PyO3 bindings (`simfire._core`) |
+| `python/simfire` | Python API: scenarios, LANDFIRE client, rendering, CLI |
+| `tools/behave_oracle` | Generates the BehavePlus reference data used by the parity test |
+| `docs/PLAN.md` | Modernization plan and roadmap |
+
+## Development
+
+```bash
+tools/check.sh            # the full gate: Rust fmt/clippy/tests, extension build, ruff, pytest
+cargo run --release -p simfire-core --example bench
+uv run pytest -m network  # live LANDFIRE test
 ```
 
-## Contributing
+## Roadmap
 
-For contributing, see the [Contribution Page](https://mitrefireline.github.io/simfire/contributing.html) in our [docs](https://mitrefireline.github.io/simfire).
+Next up: ember spotting and crown fire, a browser viewer (WebAssembly + MapLibre), Gymnasium
+and PettingZoo environments with PPO baselines (replacing SimHarness), historical fire replay
+(BurnMD, WFIGS) and calibration. See [docs/PLAN.md](docs/PLAN.md).
 
-## Citation
+## Credits and license
 
-To cite this software, use the “Cite this repository” link built into GitHub on the right.
-
-### Copyright
-Copyright ©2023 The MITRE Corporation. ALL RIGHTS RESERVED. Approved for Public Release; Distribution Unlimited. Public Release Case Number 22-3261.
+Apache-2.0. Originally developed by The MITRE Corporation as part of the
+[MITRE Fireline](https://github.com/mitrefireline) project (Public Release Case Number 22-3261).
+If this code is used in a deployment or embedded in another project, MITRE asks that you email
+opensource@mitre.org. The fuel model table and surface fire equations follow the public-domain USFS
+Missoula Fire Sciences Laboratory `behave` library.

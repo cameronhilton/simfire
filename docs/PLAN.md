@@ -1,0 +1,343 @@
+# SimFire + SimHarness modernization plan
+
+_Review date: 2026-12-09. Repos reviewed: `simfire` @ 04905b1 (last commit Nov 2024), `simharness` @ 0ffdd5d (last commit Aug 2024)._
+
+---
+
+## 0. Progress (updated 2026-12-09)
+
+| Phase | Status | Evidence |
+|---|---|---|
+| 0: v2 oracle | Skipped. BehavePlus (`firelab/behave`) is the oracle instead | `tools/behave_oracle/` |
+| 1: Rust engine | **Done (MVP)** | Behave parity on 12,720 surface-fire cases; MTT spread with 24-offset stencil; barrier breaching (Wilson 1988); weather schedule; `copy()` for counterfactuals. 512² at ~0.06 ms/step (~2,200× v2) |
+| 2: Data pipeline | **Done (MVP)** | LANDFIRE LFPS v2 client (`simfire fetch`), cached scenario bundles, procedural terrain, PNG/GIF/WebP render, `simfire run` CLI |
+| 3: Web viewer | Not started | |
+| 4: RL | Not started | |
+| 5: Follow-ons | Not started | |
+
+Known gaps in the current engine: no ember spotting or crown fire yet (both matter a lot for Santa Ana runs), procgen is single-threaded, `is_extinguished` ignores scheduled weather, and wetline/retardant don't decay.
+
+---
+
+## 1. TL;DR
+
+- **Neither repo runs as shipped on a current machine.** SimFire's pinned dependencies won't install on Python 3.12. SimHarness needs Python 3.9 (end of life since Oct 2025) and Ray 2.10.
+- **The real-world data path is broken.** The `landfire` client (last released Mar 2023) scrapes a LANDFIRE page that now returns 404, and LANDFIRE moved to a new v2 job API. Every operational and historical scenario fails.
+- **Performance is limited by the design, not by tuning.** The fire state is a Python list of pygame sprite objects, and each step loops over every burning cell in Python. A naive NumPy stencil with the *same physics* is **~60× faster per step** and **~100× faster to initialize** (numbers below).
+- **The physics has real correctness issues:** non-square pixels with real data, only the 1-hour fuel class, no midflame wind adjustment, last-write-wins spread accumulation, and a frame-based burnout.
+- **Recommendation:** rewrite the core as a small **Rust engine** with **Python bindings** (for RL and data) and a **WebAssembly build** (for a browser viewer). Keep the Python data pipeline and replace pygame with a map-based web UI. Replace Ray/RLlib with a lightweight PPO stack that trains comfortably on the M4 Pro.
+- **Effort (rough, agent-assisted):** about **3–5 weeks of focused sessions** gets you a working core, real data, a polished viewer and RL training on this Mac. A "something runs today" stabilization pass takes about half a day.
+
+---
+
+## 2. What I actually tested
+
+| Check | Result |
+|---|---|
+| `pip install -e .` on Python 3.12 with the project's constraints | ❌ `reportlab ^3.6` builds from source and its build downloads fonts from a URL that now returns **HTTP 403** |
+| Install with latest versions of the same dependencies | ❌ `import simfire` fails: `pkg_resources` was removed from setuptools |
+| …after patching that | ❌ `geotiff` (unmaintained) hard-pins `zarr==2.12`, which breaks against current `numcodecs` |
+| …after pinning `numcodecs<0.13` | ❌ 35/97 tests fail: reportlab 4 needs a `rlPyCairo` backend, which needs system cairo, only to rasterize a contour SVG |
+| …after replacing that SVG step with a direct matplotlib render | ✅ **94/97 pass**. The 3 remaining failures are all LANDFIRE |
+| LANDFIRE via the `landfire` client | ❌ `ProductSearch` scrapes `lfps.usgs.gov/helpdocs/productstable.html`, which now returns 404. The new `lfps.usgs.gov/api/job/submit` requires an `Email` parameter |
+| Other API breakage found | `collections.Sequence` (removed in Python 3.10), `scipy.ndimage.morphology` (removed), pydantic-v1 config in the `landfire` client |
+| BurnMD historical dataset | ✅ Still downloadable: 362 MB `BurnMD.zip` via Git LFS on `mitrefireline/burnmd` |
+| Modern data endpoints | ✅ NIFC WFIGS perimeters, USGS 3DEP elevation ImageServer and NOAA HRRR on AWS all respond |
+| SimHarness dependency resolution | Resolves only on Python 3.9 or 3.11. No `ray==2.10` wheels for 3.12 |
+| Vulnerability audit (`pip-audit` on both `poetry.lock` files) | simfire: 237 advisory entries across 22 packages (Pillow, GitPython, urllib3, setuptools…). simharness: 474 entries across 38 packages (aiohttp, Pillow, aim, torch 2.1, ray 2.10, cryptography, starlette…). Some entries are duplicate aliases, but the lockfiles need a full refresh either way |
+
+The minimal patches that make the old code run are listed in §8, Phase 0.
+
+### Performance benchmark (functional config, chaparral, M4 Pro, headless)
+
+| Grid | Original SimFire init | Original ms/step | NumPy-stencil prototype init | Prototype ms/step |
+|---|---|---|---|---|
+| 128² | 0.39 s | 23 ms | 3 ms | 0.16 ms |
+| 256² | 1.17 s | 50 ms | 12 ms | 0.52 ms |
+| 512² | 4.63 s | **125 ms** | 47 ms | **2.0 ms** |
+| 1024² | – | – | 0.2 s | 8 ms |
+| 2048² | – | – | 0.8 s | 32 ms |
+
+The profile of the original at 256², 150 steps:
+
+- About 80% of the time is spent in `FireManager._get_new_locs._filter_function`: 2.5 million Python calls, one per neighbor per burning cell per step.
+- Next come `dataclasses.astuple` on the object array of `Fuel` dataclasses, and a networkx graph that is updated every step.
+- Cost per step grows with the fire front at about 11 µs per burning cell.
+
+The prototype is not optimized: it recomputes the full grid with 8 shifted masks. A compiled engine that only touches the active fire front would be another 10–100× faster.
+
+**What this means for RL:** the original reached roughly 20–40 env steps/s per worker, and the RL harness also runs a second "benchmark" sim in lockstep. With 8 Ray workers, 10M steps take on the order of **10+ hours**. With a compiled batched engine, 10M steps on this Mac should take **under an hour** (estimate, to be verified in Phase 4).
+
+---
+
+## 3. Code review findings
+
+### 3.1 SimFire: architecture and structure
+
+1. **Rendering objects are the simulation state.** `FireManager.sprites` is a list of `pygame.sprite.Sprite` objects (one per burning cell), with a parallel `durations` list. Every step does Python work per sprite. The "headless" flag is threaded through every constructor to avoid creating surfaces.
+2. **Object arrays of dataclasses.** `terrain.fuels` is an `ndarray[object]` of `Fuel` dataclasses, built with `np.vectorize`. Reading them needs `astuple` per cell, and `get_attribute_data()` loops over every pixel in Python.
+3. **`Config` is a 1,143-line god object.** It parses YAML, downloads LANDFIRE data, generates terrain, generates wind and picks random boxes in its constructor. `reset_terrain`, `reset_wind` and `reset_fire` mutate it in place. Building a config at 512² takes 4.6 s, which is expensive for RL resets.
+4. **`_save_data` is O(n²).** Every step it re-reads the whole fire-map history from disk, appends one frame and rewrites it all. It also rewrites `metadata.json` every step.
+5. **The rendering pipeline is convoluted.** The terrain background is built as matplotlib contour → SVG temp file → svglib → reportlab → PIL. It redirects `sys.stdout` to suppress C noise. Turning rendering on creates a new pygame window every time, and every frame is kept in memory as a PIL image for a later GIF.
+6. **Fragile paths.** CFD wind loads `pregenerated_wind_files/*.npy` from a relative path, so it only works from one working directory. Data lands in `~/.simfire` via a global `SF_HOME` environment variable that the simulation sets as a side effect.
+7. **Bugs found while reading:**
+   - `set_layer_types({"fuel": ...})` raises `KeyError`: it always reads `types["elevation"]` at the end.
+   - `update_agent_positions` rescans the full grid for each agent.
+   - `_correct_pos` is unused and unclear.
+   - `binary_dilation(fuel == 91, [[5,5,5]])` dilates urban cells horizontally only.
+   - The LANDFIRE year logic is hard-coded (`layer_search[1]` index magic for 2019 vs 2020).
+8. **Tooling is from 2022:** Poetry with `python = "~3.9"`, mypy 0.991, flake8, black and isort. There is also a leftover GitLab CI next to GitHub Actions, and the CI installs Poetry with `curl -sSkL` (TLS verification disabled).
+
+### 3.2 SimFire: physics and model fidelity
+
+These matter if the goal is "useful", not just "fast":
+
+| Issue | Effect |
+|---|---|
+| Real data is fetched in **EPSG:4326** (lat/lon), then every pixel is treated as a 30 m square | At 38°N a 0.000277° pixel is about 31 m north–south but only about 24 m east–west. East–west spread distances are off by about 25%, and the error varies with latitude |
+| Only the **1-hour dead fuel load** is used, with FBFM13 only | Ignores 10-hour, 100-hour and live fuels. LANDFIRE's primary product is now **FBFM40** (Scott & Burgan), which isn't supported |
+| Wind is used directly as **midflame wind**, with no wind adjustment factor and no wind limit | Spread is too fast under strong wind |
+| Spread accumulation does `rate_of_spread[y, x] = R` with duplicate indices | When several burning neighbors feed the same cell, the **last write wins**. The result is arbitrary, not the max or a sum |
+| No distance correction for diagonals; the ignition threshold is `burn_amount > pixel_scale` | Diagonal spread is about 41% too fast. Combined with 8-neighbor stepping, this produces the octagon-shaped fire in every GIF |
+| `max_fire_duration` is counted in **frames**, not minutes | Burnout depends on `update_rate`. Residence time should come from the fuel (≈ 384/σ minutes) |
+| Default fuel moisture `0.001` (0.1%) | Unrealistically dry, so everything burns |
+| Control lines **subtract** a constant from the rate of spread (980/490/245 ft/min); they are 1 cell wide regardless of `pixel_scale` | Effectively binary barriers. Fire can slip diagonally through 1-cell lines |
+| No spotting, crown fire, time-varying weather, diurnal moisture or suppression production rates | Fine for v1, but these are the things that make mitigation decisions interesting |
+
+The Rothermel formula itself in `world/rothermel.py` is a faithful single-size-class implementation and is a good starting point.
+
+### 3.3 SimHarness
+
+1. **The stack is end-of-life:** Python 3.9, Ray 2.10, RLlib's **old API stack** (`ModelV2`, `TorchModelV2`, `RolloutWorker`, `WorkerSet`, `Episode`, `DefaultCallbacks`, `config.rollouts`). These APIs are deprecated or removed in current Ray, so this is a port, not an upgrade.
+2. **The dependency specs contradict each other.** `requirements.txt` asks for simfire 1.5.9, gymnasium 0.26.3 and torch 1.13+cu116. `pyproject.toml` asks for simfire ~2, gymnasium 0.28.1 and torch ^2.1. The CUDA wheels don't exist on macOS at all.
+3. **There are two parallel environment hierarchies.** The legacy one is `reactive.py` and `reactive_marl.py` (1,750 lines). The newer one is `fire_harness.py` and its subclasses (1,160 lines). There is also a 900-line `InitializeSimfire` callback that manages simulator state across Ray workers.
+4. **365 FIXME/TODO markers and 2 test files** across about 10k lines.
+5. **The counterfactual reward runs a full second simulation in lockstep** (`benchmark_sim`). That roughly doubles the cost even though the no-mitigation outcome is deterministic per scenario and could be computed once and cached.
+6. Experiment tracking uses Aim 3.17 (38 advisories in the lock). Configuration is a deep Hydra tree with about 25 YAML files.
+
+### 3.4 What is worth keeping (the spirit)
+
+- The concept: an **open, Rothermel-based, RL-friendly wildfire sim** where agents (firefighters) move and dig lines while a real-terrain fire spreads.
+- The **real-world grounding**: LANDFIRE fuels and topography, BurnMD historical fires with mitigations and perimeters.
+- The **simple Python API**: `sim.run("2h")`, `update_mitigation(...)`, `update_agent_positions(...)`, `get_attribute_data()`. The new engine should keep a compatible shim.
+- The RL framing in SimHarness: movement + interaction actions, multi-agent, damage-aware rewards, evaluation on fixed fire scenarios.
+
+---
+
+## 4. Should it still be Python?
+
+**Mostly no for the engine, yes for the edges.**
+
+| Option | Speed vs today | Browser UI | Batched RL envs | Effort | Verdict |
+|---|---|---|---|---|---|
+| A. Fix Python + NumPy/Numba | 50–100× | ❌ (needs a separate JS port) | OK, but GIL-bound | Low | Good **stopgap** and reference oracle |
+| B. JAX (vmap all envs on GPU) | Large on CUDA | ❌ | Excellent on CUDA | Medium | Weak on Apple Silicon (Metal backend is experimental) |
+| C. **Rust core + PyO3 + WASM** | 500–5000× (estimate) | ✅ same engine in the browser | ✅ multi-threaded, no GIL | Medium | **Recommended** |
+| D. TypeScript only | ~Numba | ✅ | ❌ awkward for RL | Medium | Loses the Python and RL ecosystem |
+
+Why Rust:
+
+- **One deterministic engine** serves three frontends: Python (RL, notebooks), the browser (an interactive viewer anyone can open) and a CLI (batch runs).
+- The engine is small: a grid, a priority queue and about 200 lines of fire-behavior math. That is an ideal Rust crate.
+- `rayon` gives batched environments across all 12 M4 cores with no Python overhead.
+- `maturin` produces wheels for macOS, Linux and Windows. `wasm-bindgen` produces the web build.
+
+Python stays for what it's best at: geospatial data (rasterio, pyproj, xarray), RL training (PyTorch on MPS) and notebooks.
+
+---
+
+## 5. Target architecture
+
+```
+simfire/                       (monorepo, v3)
+├── crates/
+│   ├── simfire-core/          Rust: fuels, Rothermel+Albini, wind/slope, spread engine,
+│   │                          mitigations, suppression resources, seeded RNG, scenario IO
+│   ├── simfire-py/            PyO3 bindings → `import simfire` (compat shim for v2 API)
+│   └── simfire-wasm/          wasm-bindgen build for the web viewer
+├── python/
+│   ├── simfire/               Python package: API, data pipeline, plotting, exports
+│   │   └── data/              LANDFIRE v2, 3DEP, BurnMD, WFIGS, HRRR → scenario bundles
+│   └── firegym/               (replaces simharness) Gymnasium/PettingZoo envs, PPO, eval
+├── web/                       TypeScript + Vite: MapLibre/deck.gl viewer, editor, playback
+└── scenarios/                 small curated scenario bundles + golden test outputs
+```
+
+### 5.1 Engine design
+
+- **State as a fire arrival-time field** (`f32` per cell) instead of per-step status maps:
+  - Burning means `t_arrival ≤ now < t_arrival + residence_time`. Burned means `now ≥ t_arrival + residence_time`.
+  - A whole run is stored as one float raster.
+  - Scrubbing the timeline in the UI is free.
+  - The final perimeter at any time is one threshold.
+- **Event-driven spread**: Dijkstra / minimum-travel-time style propagation, as in FlamMap MTT:
+  - Use a **16-neighbor stencil** to kill the octagon artifact.
+  - Use **elliptical spread** (head rate of spread from Rothermel, length-to-width ratio from wind), with proper diagonal distances.
+  - `advance(dt)` processes events up to the new time. A new fireline only changes edge costs on unburned cells, so steps are incremental.
+- **Fuel model:**
+  - Full Rothermel 1972 with **Albini 1976 multi-size-class** weighting (dead 1/10/100-hour, live herbaceous, live woody).
+  - **All 40 Scott & Burgan (FBFM40) models** and their non-burnable classes, plus the 13 Anderson models.
+  - Dynamic herbaceous curing.
+  - Fuels stored as a `u8` fuel-model index plus lookup tables (struct-of-arrays, cache friendly).
+- **Environment:**
+  - 20 ft wind → midflame via a wind adjustment factor; wind limit; slope via tan φ projected onto the spread direction.
+  - Per-class dead and live moisture.
+  - Time-varying wind and moisture grids, interpolated hourly.
+- **Mitigations as resources, not pixels:**
+  - Hand crews, dozers and engines with **line production rates** by fuel and slope (NWCG tables), plus line width in meters.
+  - Wet line that decays over time; retardant drops; backburns.
+  - This turns RL actions into realistic, budgeted decisions.
+- **Later:** ember spotting (probabilistic, wind-driven) and crown fire initiation (Van Wagner).
+- **Determinism:** a seeded counter-based RNG, so every run is reproducible from `(scenario, seed, action log)`.
+- **Validation:**
+  - Unit-test fire behavior against published BehavePlus values for the standard fuel models.
+  - Run a regression comparison against the old SimFire (Phase 0 oracle).
+  - Hindcast BurnMD fires and score with Sørensen/IoU against observed perimeters.
+
+### 5.2 Data pipeline (Python)
+
+- **Scenario bundle** = a small directory, one per area:
+  - `scenario.json`: CRS, transform, resolution, provenance, ignition, weather source.
+  - Cloud-optimized GeoTIFFs (or a Zarr v3 store) for `fuel_model`, `elevation`, `slope`, `aspect`, `canopy_*`, optional `structures` and `roads`.
+  - Everything is reprojected to a **local UTM / equal-area grid in meters**, which fixes the non-square pixel bug.
+- **Sources:**
+  - **LANDFIRE LFPS v2** (new job API, FBFM40 + canopy layers, LF 2022–2024). This is our own small client, about 150 lines with `httpx`, replacing the abandoned `landfire` package. Note: the API requires an email parameter.
+  - **USGS 3DEP** elevation via ImageServer `exportImage` (10 m available).
+  - **BurnMD** (Git LFS zip) for historical fires with mitigations.
+  - **NIFC WFIGS** perimeters for recent fires.
+  - Optional **NOAA HRRR / RTMA** hourly wind and RH from the AWS open data bucket.
+  - Optional building footprints and OpenStreetMap roads for values at risk.
+- Content-addressed **local cache** so RL never touches the network after the first fetch.
+- Replace `geotiff`, `landfire`, `svglib`, `reportlab`, `noise`, `wurlitzer` and `opencv` with `rasterio`/`rioxarray`, `pyproj`, `httpx` and the engine's own procedural noise.
+- **Outputs:**
+  - Arrival-time raster (COG).
+  - Action and event log (Parquet/JSONL).
+  - Optional MP4/GIF/WebM export.
+  - No more per-step full-grid dumps.
+
+### 5.3 Viewer and interface (replaces pygame)
+
+A browser app running the WASM engine locally (no server):
+
+- **Real map context:** MapLibre basemap, hillshade from the DEM, optional **3D terrain**, a toggleable fuel-model palette and a values-at-risk overlay.
+- **A fire that looks alive:**
+  - The arrival-time field drives a WebGL shader: emissive yellow-orange at the active front, cooling to ember red, then char.
+  - Flicker noise and a heat-shimmer glow on the front.
+  - Smoke particles advected by the wind field.
+  - Animated **wind particle streamlines** (earth.nullschool style).
+- **Timeline scrubber** with play, pause and speed (1 min to 1 day per second). Because state is arrival time, scrubbing is instant.
+- **Editing tools:** draw firelines and wet lines, place crews and dozers with live "time to complete" estimates, click to ignite, change wind and moisture, and see the projected spread update in real time.
+- **Split view and diff:** with versus without mitigation, or sim versus the observed historical perimeters.
+- **Policy playback:** load a trained RL policy exported to **ONNX** and watch it play in the browser (ONNX Runtime Web).
+- **Shareable scenarios:** a URL holds the scenario, seed and action log.
+
+Python users get `sim.show()` (an ipywidgets/anywidget viewer embedding the same web component) and `sim.export("run.mp4")`.
+
+### 5.4 RL on the M4 Pro (replaces SimHarness)
+
+Yes, this is very feasible on a 48 GB M4 Pro once the environment is fast. The original setup was bottlenecked by the simulator, not the GPU.
+
+- **Environment API:** Gymnasium 1.x `VectorEnv` (single agent) and PettingZoo `ParallelEnv` (multi-agent). Both are thin wrappers over a **batched Rust env** that steps N environments in parallel threads with zero-copy NumPy observations.
+- **Observation:**
+  - Multi-channel egocentric crop: fuel, slope, wind u/v, time-to-arrival, lines, other agents.
+  - Plus a coarse global downsample.
+  - Normalized in the engine.
+- **Actions:** movement plus dig (and later resource deployment), with action masking for invalid moves.
+- **Reward:** acres and values saved relative to a **cached no-action baseline** (computed once per scenario and seed, not simulated in lockstep), plus shaping terms. Port the useful pieces of SimHarness's damage-aware rewards.
+- **Trainer:**
+  - Single-file **PPO in PyTorch (CleanRL style)** on MPS, or **PufferLib** for its fast vectorization.
+  - Small IMPALA-CNN encoder; recurrent variant optional.
+  - TensorBoard or W&B logging, configuration via `pydantic`/`tyro` instead of the Hydra tree.
+  - **No Ray.**
+- **Curriculum:** 64² flat → 128² procedural → real-terrain scenarios → historical BurnMD fires.
+- **Baselines** (essential for judging the RL):
+  - Do nothing.
+  - Scripted "dig upwind of the head" heuristic.
+  - A **min-cut fireline planner**: the optimal barrier for a given line budget on the travel-time graph. A strong classical baseline that is also a great standalone feature.
+- **Evaluation suite:** a frozen set of scenarios × seeds with published scores (a small "FireBench").
+- **Rough budget (estimate, to be verified):**
+  - 128² envs × 64 in parallel → tens of thousands of env steps/s on CPU.
+  - PPO updates on MPS → about 10M steps in well under an hour.
+  - The original paper-scale experiments become a lunch-break run.
+
+---
+
+## 6. Feature ideas (follow-ons that make it cool and useful)
+
+Ordered roughly by value ÷ effort:
+
+1. **Historical replay and calibration.** "Replay the Caldor Fire": load BurnMD or WFIGS perimeters and HRRR weather, run the sim alongside the real progression, then **auto-calibrate** moisture and wind adjustment with CMA-ES or Bayesian optimization so the sim matches reality. Report the skill score per fire.
+2. **Burn-probability ensembles.** Run 1,000 Monte Carlo fires with perturbed weather and ignitions in seconds and render a burn-probability heatmap. (The old `BurnProbabilityLayer` was a stub aiming at this.)
+3. **Incident-commander game mode.** A budget of crews and dozers with real production rates and time pressure, scored on acres and structures saved. An **AI advisor** (the RL policy or min-cut planner) suggests line placements you can accept or ignore.
+4. **Optimal fireline / fuel-break planner.** Given a line budget, compute where to cut (min-cut on the arrival-time graph). Applied over long horizons, this becomes **fuel-treatment and prescribed-burn planning**: where to treat fuels to reduce burn probability near communities.
+5. **Values at risk.** Building footprints, roads (also natural fire breaks) and WUI zones, with rewards and scoring in structures protected instead of raw acres.
+6. **"What's burning now" mode.** Pull current WFIGS incidents and the HRRR forecast and project 24–48 hours of spread, clearly labeled as a research toy and not an operational forecast.
+7. **Natural-language control.** "Put a dozer line along the ridge north of the fire": an LLM turns the request into engine actions, or explains what the RL policy is doing and why.
+8. **Spotting and crown fire,** smoke plume visualization and night/day moisture cycles. These are what make big fire runs dramatic and realistic.
+9. **FireBench.** A public, versioned scenario suite and leaderboard for wildfire-mitigation RL. This is what made SimHarness a paper, and it is much easier to adopt when it runs in a browser.
+
+---
+
+## 7. Priorities: what to rewrite first
+
+1. **Core engine** (correctness + speed). Everything else depends on it.
+2. **Real data loading** (LANDFIRE v2 + 3DEP into UTM scenario bundles). Without this it's a toy.
+3. **Web viewer.** This is where the "wow" is and where you can see whether the physics looks right.
+4. **RL environment + PPO + baselines.**
+5. Follow-on features (§6), starting with historical replay and the min-cut planner.
+
+---
+
+## 8. Phased plan with effort
+
+Effort is in **focused working days with Claude** and is rough; treat ±50% as normal.
+
+### Phase 0: Stabilize the old code as a reference oracle (≈0.5 day, optional but recommended)
+- Move to `uv` + `pyproject` (PEP 621) on Python 3.12.
+- Apply these patches:
+  - `pkg_resources` → `importlib.resources`.
+  - `collections.Sequence` → `collections.abc.Sequence`.
+  - `scipy.ndimage.morphology` → `scipy.ndimage`.
+  - Replace the SVG/reportlab render with a direct matplotlib Agg render.
+  - Drop `geotiff` for `rasterio`.
+- Mark the LANDFIRE tests as network/xfail.
+- Generate **golden outputs** (fire maps for fixed seeds) to compare the new engine against.
+- Run `pip-audit` clean.
+- ✅ I already verified that patches 1–4 take the suite from 35 failures to 3.
+
+### Phase 1: Rust engine MVP (≈5–7 days)
+- Grid, fuel tables (FBFM13 + FBFM40), Rothermel + Albini, wind adjustment factor and slope.
+- Arrival-time spread with a 16-neighbor elliptical stencil, firelines and wet lines, residence time.
+- Seeded procedural terrain and fuels.
+- PyO3 bindings with a v2-compatible `FireSimulation` shim.
+- Criterion benchmarks; BehavePlus-value unit tests; comparison against the Phase 0 golden outputs.
+
+### Phase 2: Data pipeline (≈3–4 days)
+- LFPS v2 client, 3DEP fetch, UTM reprojection, scenario bundle format and cache.
+- BurnMD importer (ignition, perimeters, mitigations); WFIGS importer.
+- CLI: `simfire fetch --bbox ...` and `simfire run scenario/ --hours 12 --export run.mp4`.
+
+### Phase 3: Web viewer (≈5–7 days)
+- WASM build plus a Vite/TypeScript app with MapLibre, a WebGL fire layer, hillshade/3D terrain, wind particles, timeline, editing tools and split compare.
+- Jupyter widget embedding the same component.
+
+### Phase 4: RL (≈4–6 days)
+- Batched env and Gymnasium/PettingZoo wrappers.
+- PPO on MPS, curriculum, baselines (including the min-cut planner), evaluation suite.
+- ONNX export and policy playback in the viewer.
+- Port the SimHarness reward ideas; retire Ray, Aim and Hydra.
+
+### Phase 5: Follow-ons (pick from §6, ≈2–5 days each)
+- Historical replay and calibration, ensembles and burn probability, game mode, values at risk, spotting and crown fire.
+
+**MVP (Phases 0–3): about 2.5–3.5 weeks. Add RL (Phase 4): about 3.5–5 weeks total.**
+
+---
+
+## 9. Decisions needed from you
+
+1. **Engine language:** Rust core (recommended) or stay in Python with NumPy/Numba (faster to start, no browser engine)?
+2. **Repo shape:** a new monorepo or major version (`simfire` v3 with SimHarness folded in as `firegym`), or keep two repos? Both projects are Apache-2.0 from MITRE, so a fork is fine with attribution kept. MITRE also asks for a courtesy email to `opensource@mitre.org` if the software is deployed or embedded in another project.
+3. **Backward compatibility:** keep a v2-compatible Python API shim, or design the API fresh?
+4. **LANDFIRE v2** needs an email address in each request. Which address should the client send (configured locally, never committed)?
+5. **Primary goal ordering:** a beautiful interactive simulator first, or RL research first? The plan assumes sim first, then RL.
