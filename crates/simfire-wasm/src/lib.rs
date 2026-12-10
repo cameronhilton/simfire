@@ -14,6 +14,18 @@ use simfire_core::{
     Weather,
 };
 
+// ---- version --------------------------------------------------------------------------
+
+/// Version of this C ABI. Bump it whenever an export's signature or meaning changes, and
+/// `ABI_VERSION` in `web/engine.js` with it: the page refuses a `simfire.wasm` built for
+/// another version (a stale build) instead of failing on every frame.
+pub const ABI_VERSION: u32 = 2;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sim_abi_version() -> u32 {
+    ABI_VERSION
+}
+
 // ---- memory ---------------------------------------------------------------------------
 
 /// Words of 8 bytes backing an allocation of `len` bytes.
@@ -605,9 +617,63 @@ pub unsafe extern "C" fn renderer_draw(
     contour_minutes: f64,
 ) -> *const u8 {
     let (r, sim) = unsafe { (&mut *r, &*sim) };
-    debug_assert_eq!(r.width, sim.landscape().width());
+    paint(
+        r,
+        sim,
+        &sim.burn_state(),
+        sim.time(),
+        ember_minutes,
+        contour_minutes,
+    )
+}
+
+/// Draw the simulation as it was at time `at` (minutes; NaN or later than now means now)
+/// from its arrival times, without changing it: the viewer's time scrubber. Cells that
+/// ignited after `at` show unburned. The renderer can't see how long each cell flamed, so
+/// a cell that has burned out by now shows flaming at `at` if it ignited less than
+/// `ember_minutes` before. Treatments show as they are now. Returns the frame pointer, as
+/// [`renderer_draw`] does.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_draw_at(
+    r: *mut Renderer,
+    sim: *const Simulation,
+    at: f64,
+    ember_minutes: f64,
+    contour_minutes: f64,
+) -> *const u8 {
+    let (r, sim) = unsafe { (&mut *r, &*sim) };
     let now = sim.time();
-    let state = sim.burn_state();
+    let live = sim.burn_state();
+    if at.is_nan() || at >= now {
+        return paint(r, sim, &live, now, ember_minutes, contour_minutes);
+    }
+    let state: Vec<u8> = sim
+        .arrival()
+        .iter()
+        .zip(&live)
+        .map(|(&t, &s)| {
+            if t > at {
+                0
+            } else if s == 1 || at - t < ember_minutes {
+                1
+            } else {
+                2
+            }
+        })
+        .collect();
+    paint(r, sim, &state, at, ember_minutes, contour_minutes)
+}
+
+/// Paint per-cell burn `state` (0 unburned, 1 burning, 2 burned) as of time `now`.
+fn paint(
+    r: &mut Renderer,
+    sim: &Simulation,
+    state: &[u8],
+    now: f64,
+    ember_minutes: f64,
+    contour_minutes: f64,
+) -> *const u8 {
+    debug_assert_eq!(r.width, sim.landscape().width());
     let (arrival, crown, treat) = (sim.arrival(), sim.crown_state(), sim.treatment());
     for i in 0..r.base.len() {
         let mut px = r.base[i];
@@ -744,7 +810,16 @@ mod tests {
             assert!((burned * cell * cell / 1e4 - sim_burned_area_ha(branch)).abs() < 1e-6);
             assert!(arrival.iter().any(|a| a.is_infinite()));
             sim_set_weather(branch, w.as_ptr());
-            let frame = std::slice::from_raw_parts(renderer_draw(r, sim, 45.0, 60.0), 64 * 48 * 4);
+            // As of now the scrubber's frame is the live one; as of ignition it differs.
+            let n = 64 * 48 * 4;
+            let now = sim_time(sim);
+            let at_now =
+                std::slice::from_raw_parts(renderer_draw_at(r, sim, now, 45.0, 60.0), n).to_vec();
+            let early =
+                std::slice::from_raw_parts(renderer_draw_at(r, sim, 0.0, 45.0, 60.0), n).to_vec();
+            let frame = std::slice::from_raw_parts(renderer_draw(r, sim, 45.0, 60.0), n);
+            assert_eq!(at_now, frame);
+            assert_ne!(early, frame);
             let mut range = [0.0; 2];
             for layer in 0..=5 {
                 renderer_set_layer(r, sim, layer, range.as_mut_ptr());
@@ -772,6 +847,11 @@ mod tests {
             sim_free(sim);
             landscape_free(land);
         }
+    }
+
+    #[test]
+    fn abi_version_is_exported() {
+        assert_eq!(sim_abi_version(), ABI_VERSION);
     }
 
     #[test]

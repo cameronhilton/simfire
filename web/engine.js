@@ -10,10 +10,21 @@ export const MOISTURE = {
 
 export const TREATMENT = { handline: 1, wetline: 2, retardant: 3, dozer: 4 };
 
+/** The C ABI this file speaks: `ABI_VERSION` in crates/simfire-wasm/src/lib.rs. */
+export const ABI_VERSION = 2;
+
 export async function loadEngine(url = "simfire.wasm") {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status} (run tools/build_web.sh)`);
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+  // A build from before the version export, or from another version, calls the engine
+  // with the wrong arguments or expects other results: refuse it with the fix.
+  const version = instance.exports.sim_abi_version?.() ?? "none";
+  if (version !== ABI_VERSION) {
+    throw new Error(
+      `web/simfire.wasm is out of date: run tools/build_web.sh (its ABI is ${version}, this page needs ${ABI_VERSION})`,
+    );
+  }
   return new Engine(instance.exports);
 }
 
@@ -266,10 +277,6 @@ export class Renderer {
   }
 
   /**
-   * Draw `sim`. With a `baseline` run at the same time, also tint the cells that burn in
-   * only one of them; `this.diff` then holds { saved, extra } cell counts.
-   */
-  /**
    * Choose the base layer: 0 fuel, 1 elevation, 2 slope, 3 canopy cover, 4 spread rate,
    * 5 1-h dead fuel moisture. Returns the [min, max] of its color ramp (0, 0 for fuel).
    * Spread rate and moisture change over time: call again to refresh.
@@ -285,9 +292,18 @@ export class Renderer {
     }
   }
 
-  draw(sim, emberMinutes = 45, baseline = null, contourMinutes = 0) {
+  /**
+   * Draw `sim`. With a `baseline` run at the same time, also tint the cells that burn in
+   * only one of them; `this.diff` then holds { saved, extra } cell counts. With `at`
+   * (minutes), draw the run as of that time: a past view from arrival times that
+   * leaves the run alone (see renderer_draw_at).
+   */
+  draw(sim, emberMinutes = 45, baseline = null, contourMinutes = 0, at = null) {
     const x = this.engine.x;
-    let ptr = x.renderer_draw(this.handle, sim.handle, emberMinutes, contourMinutes);
+    let ptr =
+      at === null
+        ? x.renderer_draw(this.handle, sim.handle, emberMinutes, contourMinutes)
+        : x.renderer_draw_at(this.handle, sim.handle, at, emberMinutes, contourMinutes);
     this.diff = null;
     if (baseline) {
       const counts = x.alloc(8);
