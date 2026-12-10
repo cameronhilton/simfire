@@ -143,3 +143,12 @@ def test_fire_cache_writes_are_atomic_and_refreshable(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert target.read_text() == before
     assert sorted(p.name for p in tmp_path.iterdir()) == [f"{irwin}.json", "index.json"]
+
+
+def test_default_suite_is_offline():
+    # tests/conftest.py blocks connections to other hosts in tests not marked network.
+    import httpx
+    from conftest import NetworkBlocked
+
+    with pytest.raises(NetworkBlocked):
+        httpx.get("https://example.invalid/", timeout=1)
