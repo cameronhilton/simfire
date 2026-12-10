@@ -131,6 +131,26 @@ class ReplayResult:
         return "\n".join(rows)
 
 
+#: A perimeter smaller than this fraction of an earlier one is taken to be a partial or
+#: placeholder record (WFIGS has some of a few hectares in the middle of large fires) and
+#: is not scored. Real mapped perimeters shrink a little as they are refined, not by half.
+PARTIAL_FRACTION = 0.5
+
+
+def complete_perimeters(perimeters: list) -> tuple[list, list]:
+    """Split perimeters (oldest first) into (kept, partial); see :data:`PARTIAL_FRACTION`."""
+    kept, partial = [], []
+    largest = 0.0
+    for p in perimeters:
+        area = p.acres or 0.0
+        if area < PARTIAL_FRACTION * largest:
+            partial.append(p)
+        else:
+            kept.append(p)
+            largest = max(largest, area)
+    return kept, partial
+
+
 def ignition_time(fire, config: ReplayConfig) -> dt.datetime:
     return fire.discovery if config.start == "origin" else fire.perimeters[0].time
 
@@ -223,8 +243,11 @@ def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -
     say = progress or (lambda msg: None)
     if cfg.start not in ("origin", "perimeter"):
         raise ValueError(f"start must be 'origin' or 'perimeter', got {cfg.start!r}")
-    masks = fires.burned_masks(fire, scenario)
-    perims = list(zip(fire.perimeters, masks, strict=True))
+    kept, partial = complete_perimeters(fire.perimeters)
+    for p in partial:
+        say(f"skipping the {p.time:%Y-%m-%d %H:%M} perimeter ({p.hectares:,.0f} ha): partial")
+    masks = [fires.rasterize(p.geometry, scenario) for p in kept]
+    perims = list(zip(kept, masks, strict=True))
     t_ign = ignition_time(fire, cfg)
     if cfg.start == "origin":
         if fire.origin is None:
@@ -311,6 +334,32 @@ def ensemble_table(results: list[ReplayResult]) -> str:
             f"{o.time:%Y-%m-%d %H:%M} {o.hours:6.1f} {o.obs_ha:11,.0f}  {sim_col:26s} {dice_col}"
         )
     return "\n".join(rows)
+
+
+def ensemble_summary(results: list[ReplayResult]) -> dict[str, Any]:
+    """One line of numbers for runs of the same fire (e.g. ember seeds).
+
+    Per perimeter, take the median over runs; then report the median of those over the
+    scored perimeters (``dice_median``), and the last perimeter's observed area, median
+    simulated area and Dice. ``edge_runs`` counts runs that reached the grid edge.
+    """
+    dice = np.array([[o.dice for o in r.observations] for r in results])
+    sim_ha = np.array([[o.sim_ha for o in r.observations] for r in results])
+    per_perimeter = np.median(dice, axis=0)
+    obs = results[0].observations
+    last = obs[-1]
+    return {
+        "perimeters": len(obs),
+        "first_hours": obs[0].hours,
+        "last_hours": last.hours,
+        "obs_ha": last.obs_ha,
+        "sim_ha": float(np.median(sim_ha[:, -1])),
+        "sim_ha_range": [float(sim_ha[:, -1].min()), float(sim_ha[:, -1].max())],
+        "dice_median": float(np.median(per_perimeter)),
+        "dice_last": float(per_perimeter[-1]),
+        "edge_runs": sum(any(o.sim_at_edge for o in r.observations) for r in results),
+        "runs": len(results),
+    }
 
 
 def overlay(result: ReplayResult, index: int = -1, *, scale: int = 1) -> np.ndarray:

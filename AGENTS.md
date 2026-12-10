@@ -10,7 +10,7 @@ SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0). It p
 | `crates/simfire-py/` | PyO3 bindings, built as `simfire._core` |
 | `crates/simfire-wasm/` | C-ABI WebAssembly build of the engine for the browser viewer |
 | `web/` | static browser viewer. `tools/build_web.sh` builds `web/simfire.wasm` (untracked build output); serve with `python3 -m http.server -d web 8765` |
-| `python/simfire/` | Python API, scenarios, units, CLI (`simfire fetch`, `run`, `replay`, `rl-baselines`), viz, `replay.py` (historical fire replay and skill scores), `data/` (LANDFIRE, WFIGS perimeters, Open-Meteo weather), `rl/` (Gymnasium/PettingZoo envs, baselines, PPO and behavior cloning) |
+| `python/simfire/` | Python API, scenarios, units, CLI (`simfire fetch`, `run`, `replay`, `rl-baselines`), viz, `replay.py` (historical fire replay and skill scores), `data/` (LANDFIRE, WFIGS perimeters, Open-Meteo weather, `fire_set.py`: the held-out replay set; never tune on it), `rl/` (Gymnasium/PettingZoo envs, baselines, PPO and behavior cloning) |
 | `tests/` | pytest suite (Python side). `drift_suite.py` and `data/drift_reference.json` pin whole-fire results; `data/replay_post_2024/` is a checked-in replay fixture |
 | `crates/simfire-core/tests/` | Rust integration tests, including BehavePlus parity |
 | `tools/` | gate script, web build, fuel-table generator, behave oracle |

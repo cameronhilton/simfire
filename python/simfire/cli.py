@@ -181,7 +181,11 @@ def _replay(args: argparse.Namespace) -> int:
     def say(msg: str) -> None:
         print(msg, file=sys.stderr)
 
-    fire = fires.fetch(args.fire, year=args.year, state=args.state, progress=say)
+    if args.set:
+        return _replay_set(args)
+    fire = fires.fetch(
+        args.fire, year=args.year, state=args.state, refresh=args.refresh, progress=say
+    )
     say(
         f"{fire.name} ({fire.irwin_id}): discovered {fire.discovery:%Y-%m-%d %H:%M} UTC, "
         f"{len(fire.perimeters)} perimeters"
@@ -193,7 +197,7 @@ def _replay(args: argparse.Namespace) -> int:
         say(f"LANDFIRE layers: {', '.join(layers)}")
         scn = Scenario.from_landfire(
             fire.bbox(pad_km=args.pad_km),
-            name=f"{fire.name.lower()}-{fire.year}",
+            name=fires.slug(f"{fire.name}-{fire.year}"),
             layers=layers,
             progress=say,
         )
@@ -232,6 +236,80 @@ def _replay(args: argparse.Namespace) -> int:
     if args.png:
         viz.save_png(replay.overlay(result, scale=args.scale), args.png)
         print(f"overlay (observed perimeter in cyan) -> {args.png}")
+    return 0
+
+
+def _replay_set(args: argparse.Namespace) -> int:
+    """Replay every fire of a named set (:mod:`simfire.data.fire_set`) and tabulate skill."""
+    import json
+
+    from simfire import replay, viz
+    from simfire.data import fire_set, fires, landfire
+
+    def say(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    entries = fire_set.get(args.set)
+    if args.only:
+        keys = set(args.only.split(","))
+        if unknown := keys - {f.key for f in entries}:
+            raise SystemExit(f"not in set {args.set}: {sorted(unknown)}")
+        entries = tuple(f for f in entries if f.key in keys)
+    png_dir = Path(args.png) if args.png else None
+    if png_dir:
+        png_dir.mkdir(parents=True, exist_ok=True)
+    rows, runs = [], {}
+    for f in entries:
+        fire = fires.fetch(f.irwin_id, refresh=args.refresh, progress=say)
+        scn = Scenario.from_landfire(
+            f.bbox, name=f.key, layers=landfire.prefire_layers(f.year), progress=say
+        )
+        if args.save_scenario:
+            scn.save(Path(args.save_scenario) / f.key)
+        h, w = scn.landscape.shape
+        if not f.scored:
+            say(f"{f.key}: {w}x{h} cells, final perimeter only (viewer landscape, not scored)")
+            continue
+        cfg = replay.ReplayConfig(
+            moisture=args.moisture,
+            spinup_hours=args.spinup_hours,
+            start=f.start,
+            max_hours=args.max_hours or fire_set.SET_MAX_HOURS,
+            spotting=not args.no_spotting,
+            crown_fire=not args.no_crown_fire,
+        )
+        wx = replay.fetch_weather(fire, cfg)
+        t0 = time.perf_counter()
+        results = [
+            replay.run(fire, scn, wx, dataclasses.replace(cfg, seed=args.seed + k))
+            for k in range(args.seeds)
+        ]
+        s = replay.ensemble_summary(results)
+        print(f"\n{f.key}: {w}x{h} cells, {len(results)} seeds ({time.perf_counter() - t0:.0f} s)")
+        print(replay.ensemble_table(results))
+        rows.append((f, w, h, s))
+        runs[f.key] = {"summary": s, "runs": [r.summary() for r in results]}
+        if png_dir:
+            viz.save_png(replay.overlay(results[0], scale=args.scale), png_dir / f"{f.key}.png")
+    if not rows:
+        return 0
+    hours = args.max_hours or fire_set.SET_MAX_HOURS
+    print(f"\n{args.set}: {args.seeds} seeds, perimeters up to {hours:g} h, untuned\n")
+    print(
+        "| Fire | Fuels | Grid | Perimeters (h) | Observed ha | Simulated ha, median "
+        "[range] | Dice median | Dice last | Runs at edge |"
+    )
+    print("|---|---|---|---|---|---|---|---|---|")
+    for f, w, h, s in rows:
+        lo, hi = s["sim_ha_range"]
+        print(
+            f"| {f.name.title()} {f.year} | {f.fuels.split(',')[0]} | {w}×{h} | "
+            f"{s['perimeters']} ({s['first_hours']:.0f}–{s['last_hours']:.0f}) | "
+            f"{s['obs_ha']:,.0f} | {s['sim_ha']:,.0f} [{lo:,.0f}–{hi:,.0f}] | "
+            f"{s['dice_median']:.2f} | {s['dice_last']:.2f} | {s['edge_runs']}/{s['runs']} |"
+        )
+    if args.json:
+        Path(args.json).write_text(json.dumps(runs, indent=2))
     return 0
 
 
@@ -418,6 +496,15 @@ def main(argv: list[str] | None = None) -> int:
         "replay", help="replay a historical fire with observed weather and score it"
     )
     rp.add_argument("--fire", default="Post", help="WFIGS incident name or IRWIN ID")
+    rp.add_argument(
+        "--set",
+        help="replay a named fire set instead (e.g. holdout; see simfire.data.fire_set); "
+        "--png and --save-scenario then name directories",
+    )
+    rp.add_argument("--only", help="with --set: comma-separated fire keys to run")
+    rp.add_argument(
+        "--refresh", action="store_true", help="download the WFIGS perimeters again (not cached)"
+    )
     rp.add_argument("--year", type=int, default=2024, help="discovery year (to pick by name)")
     rp.add_argument("--state", default="CA", help="state of origin (to pick by name)")
     rp.add_argument("--scenario", help="use this scenario directory instead of LANDFIRE")
