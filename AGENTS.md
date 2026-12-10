@@ -34,6 +34,8 @@ tools/check.sh --fast   # Rust and ruff only, for quick iteration
 - Run the full gate before calling a change done or committing it. The last line reads `GATE GREEN` or `GATE RED: <steps>`.
 - A "green" claim quotes the real counts the gate prints (e.g. `rust tests: 8 passed, 0 failed`, pytest's summary line). An exit code alone doesn't count.
 - If the gate is red on files you didn't touch, say so and leave them alone. Don't "fix" another session's in-progress code to get your change through.
+- The full gate reinstalls the extension into the shared `.venv`. While a long job (e.g. a training run) is using that venv, run `tools/check.sh --fast` instead and leave the full gate for after it finishes.
+- A Stop hook (`tools/stop_check.sh`) runs `cargo fmt --check` and ruff when Rust/Python files are dirty, and blocks a turn from ending once if they fail. It's a fast backstop, not the gate. If it flags another session's files, leave them and say so.
 - A test that can't run must fail loudly. Don't skip, xfail or loosen an assertion to get green without saying so in the commit.
 
 ## Engineering rules
