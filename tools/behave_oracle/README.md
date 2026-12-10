@@ -28,6 +28,15 @@ c++ -std=c++17 -O2 -w -I$B spot_oracle.cpp $(ls $B/*.cpp | grep -v client.cpp) -
 /tmp/spot_oracle > ../../crates/simfire-core/tests/data/spot_reference.csv
 ```
 
+With the argument `terrain` the same binary generates
+`crates/simfire-core/tests/data/spot_terrain_reference.csv`: flat and mountainous-terrain
+(ridge/valley) maximum spotting distances from surface fires (1,800 cases), active crown fires
+(192) and torching trees (3,024, all 14 species):
+
+```bash
+/tmp/spot_oracle terrain > ../../crates/simfire-core/tests/data/spot_terrain_reference.csv
+```
+
 `crown_oracle.cpp` generates `crates/simfire-core/tests/data/crown_reference.csv` (Scott &
 Reinhardt crown fire runs, 2,016 cases):
 
