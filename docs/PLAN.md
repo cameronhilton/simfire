@@ -21,7 +21,7 @@ _Review date: 2026-12-09. Repos reviewed: `simfire` @ 04905b1 (last commit Nov 2
 | Historical replay + drift suite | **Done (MVP)** | `simfire replay`: WFIGS daily perimeters (public ArcGIS REST, cached; stale `PolygonDateTime` edits re-dated by edit time), pre-fire LANDFIRE (newest version older than the fire), hourly Open-Meteo ERA5-based weather at the origin (10 m wind ÷ 1.15 to 20 ft), 10-day dead fuel moisture spin-up, Dice/Jaccard per perimeter time, `--seeds` ensembles, PNG overlay. No fitting, no suppression. 2024 Post Fire, 5 seeds, Dice median 0.50 at 5 h, 0.40 at 22 h, 0.42 at 43 h; simulated area about half the observed through the first night (reanalysis winds miss the local Gorman winds), 2 of 5 seeds spot across a barrier and overshoot. Drift suite (`tests/drift_suite.py`, reference `tests/data/drift_reference.json`): this replay on a cropped ~0.5 MB fixture plus 3 seeded procedural runs, default suite, `--update` to regenerate. Not yet: VIIRS arrival times (FIRMS needs a key), HRRR/RAWS weather, a multi-fire held-out set, calibration |
 | 5: Follow-ons | Not started | |
 
-Comparator scan and ranked improvement ideas: [IDEAS.md](IDEAS.md).
+Comparator scan and ranked improvement ideas: [IDEAS.md](IDEAS.md). Current bottlenecks and the prioritized backlog: [§10](#10-bottlenecks-and-next-work-2026-12-10).
 
 Known gaps in the current engine: torching trees spot with the surface model (behave's torching-tree model needs species and DBH), foliar moisture is one value per weather period, spotting distance ignores terrain (behave's mountain correction), procgen is single-threaded, `is_extinguished` ignores scheduled weather, wetline/retardant don't decay, the moisture model has no rain and measures aspect from grid north (LANDFIRE's Albers grid is rotated a few degrees from true north).
 
@@ -349,3 +349,41 @@ Effort is in **focused working days with Claude** and is rough; treat ±50% as n
 3. **Backward compatibility:** keep a v2-compatible Python API shim, or design the API fresh?
 4. **LANDFIRE v2** needs an email address in each request. Which address should the client send (configured locally, never committed)?
 5. **Primary goal ordering:** a beautiful interactive simulator first, or RL research first? The plan assumes sim first, then RL.
+
+---
+
+## 10. Bottlenecks and next work (2026-12-10)
+
+Engine speed is no longer a constraint (512² at ~0.06 ms/step; RL env stepping is under 10% of training time). Data coverage aside, the limits are:
+
+| # | Bottleneck | Evidence (see §0) | What removes it |
+|---|---|---|---|
+| B1 | **No evidence that simulated fires match real ones** | Behave parity proves the equations, not the spread. One replay (Post 2024): Dice ≈ 0.4–0.5, area about half the observed through the first night. `ember_rate` is uncalibrated | A frozen multi-fire set with fit/held-out split, skill reported for every physics change, then calibration of a few global knobs (N1, N2) |
+| B2 | **Wind has no terrain response** | Post's main miss is local Gorman winds; the engine takes a per-cell wind grid but nothing fills it | Terrain-aware wind in the pipeline, scored on the N1 set (N3) |
+| B3 | **RL policies don't generalize** | Normalized score 1.02 on the trained track, 0.83 with crews, 0.71 on a larger map; episodes are procedural only; compute is network-bound, not env-bound | Mixed-track curriculum, real-terrain and real-weather episodes, network design (N5) |
+| B4 | **Documented physics gaps** | §0 "Known gaps": no treatment decay, no rain, spotting ignores terrain and torching-tree physics, Nelson moisture blocked on a clean-room port | Small, independently testable fixes (N4) |
+| B5 | **Shared-checkout workflow** | One `.venv`: a training run blocks the full gate for ~1 h; full gate takes minutes; all merges go through one integrating session | Train from a dedicated worktree; keep the gate fast (N6) |
+
+### Backlog, in priority order
+
+Each item is done when its acceptance check passes and its §0 row (or IDEAS entry) is updated with real numbers. Owners are sessions; "open" means free to claim (claim per AGENTS.md before starting).
+
+| ID | Item | Acceptance check | Status / owner |
+|---|---|---|---|
+| N1 | **Multi-fire validation set.** 6–10 historical fires (mixed fuels, regions, wind regimes), cached and reproducible, with a fit/held-out split decided *before* any tuning | One command reruns the whole set and prints Dice per perimeter time plus area ratio per fire; a cropped subset joins the drift suite | In progress: simfire-6d subagent (fetch + manifest) |
+| N1b | Viewer replay overlay (observed perimeters under the sim, live skill) | Observed perimeters draw on the sim clock in `web/`; the score matches `simfire replay` | In progress: simfire-6d subagent |
+| N2 | **Calibration of global knobs** (ember rate, wind adjustment, dead-moisture offset) on the fit fires only | Held-out skill reported before/after; no per-fire tuning; knob values and fit procedure documented | Open; blocked on N1 |
+| N3 | **Terrain-aware wind** (WindNinja CLI in the pipeline, cached in the bundle; HRRR as a weather source) | Skill on the N1 set with and without downscaling, per fire | Open; needs Cameron's OK to install WindNinja (external binary) |
+| N4a | Wet line and retardant decay over time | Rust test: effect fades on a documented schedule; drift suite unchanged unless cases use them | Open (Rust engine) |
+| N4b | Spotting distance terrain correction (behave's ridge/valley "mountain" correction) | Parity with behave on spotting cases over terrain | Open (Rust engine) |
+| N4c | Rain in the dead fuel moisture model | Test: moisture rises with precipitation and dries back; Open-Meteo precipitation feeds it in replay | Open (engine + replay weather) |
+| N4d | Torching-tree spotting (species/DBH defaults from LANDFIRE EVT) | Parity with behave's torching-tree model | Open |
+| N4e | `is_extinguished` respects scheduled weather; multithreaded procgen | Unit tests | Open (Rust engine, small) |
+| N4f | Nelson (2000) dead fuel moisture, clean-room from the paper | Matches published curves; no GPL source consulted | Open (L) |
+| N5 | **RL generalization**: train across tracks and map sizes, real-terrain bundles, historical weather | Normalized score ≥ 0.9 on all three benchmark tracks, from `simfire rl-bench` | simfire-6d (RL owner) |
+| N6 | Workflow: training runs in a dedicated worktree with its own `.venv`; CI calls `tools/check.sh` | Documented in AGENTS.md; CI runs the same gate | simfire-c1 (AGENTS.md); CI switch: simfire-6d |
+
+### Decisions needed from Cameron
+1. **WindNinja** (N3): OK to install it locally as an external tool the pipeline shells out to?
+2. **NASA FIRMS MAP_KEY** (sub-daily arrival times from VIIRS, for N1/N2): get a free key, configured locally and never committed like the LANDFIRE email?
+3. **Validation set scope**: is CONUS-only, 6–10 fires enough for a first public skill number, or should the target be 15–20 before quoting results?
