@@ -4,10 +4,10 @@ A replay:
 
 1. frames the fire (all perimeters and the origin, padded) and loads LANDFIRE fuels from the
    newest version that predates the fire (:func:`simfire.data.landfire.prefire_layers`);
-2. puts hourly historical weather on the simulation's schedule
-   (:mod:`simfire.data.weather`), with the dead fuel moisture model on. The simulation
-   starts ``spinup_hours`` before ignition so dead fuels are conditioned by the days before
-   the fire rather than by a preset;
+2. puts hourly historical weather (wind, temperature, humidity, cloud and rain) on the
+   simulation's schedule (:mod:`simfire.data.weather`), with the dead fuel moisture model
+   on. The simulation starts ``spinup_hours`` before ignition so dead fuels are conditioned
+   by the days before the fire rather than by a preset;
 3. ignites at the reported point of origin at discovery time, or (``start="perimeter"``)
    burns the earliest perimeter at its mapped time;
 4. at each later perimeter time, compares the simulated burned area (cells reached by fire)
@@ -77,6 +77,17 @@ class ReplayConfig:
     seed: int = 0
     spotting: bool = True
     crown_fire: bool = True
+    # Global knobs fitted by simfire.calibrate (docs/calibration.md). The defaults are the
+    # untuned model: the engine's ember rate and the weather as observed.
+    #: Embers launched per MW of fireline intensity per m of front (None: engine default).
+    ember_rate: float | None = None
+    #: Multiplier on the 20-ft wind (so on the midflame wind through each cell's wind
+    #: adjustment factor, and on the crown-fire and spotting winds too).
+    wind_factor: float = 1.0
+    #: Percentage points added to relative humidity, which moves the dead fuel moisture the
+    #: moisture model computes (about 0.12-0.16 points of moisture per point of RH in the
+    #: 10-50% range): a stand-in for a dead-moisture offset the engine doesn't have.
+    rh_offset: float = 0.0
 
 
 @dataclass
@@ -275,8 +286,11 @@ def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -
         spotting=cfg.spotting,
         crown_fire=cfg.crown_fire,
         seed=cfg.seed,
+        **({} if cfg.ember_rate is None else {"ember_rate": cfg.ember_rate}),
     )
-    weather.apply(sim, wx, t0, moisture=preset)
+    weather.apply(
+        sim, wx, t0, moisture=preset, wind_factor=cfg.wind_factor, rh_offset=cfg.rh_offset
+    )
     ign_min = cfg.spinup_hours * 60.0
     say(f"conditioning fuels for {cfg.spinup_hours:g} h of weather before ignition")
     sim.advance(ign_min)
@@ -406,7 +420,7 @@ def load_bundle(directory) -> tuple[Any, Any, Any]:
     if (d / "scenario.json").exists():
         scn = Scenario.load(d)
     elif (d / "landfire.tif").exists():
-        scn = Scenario.from_geotiff(d / "landfire.tif", name=f"{fire.name.lower()}-{fire.year}")
+        scn = Scenario.from_geotiff(d / "landfire.tif", name=fires.slug(f"{fire.name}-{fire.year}"))
     wx = None
     if (d / "weather.json").exists():
         wx = weather.HourlyWeather.from_open_meteo(json.loads((d / "weather.json").read_text()))
@@ -438,12 +452,15 @@ def web_block(
 
     Runs :func:`run` once, so the viewer ignites the cell a replay ignites and can show the
     offline skill scores next to its own. The weather rows are the schedule :func:`run`
-    puts on the simulation (:func:`simfire.data.weather.apply`): 20-ft wind in m/s, the
-    last hour at or before the simulation start at minute 0, then each later hour.
+    puts on the simulation (:func:`simfire.data.weather.apply`): 20-ft wind in m/s and the
+    rain rate in mm/h, the last hour at or before the simulation start at minute 0, then
+    each later hour.
     """
-    from simfire.data import fires
+    from simfire.data import fires, weather
 
     cfg = config or ReplayConfig()
+    if cfg.ember_rate is not None:
+        raise ValueError("the viewer uses the engine's ember rate; leave ember_rate unset")
     res = run(fire, scenario, wx, cfg, progress=progress)
     t_ign = res.ignition_time
     t0 = t_ign - dt.timedelta(hours=cfg.spinup_hours)
@@ -455,14 +472,16 @@ def web_block(
         return (t - t0).total_seconds() / 60.0
 
     rows: list[list[float]] = []
-    for i, t in enumerate(wx.times):
+    values = weather.hourly_values(wx, wind_factor=cfg.wind_factor, rh_offset=cfg.rh_offset)
+    for t, v in zip(wx.times, values, strict=True):
         row = [
             minutes(t),
-            float(wx.wind_speed_20ft[i]),
-            float(wx.wind_from[i]) % 360.0,
-            float(wx.temperature[i]),
-            float(wx.relative_humidity[i]),
-            float(wx.cloud_cover[i]) / 100.0,
+            v["wind_speed"],
+            v["wind_from"],
+            v["air_temperature"],
+            v["relative_humidity"],
+            v["cloud_cover"],
+            v["precipitation"],
         ]
         if row[0] <= 0:
             rows = []  # only the last hour at or before the start applies
@@ -512,7 +531,17 @@ def web_block(
             preset.live_woody,
         ],
         "weather": {
-            "columns": ["minutes", "wind_20ft_ms", "wind_from_deg", "temp_c", "rh_pct", "cloud"],
+            # rain_mm_h was added after simfire-replay/1 first shipped; readers that take
+            # the first six columns still work, but ignore rain.
+            "columns": [
+                "minutes",
+                "wind_20ft_ms",
+                "wind_from_deg",
+                "temp_c",
+                "rh_pct",
+                "cloud",
+                "rain_mm_h",
+            ],
             "rows": rows,
             "source": wx.source,
         },

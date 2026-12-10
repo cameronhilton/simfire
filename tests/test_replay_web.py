@@ -102,6 +102,7 @@ def test_weather_schedule_is_what_replay_applies(exported):
     assert np.diff([r[0] for r in rows[1:]]) == pytest.approx(60.0)
     # Row k > 0 is the hour starting at t0 + minutes; wind is reduced to 20 ft.
     by_time = {t: i for i, t in enumerate(wx.times)}
+    assert block["weather"]["columns"][6] == "rain_mm_h"
     for row in rows[1:]:
         i = by_time[t0 + dt.timedelta(minutes=row[0])]
         assert row[1] == pytest.approx(wx.wind_speed_10m[i] / 1.15)
@@ -111,6 +112,7 @@ def test_weather_schedule_is_what_replay_applies(exported):
                 wx.temperature[i],
                 wx.relative_humidity[i],
                 wx.cloud_cover[i] / 100,
+                wx.precipitation_rate[i],
             ]
         )
     assert rows[-1][0] >= max(p["minutes"] for p in block["perimeters"])
@@ -139,6 +141,7 @@ def test_block_alone_reproduces_offline_scores(exported):
             "air_temperature": row[3],
             "relative_humidity": row[4],
             "cloud_cover": row[5],
+            "precipitation": row[6],
             "moisture": moisture,
         }
 

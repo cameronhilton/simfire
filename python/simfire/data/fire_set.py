@@ -21,6 +21,17 @@ Mountain has no reported point of origin, so it starts from its earliest perimet
 (``start="perimeter"``) and its first run is not scored.
 
 Scores in the README come from ``simfire replay --set holdout --seeds 5``.
+
+``fit`` holds six other fires for calibrating global knobs (:mod:`simfire.calibrate`,
+``docs/calibration.md``). It was chosen on 2026-12-10, before any tuning, from fire records
+already cached while the held-out set was built, by the same rules: several WFIGS daily
+perimeters within :data:`SET_MAX_HOURS`, a frame of at most about 1,500 cells a side made
+the same way. No fire is in both sets and no fit frame overlaps a held-out one (tested),
+but three fit fires are in north-central Washington near Pearl Hill and Lower Sugarloaf,
+so the two sets share regional weather and fuels. Candidates left out: Line 2024 (the
+largest grid, left out to keep calibration runs short), Pioneer 2024, Labor Mountain 2025
+and Three Queens 2026 (little growth within 120 h on a large frame), and Coffee Pot 2024,
+Pearch 2023 and Border 2 2025 (no perimeter within 120 h of discovery).
 """
 
 from __future__ import annotations
@@ -189,7 +200,84 @@ HOLDOUT: tuple[SetFire, ...] = (
     ),
 )
 
-SETS: dict[str, tuple[SetFire, ...]] = {"holdout": HOLDOUT}
+#: Calibration fires, disjoint from :data:`HOLDOUT`. Fuel shares are of the final perimeter's
+#: cells in the pre-fire LANDFIRE FBFM40 (GR grass, GS grass-shrub, SH shrub, TU timber
+#: understory, TL timber litter).
+FIT: tuple[SetFire, ...] = (
+    SetFire(
+        "lake-2024",
+        "Lake",
+        2024,
+        "748283A9-D659-4FC4-9938-55DDE2484A19",
+        "2024-07-05",
+        (-120.22502, 34.63784, -119.84469, 34.88619),
+        "origin",
+        "chaparral, grass-shrub and oak woodland, Los Padres National Forest (Santa Barbara "
+        "County); SH 54%, GS 24%",
+        "A large multi-day run in July heat (1,900 ha at 2 h, 11,800 ha at 102 h).",
+    ),
+    SetFire(
+        "airport-2024",
+        "Airport",
+        2024,
+        "8DE09A3A-443F-4D3F-8A56-6A650C70C41A",
+        "2024-09-09",
+        (-117.66269, 33.56207, -117.29469, 33.78332),
+        "perimeter",
+        "chaparral and coastal sage, Santa Ana Mountains (Orange and Riverside Counties); "
+        "SH 61%, GS 24%",
+        "A September heat-wave run that doubled in a day (3,800 ha at 22 h, 7,700 ha at "
+        "29 h). WFIGS has no point of origin.",
+    ),
+    SetFire(
+        "thompson-2024",
+        "THOMPSON",
+        2024,
+        "81E88223-B631-460F-BCA3-DF994048F12F",
+        "2024-07-02",
+        (-121.59342, 39.49205, -121.44046, 39.59662),
+        "origin",
+        "grass, oak woodland and timber understory, Sierra foothills at Oroville (Butte "
+        "County); TU 33%, GR 22%, TL 17%",
+        "A fast first-day run near Oroville (1,200 ha at 6 h), then held.",
+    ),
+    SetFire(
+        "kartar-2026",
+        "Kartar",
+        2026,
+        "860EF78F-F819-411E-B109-CE167510FC50",
+        "2026-06-16",
+        (-119.50005, 48.1413, -119.14762, 48.32619),
+        "origin",
+        "grass-shrub and grass, Okanogan County, north-central Washington; GS 48%, GR 33%",
+        "A shrub-steppe run of 3,000 ha in its first 16 h, then slow growth.",
+    ),
+    SetFire(
+        "chelan-hills-2026",
+        "Chelan Hills",
+        2026,
+        "A5AB7E73-A987-42FC-A1CB-B15B7190A9AC",
+        "2026-07-04",
+        (-120.04979, 47.73893, -119.7908, 47.91238),
+        "origin",
+        "grass-shrub, grass and shrub above Lake Chelan, north-central Washington; GS 32%, "
+        "GR 30%, SH 29%",
+        "A one-day run (3,900 ha at 13 h), then held.",
+    ),
+    SetFire(
+        "apple-acres-2025",
+        "APPLE ACRES",
+        2025,
+        "E2A80642-A25D-4977-BDF2-0695321DEFF5",
+        "2025-07-02",
+        (-119.97158, 47.89699, -119.83579, 48.00374),
+        "origin",
+        "grass among orchards and dryland farms, north-central Washington; GR 81%",
+        "A small grass fire with a clean first-day run (360 ha at 5 h, 1,300 ha at 11 h).",
+    ),
+)
+
+SETS: dict[str, tuple[SetFire, ...]] = {"holdout": HOLDOUT, "fit": FIT}
 
 
 def get(name: str) -> tuple[SetFire, ...]:
