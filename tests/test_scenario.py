@@ -98,3 +98,52 @@ def test_geotiff_in_feet_is_rejected(tmp_path):
         dst.descriptions = descriptions
     with pytest.raises(ValueError, match="meters"):
         Scenario.from_geotiff(feet)
+
+
+def test_grid_convergence_is_checked(tmp_path):
+    # LFPS output is Albers centred on the data: grid north within a few hundredths of a
+    # degree of true north. The same grid in CONUS-wide EPSG:5070 near the Post fire is turned
+    # about 13 degrees, which would turn every true-north wind by as much, so it is refused.
+    scn = Scenario.from_geotiff(FIXTURE)
+    assert abs(scn.grid_convergence()) < 0.05
+    assert Scenario.procedural(8, 8).grid_convergence() == 0.0
+
+    from pyproj import Transformer
+    from rasterio.transform import from_origin
+
+    x, y = Transformer.from_crs("EPSG:4326", "EPSG:5070", always_xy=True).transform(-118.8, 34.7)
+    with rasterio.open(FIXTURE) as src:
+        profile = {**src.profile, "crs": "EPSG:5070", "transform": from_origin(x, y, 30, 30)}
+        data, descriptions = src.read(), src.descriptions
+    conus = tmp_path / "conus.tif"
+    with rasterio.open(conus, "w", **profile) as dst:
+        dst.write(data)
+        dst.descriptions = descriptions
+    with pytest.raises(ValueError, match="from true north"):
+        Scenario.from_geotiff(conus)
+
+    # A saved scenario with the same georeferencing is refused on load too.
+    scn.crs = rasterio.crs.CRS.from_epsg(5070).to_wkt()
+    scn.transform = tuple(from_origin(x, y, 30, 30))[:6]
+    assert 10 < abs(scn.grid_convergence()) < 16
+    with pytest.raises(ValueError, match="from true north"):
+        Scenario.load(scn.save(tmp_path / "conus"))
+
+
+def test_export_web_refuses_unsafe_names(tmp_path):
+    scn = Scenario.procedural(8, 8)
+    scn.name = "../evil"
+    with pytest.raises(ValueError, match="path-safe"):
+        scn.export_web(tmp_path / "web")
+    assert not (tmp_path / "web" / "index.json").exists()
+    assert not list(tmp_path.rglob("*.bin"))
+
+
+def test_viewer_url_encodes_scenario_names():
+    # Scenario names reach fetch() URLs from index.json and the page's URL hash.
+    import re
+
+    app = (Path(__file__).parents[1] / "web" / "app.js").read_text()
+    interpolated = re.findall(r"`scenarios/\$\{([^}]*)\}", app)
+    assert interpolated, "app.js no longer fetches scenarios/<name>: update this test"
+    assert all(expr.startswith("encodeURIComponent(") for expr in interpolated), interpolated

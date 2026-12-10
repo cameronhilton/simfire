@@ -39,6 +39,14 @@ _LANDFIRE_LAYERS = {
 }
 
 
+#: Largest grid convergence (angle between grid north and true north, anywhere on the grid)
+#: a georeferenced scenario may have. The engine reads wind directions and computes aspect
+#: in the grid frame, while weather sources report wind from true north, so a larger angle
+#: would turn every wind by that much. LFPS output (Albers centred on the request) is far
+#: below this; CONUS-wide EPSG:5070 is 10-15 degrees off in the West.
+MAX_GRID_CONVERGENCE_DEG = 1.0
+
+
 def _require_rasterio():
     try:
         import rasterio
@@ -132,7 +140,7 @@ class Scenario:
                 for k in BANDS[2:]
             ]
             land = Landscape(fuel, elev, float(abs(ds.res[0])), *canopy)
-            return cls(
+            scn = cls(
                 land,
                 name=name or Path(path).stem,
                 crs=ds.crs.to_wkt(),
@@ -140,6 +148,8 @@ class Scenario:
                 metadata={"source": str(path), "bands": list(ds.descriptions)},
                 extra_layers={k: np.nan_to_num(v) for k, v in layers.items()},
             )
+        scn.check_grid_convergence(str(path))
+        return scn
 
     # ---- persistence ------------------------------------------------------------------
 
@@ -197,9 +207,11 @@ class Scenario:
             *(band.astype(np.float32) for band in rest[1:]),
         )
         t = meta.get("transform")
-        return cls(
+        scn = cls(
             land, meta["name"], meta.get("crs"), tuple(t) if t else None, meta.get("metadata", {})
         )
+        scn.check_grid_convergence(str(d))
+        return scn
 
     def export_web(
         self,
@@ -218,6 +230,16 @@ class Scenario:
         perimeters, weather schedule, ignition); see :func:`simfire.replay.export_web`, which
         writes it. Viewers that don't know it ignore it.
         """
+        from simfire.data.fires import slug
+
+        # The name becomes file names here and a URL in the viewer, and callers (replay's
+        # mask file) name files after it too, so refuse rather than silently rename.
+        name = self.name
+        if slug(name) != name:
+            raise ValueError(
+                f"scenario name {name!r} is not path-safe; use {slug(name)!r} "
+                "(simfire.data.fires.slug)"
+            )
         d = Path(directory)
         d.mkdir(parents=True, exist_ok=True)
         land = self.landscape
@@ -225,7 +247,7 @@ class Scenario:
         fuel = np.zeros(-(-h * w // 4) * 4, np.uint8)
         fuel[: h * w] = land.fuel.ravel()
         layers = [getattr(land, b).astype("<f4").ravel() for b in BANDS[1:]]
-        (d / f"{self.name}.bin").write_bytes(fuel.tobytes() + b"".join(a.tobytes() for a in layers))
+        (d / f"{name}.bin").write_bytes(fuel.tobytes() + b"".join(a.tobytes() for a in layers))
         corners = None
         if self.crs and self.transform:
             # Outer corners NW, NE, SE, SW as (lon, lat).
@@ -234,7 +256,7 @@ class Scenario:
             ]
         meta = {
             "format": "simfire-web/1",
-            "name": self.name,
+            "name": name,
             "width": w,
             "height": h,
             "cell_size": land.cell_size,
@@ -245,14 +267,14 @@ class Scenario:
             meta["replay"] = replay
         # Perimeter rings make a replay block long: keep that file compact.
         text = json.dumps(meta, separators=(",", ":")) if replay else json.dumps(meta, indent=2)
-        (d / f"{self.name}.json").write_text(text)
+        (d / f"{name}.json").write_text(text)
         index_path = d / "index.json"
         index = json.loads(index_path.read_text()) if index_path.exists() else []
-        index = [e for e in index if e.get("name") != self.name] + [
-            {"name": self.name, "width": w, "height": h} | ({"replay": True} if replay else {})
+        index = [e for e in index if e.get("name") != name] + [
+            {"name": name, "width": w, "height": h} | ({"replay": True} if replay else {})
         ]
         index_path.write_text(json.dumps(index, indent=2))
-        return d / f"{self.name}.json"
+        return d / f"{name}.json"
 
     # ---- georeferencing ---------------------------------------------------------------
 
@@ -280,6 +302,40 @@ class Scenario:
         py = d * (x + 0.5) + e * (y + 0.5) + f
         lon, lat = self._transformer(True).transform(px, py)
         return float(lon), float(lat)
+
+    def grid_convergence(self) -> float:
+        """Largest angle, in degrees, between grid north and true north at the grid's corners
+        and centre (positive: true north lies clockwise of grid north). 0 without
+        georeferencing. Convergence varies smoothly, so the corners bound it on the grid."""
+        if not (self.crs and self.transform):
+            return 0.0
+        fwd, inv = self._transformer(True), self._transformer(False)
+        a, b, c, d, e, f = self.transform
+        det = a * e - b * d
+        h, w = self.landscape.shape
+        worst = 0.0
+        for col, row in ((0, 0), (w, 0), (w, h), (0, h), (w / 2, h / 2)):
+            x, y = a * col + b * row + c, d * col + e * row + f
+            lon, lat = fwd.transform(x, y)
+            x2, y2 = inv.transform(lon, lat + 1e-3)  # a step towards true north
+            dcol = (e * (x2 - x) - b * (y2 - y)) / det
+            drow = (-d * (x2 - x) + a * (y2 - y)) / det
+            angle = float(np.degrees(np.arctan2(dcol, -drow)))
+            worst = angle if abs(angle) > abs(worst) else worst
+        return worst
+
+    def check_grid_convergence(self, where: str = "scenario") -> None:
+        """Raise if grid north is more than :data:`MAX_GRID_CONVERGENCE_DEG` from true north
+        anywhere on the grid (wind directions would be turned by that much)."""
+        angle = self.grid_convergence()
+        if abs(angle) > MAX_GRID_CONVERGENCE_DEG:
+            raise ValueError(
+                f"{where}: grid north is {angle:+.2f} degrees from true north (limit "
+                f"{MAX_GRID_CONVERGENCE_DEG:g}), so true-north wind directions would be turned "
+                "by that much. Reproject to an equal-area projection centred on the data, e.g. "
+                "gdalwarp -t_srs '+proj=aea +lat_1=.. +lat_2=.. +lat_0=.. +lon_0=<centre> "
+                "+datum=NAD83' -tr 30 30 (LANDFIRE LFPS output already is)."
+            )
 
     def bounds_lonlat(self) -> tuple[float, float, float, float]:
         """(west, south, east, north) of the grid's corners in WGS84."""

@@ -330,8 +330,10 @@ async function loadScenario(key) {
   let replay = null;
   if (key.startsWith("bundle:")) {
     const name = key.slice(7);
-    const m = await (await fetchOk(`scenarios/${name}.json`)).json();
-    const buffer = await (await fetchOk(`scenarios/${name}.bin`)).arrayBuffer();
+    // Names come from index.json and the URL hash: encode them so a name can't change the path.
+    const file = `scenarios/${encodeURIComponent(name)}`;
+    const m = await (await fetchOk(`${file}.json`)).json();
+    const buffer = await (await fetchOk(`${file}.bin`)).arrayBuffer();
     if (gen !== state.gen) return;
     meta = m;
     land = engine.bundleLandscape(meta, buffer);
@@ -721,7 +723,7 @@ function replayActive() {
 async function fetchReplay(meta) {
   const block = meta.replay;
   if (block.format !== "simfire-replay/1") throw new Error(`unknown format ${block.format}`);
-  const r = await fetch(`scenarios/${block.masks.file}`);
+  const r = await fetch(`scenarios/${encodeURIComponent(block.masks.file)}`);
   if (!r.ok) throw new Error(`${block.masks.file}: HTTP ${r.status}`);
   return loadReplay(block, await r.arrayBuffer(), meta.width, meta.height);
 }
