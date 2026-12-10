@@ -16,6 +16,7 @@
         <span><b id="stat-area">0</b> ha</span>
         <span><b id="stat-spots">0</b> spot fires</span>
         <span><b id="stat-crown">0</b> crown fire</span>
+        <span id="stat-compare" hidden title="Compared with the snapshot run without the actions taken since"><b id="stat-saved">0</b> ha saved, <b id="stat-extra">0</b> ha more</span>
         <span id="stat-out" hidden>out</span>
       </div>
     </header>
@@ -42,6 +43,9 @@
             <button id="snapshot" title="Save this moment (s)">Snapshot</button>
             <button id="restore" title="Return to the snapshot (b)" disabled>Restore</button>
           </div>
+          <label class="check" title="Run the snapshot forward without the lines and ignitions added since, under the same weather, and shade the difference (c)">
+            <input id="compare" type="checkbox" disabled /> Compare with no action since snapshot
+          </label>
         </section>
 
         <section>
@@ -129,6 +133,10 @@
           <span><i style="background: #ffeca0"></i>Hand line</span>
           <span><i style="background: #46a0ff"></i>Wet line</span>
           <span><i style="background: #dc2878"></i>Retardant</span>
+          <span id="legend-compare" hidden>
+            <span><i style="background: #3cdc8c"></i>Saved by actions</span>
+            <span><i style="background: #eb3cc8"></i>Burned only with actions</span>
+          </span>
         </div>
         <div id="error" hidden></div>
       </div>

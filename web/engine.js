@@ -237,10 +237,26 @@ export class Renderer {
     this.image = new ImageData(landscape.width, landscape.height);
   }
 
-  draw(sim, emberMinutes = 45) {
-    const ptr = this.engine.x.renderer_draw(this.handle, sim.handle, emberMinutes);
+  /**
+   * Draw `sim`. With a `baseline` run at the same time, also tint the cells that burn in
+   * only one of them; `this.diff` then holds { saved, extra } cell counts.
+   */
+  draw(sim, emberMinutes = 45, baseline = null) {
+    const x = this.engine.x;
+    let ptr = x.renderer_draw(this.handle, sim.handle, emberMinutes);
+    this.diff = null;
+    if (baseline) {
+      const counts = x.alloc(8);
+      try {
+        ptr = x.renderer_compare(this.handle, sim.handle, baseline.handle, counts);
+        const [saved, extra] = new Uint32Array(x.memory.buffer, counts, 2);
+        this.diff = { saved, extra };
+      } finally {
+        x.dealloc(counts, 8);
+      }
+    }
     const n = this.landscape.width * this.landscape.height * 4;
-    this.image.data.set(new Uint8ClampedArray(this.engine.x.memory.buffer, ptr, n));
+    this.image.data.set(new Uint8ClampedArray(x.memory.buffer, ptr, n));
     return this.image;
   }
 

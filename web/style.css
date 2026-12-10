@@ -284,3 +284,7 @@ button.primary {
 [hidden] {
   display: none !important;
 }
+
+#legend-compare:not([hidden]) {
+  display: contents;
+}

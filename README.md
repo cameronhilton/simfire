@@ -77,7 +77,9 @@ python3 -m http.server -d web 8765                   # open http://localhost:876
 ```
 
 Click to ignite, drag to cut dozer or hand lines, lay wet lines or drop retardant, steer the
-wind with the compass, and use Snapshot/Restore to try a different plan from the same moment.
+wind with the compass, and use Snapshot/Restore to try a different plan from the same moment. Tick "Compare" to run
+the snapshot forward without your later actions alongside yours: cells your lines saved show green,
+cells that burned only because of your actions show magenta.
 Procedural landscapes work without any exported data.
 
 From Python:

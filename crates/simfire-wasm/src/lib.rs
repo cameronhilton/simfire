@@ -483,6 +483,45 @@ pub unsafe extern "C" fn renderer_draw(
     r.frame.as_ptr()
 }
 
+/// Tint for cells that burn in the baseline but not in the drawn run (saved by actions).
+const SAVED: [f32; 3] = [60.0, 220.0, 140.0];
+/// Tint for cells that burn in the drawn run but not in the baseline.
+const EXTRA: [f32; 3] = [235.0, 60.0, 200.0];
+
+/// Overlay the difference between `sim` and a `base` run at the same time on the frame
+/// last drawn by [`renderer_draw`]. Writes [saved cells, extra cells] into `counts` and
+/// returns the frame pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn renderer_compare(
+    r: *mut Renderer,
+    sim: *const Simulation,
+    base: *const Simulation,
+    counts: *mut u32,
+) -> *const u8 {
+    let (r, sim, base) = unsafe { (&mut *r, &*sim, &*base) };
+    let (a, b) = (sim.arrival(), base.arrival());
+    let (mut saved, mut extra) = (0u32, 0u32);
+    for i in 0..r.base.len() {
+        let tint = match (a[i].is_finite(), b[i].is_finite()) {
+            (false, true) => {
+                saved += 1;
+                SAVED
+            }
+            (true, false) => {
+                extra += 1;
+                EXTRA
+            }
+            _ => continue,
+        };
+        let px = &mut r.frame[4 * i..4 * i + 3];
+        for c in 0..3 {
+            px[c] = (0.35 * px[c] as f32 + 0.65 * tint[c]) as u8;
+        }
+    }
+    unsafe { std::ptr::copy_nonoverlapping([saved, extra].as_ptr(), counts, 2) };
+    r.frame.as_ptr()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +553,17 @@ mod tests {
             sim_set_weather(branch, w.as_ptr());
             let frame = std::slice::from_raw_parts(renderer_draw(r, sim, 45.0), 64 * 48 * 4);
             assert!(frame.chunks(4).all(|p| p[3] == 255));
+            // The branch with a dozer line ahead of the fire, compared with the plain run.
+            sim_advance(sim, 600.0);
+            sim_advance(branch, 600.0);
+            renderer_draw(r, branch, 45.0);
+            let mut counts = [0u32; 2];
+            renderer_compare(r, branch, sim, counts.as_mut_ptr());
+            // (Lines can reroute embers, so a few extra cells are possible in general.)
+            assert!(
+                counts[0] > counts[1],
+                "the line should save cells: {counts:?}"
+            );
             let mut buf = [0u8; 64];
             let n = fuel_label(102, buf.as_mut_ptr(), buf.len());
             assert!(std::str::from_utf8(&buf[..n]).unwrap().starts_with("GR2"));

@@ -28,6 +28,8 @@ const state = {
   renderer: null,
   sim: null,
   snapshot: null,
+  // The snapshot run without the actions taken since, kept at the same time and weather.
+  baseline: null,
   playing: false,
   tool: "ignite",
   view: { scale: 1, ox: 0, oy: 0 },
@@ -92,23 +94,39 @@ function setPlaying(on) {
 }
 
 $("play").onclick = () => setPlaying(!state.playing);
-$("step").onclick = () => {
-  state.sim.advance(60);
+/** Advance the run, and the baseline with it. */
+function advance(minutes) {
+  state.sim.advance(minutes);
+  state.baseline?.advance(minutes);
   state.dirty = true;
-};
+}
+
+function setWeather(w) {
+  state.sim.setWeather(w);
+  state.baseline?.setWeather(w);
+}
+
+$("step").onclick = () => advance(60);
 $("reset").onclick = () => resetSimulation();
 $("snapshot").onclick = () => {
   state.snapshot?.free();
   state.snapshot = state.sim.clone();
+  state.baseline?.free();
+  state.baseline = state.sim.clone();
   $("restore").disabled = false;
+  $("compare").disabled = false;
+  state.dirty = true;
 };
 $("restore").onclick = () => {
   if (!state.snapshot) return;
   state.sim.free();
   state.sim = state.snapshot.clone();
+  state.baseline?.free();
+  state.baseline = state.snapshot.clone();
   state.weatherDirty = true; // replay the moment under the current weather controls
   state.dirty = true;
 };
+$("compare").onchange = () => (state.dirty = true);
 
 function selectTool(tool) {
   state.tool = tool;
@@ -130,6 +148,10 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "r") $("reset").click();
   else if (e.key === "s") $("snapshot").click();
   else if (e.key === "b") $("restore").click();
+  else if (e.key === "c" && !$("compare").disabled) {
+    $("compare").checked = !$("compare").checked;
+    state.dirty = true;
+  }
 });
 
 // ---- compass ----------------------------------------------------------------------------
@@ -210,7 +232,7 @@ async function scenarioOptions() {
 
 async function loadScenario(key) {
   setPlaying(false);
-  for (const k of ["sim", "snapshot", "renderer", "land"]) {
+  for (const k of ["sim", "snapshot", "baseline", "renderer", "land"]) {
     state[k]?.free();
     state[k] = null;
   }
@@ -244,7 +266,10 @@ function resetSimulation() {
   state.sim?.free();
   state.snapshot?.free();
   state.snapshot = null;
+  state.baseline?.free();
+  state.baseline = null;
   $("restore").disabled = true;
+  $("compare").disabled = true;
   state.sim = new Simulation(state.engine, state.land, weather(), {
     spotting: $("spotting").checked,
     crownFire: $("crown").checked,
@@ -487,7 +512,8 @@ function flash(text) {
 
 function render() {
   const { scale, ox, oy } = state.view;
-  offctx.putImageData(state.renderer.draw(state.sim), 0, 0);
+  const baseline = $("compare").checked ? state.baseline : null;
+  offctx.putImageData(state.renderer.draw(state.sim, 45, baseline), 0, 0);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#0b0c0d";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -514,6 +540,14 @@ function render() {
   $("stat-spots").textContent = s.spotFires.toLocaleString();
   $("stat-crown").textContent = `${(((s.crowning + s.torching) * state.land.cellSize ** 2) / 1e4).toFixed(0)} ha`;
   $("stat-out").hidden = !(s.out && s.areaHa > 0);
+  const diff = state.renderer.diff;
+  $("stat-compare").hidden = !diff;
+  $("legend-compare").hidden = !diff;
+  if (diff) {
+    const ha = (cells) => Math.round((cells * state.land.cellSize ** 2) / 1e4).toLocaleString();
+    $("stat-saved").textContent = ha(diff.saved);
+    $("stat-extra").textContent = ha(diff.extra);
+  }
   if (state.hover) updateHover();
 }
 
@@ -525,14 +559,11 @@ function frame(now) {
     // Recomputing spread for every cell takes ~100+ ms on big scenarios: rate-limit it
     // while a slider is being dragged.
     if (state.weatherDirty && now - state.weatherAppliedAt > 250) {
-      state.sim.setWeather(weather());
+      setWeather(weather());
       state.weatherDirty = false;
       state.weatherAppliedAt = now;
     }
-    if (state.playing) {
-      state.sim.advance(dt * +$("speed").value);
-      state.dirty = true;
-    }
+    if (state.playing) advance(dt * +$("speed").value);
     if (state.dirty) {
       render();
       state.dirty = false;
