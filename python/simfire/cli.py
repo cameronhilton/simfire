@@ -110,10 +110,65 @@ def _run(args: argparse.Namespace) -> int:
 def _export_web(args: argparse.Namespace) -> int:
     from simfire.scenario import Scenario
 
+    if args.replay:
+        return _export_web_replay(args)
+    if not args.scenario:
+        raise SystemExit("export-web needs --scenario or --replay")
     scn = Scenario.load(args.scenario)
     ignition = _ignition(scn, args) if (args.ignite or args.ignite_lonlat) else None
     path = scn.export_web(args.out, ignition=ignition)
     print(f"{scn.name}: {scn.landscape.width}x{scn.landscape.height} -> {path}")
+    return 0
+
+
+def _export_web_replay(args: argparse.Namespace) -> int:
+    """``export-web --replay``: a historical fire for the viewer's Replay mode."""
+    import json
+
+    from simfire import replay
+    from simfire.data import fires, landfire
+
+    def say(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    src = Path(args.replay)
+    scn = wx = None
+    if src.is_dir():
+        fire, scn, wx = replay.load_bundle(src)
+    elif src.suffix == ".json" and src.exists():
+        fire = fires.FireRecord.load(src)
+    else:  # an IRWIN ID or incident name (needs the network unless cached)
+        fire = fires.fetch(args.replay, year=args.year, state=args.state, progress=say)
+    if args.scenario:
+        scn = Scenario.load(args.scenario)
+    if scn is None:
+        layers = landfire.prefire_layers(fire.year)
+        scn = Scenario.from_landfire(
+            fire.bbox(pad_km=args.pad_km),
+            name=f"{fire.name.lower()}-{fire.year}",
+            layers=layers,
+            progress=say,
+        )
+    if args.name:
+        scn.name = args.name
+    cfg = replay.ReplayConfig(
+        moisture=args.moisture,
+        spinup_hours=args.spinup_hours,
+        start=args.start,
+        max_hours=args.max_hours,
+        seed=args.seed,
+        spotting=not args.no_spotting,
+        crown_fire=not args.no_crown_fire,
+    )
+    if wx is None:
+        wx = replay.fetch_weather(fire, cfg)
+    path = replay.export_web(fire, scn, wx, args.out, cfg, progress=say)
+    block = json.loads(path.read_text())["replay"]
+    print(
+        f"{fire.name} {fire.year} ({fire.irwin_id}): {scn.landscape.width}x"
+        f"{scn.landscape.height}, {len(block['perimeters'])} perimeters, "
+        f"{len(block['weather']['rows'])} weather hours -> {path}"
+    )
     return 0
 
 
@@ -332,11 +387,31 @@ def main(argv: list[str] | None = None) -> int:
     r.set_defaults(func=_run)
 
     e = sub.add_parser("export-web", help="export a scenario for the browser viewer (web/)")
-    e.add_argument("--scenario", required=True, help="scenario directory")
+    e.add_argument(
+        "--scenario", help="scenario directory (with --replay: use it instead of LANDFIRE)"
+    )
     eg = e.add_mutually_exclusive_group()
     eg.add_argument("--ignite", help="suggested ignition cell as x,y")
     eg.add_argument("--ignite-lonlat", help="suggested ignition point as lon,lat")
     e.add_argument("--out", default="web/scenarios", help="viewer scenario directory")
+    er = e.add_argument_group("historical replay (the viewer's Replay mode)")
+    er.add_argument(
+        "--replay",
+        metavar="FIRE",
+        help="a fire directory (fire.json, optional landfire.tif and weather.json, as in "
+        "tests/data/replay_post_2024), a saved fire JSON, or a WFIGS incident name or IRWIN ID",
+    )
+    er.add_argument("--name", help="viewer scenario name (default: <fire>-<year>)")
+    er.add_argument("--year", type=int, default=2024, help="discovery year (to pick by name)")
+    er.add_argument("--state", default="CA", help="state of origin (to pick by name)")
+    er.add_argument("--pad-km", type=float, default=3.0, help="minimum margin around the fire")
+    er.add_argument("--start", choices=["origin", "perimeter"], default="origin")
+    er.add_argument("--moisture", choices=sorted(MOISTURE), default="dry")
+    er.add_argument("--spinup-hours", type=float, default=240.0, help="fuel conditioning")
+    er.add_argument("--max-hours", type=float, help="score perimeters up to this many hours")
+    er.add_argument("--seed", type=int, default=0, help="ember seed")
+    er.add_argument("--no-spotting", action="store_true")
+    er.add_argument("--no-crown-fire", action="store_true")
     e.set_defaults(func=_export_web)
 
     rp = sub.add_parser(

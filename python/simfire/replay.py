@@ -327,3 +327,166 @@ def overlay(result: ReplayResult, index: int = -1, *, scale: int = 1) -> np.ndar
     img = img.copy()
     img[edge] = (40, 220, 255)
     return img
+
+
+# ---- browser viewer ---------------------------------------------------------------------
+
+#: Version of the ``replay`` block that :func:`export_web` adds to a viewer scenario.
+WEB_FORMAT = "simfire-replay/1"
+
+
+def load_bundle(directory) -> tuple[Any, Any, Any]:
+    """(fire, scenario or None, weather or None) from a directory laid out like
+    ``tests/data/replay_post_2024``: ``fire.json`` (a saved
+    :class:`~simfire.data.fires.FireRecord`), optionally ``landfire.tif`` (or a saved
+    scenario: ``scenario.json`` and ``landscape.tif``) and ``weather.json`` (a raw
+    Open-Meteo response)."""
+    import json
+    from pathlib import Path
+
+    from simfire.data import fires, weather
+    from simfire.scenario import Scenario
+
+    d = Path(directory)
+    fire = fires.FireRecord.load(d / "fire.json")
+    scn = None
+    if (d / "scenario.json").exists():
+        scn = Scenario.load(d)
+    elif (d / "landfire.tif").exists():
+        scn = Scenario.from_geotiff(d / "landfire.tif", name=f"{fire.name.lower()}-{fire.year}")
+    wx = None
+    if (d / "weather.json").exists():
+        wx = weather.HourlyWeather.from_open_meteo(json.loads((d / "weather.json").read_text()))
+    return fire, scn, wx
+
+
+def _cell_rings(geometry: dict[str, Any], scenario) -> list[list[list[float]]]:
+    """Rings of a WGS84 GeoJSON (Multi)Polygon in fractional cell coordinates: x to the
+    right, y down, cell (c, r) spanning [c, c+1) x [r, r+1). Rounded to 0.01 cell."""
+    from rasterio.transform import Affine
+    from rasterio.warp import transform_geom
+
+    geom = transform_geom("EPSG:4326", scenario.crs, geometry)
+    inv = ~Affine(*scenario.transform)
+    polys = geom["coordinates"] if geom["type"] == "MultiPolygon" else [geom["coordinates"]]
+    rings = []
+    for poly in polys:
+        for ring in poly:
+            pts = [inv @ (float(p[0]), float(p[1])) for p in ring]
+            rings.append([[round(x, 2), round(y, 2)] for x, y in pts])
+    return rings
+
+
+def web_block(
+    fire, scenario, wx, config: ReplayConfig | None = None, *, progress=None
+) -> tuple[dict[str, Any], list[np.ndarray]]:
+    """The ``replay`` block of a viewer scenario, and the rasterized perimeters (all of the
+    fire's, oldest first).
+
+    Runs :func:`run` once, so the viewer ignites the cell a replay ignites and can show the
+    offline skill scores next to its own. The weather rows are the schedule :func:`run`
+    puts on the simulation (:func:`simfire.data.weather.apply`): 20-ft wind in m/s, the
+    last hour at or before the simulation start at minute 0, then each later hour.
+    """
+    from simfire.data import fires
+
+    cfg = config or ReplayConfig()
+    res = run(fire, scenario, wx, cfg, progress=progress)
+    t_ign = res.ignition_time
+    t0 = t_ign - dt.timedelta(hours=cfg.spinup_hours)
+    west, south, east, north = scenario.bounds_lonlat()
+    doy, hour = _solar_hour(t0, (west + east) / 2)
+    preset = MOISTURE[cfg.moisture]()
+
+    def minutes(t: dt.datetime) -> float:
+        return (t - t0).total_seconds() / 60.0
+
+    rows: list[list[float]] = []
+    for i, t in enumerate(wx.times):
+        row = [
+            minutes(t),
+            float(wx.wind_speed_20ft[i]),
+            float(wx.wind_from[i]) % 360.0,
+            float(wx.temperature[i]),
+            float(wx.relative_humidity[i]),
+            float(wx.cloud_cover[i]) / 100.0,
+        ]
+        if row[0] <= 0:
+            rows = []  # only the last hour at or before the start applies
+            row[0] = 0.0
+        rows.append(row)
+    if not rows or rows[0][0] != 0.0:
+        raise ValueError(f"weather starts at {wx.times[0]}, after the simulation start {t0}")
+
+    masks = fires.burned_masks(fire, scenario)
+    scored = {o.time for o in res.observations}
+    cell_ha = scenario.landscape.cell_size**2 / 1e4
+    perimeters = [
+        {
+            "time": p.time.isoformat(),
+            "minutes": minutes(p.time),
+            "acres": p.acres,
+            "map_method": p.map_method,
+            "cells": int(m.sum()),
+            "hectares_on_grid": float(m.sum() * cell_ha),
+            "scored": p.time in scored,
+            "rings": _cell_rings(p.geometry, scenario),
+        }
+        for p, m in zip(fire.perimeters, masks, strict=True)
+    ]
+    block = {
+        "format": WEB_FORMAT,
+        "fire": {
+            "name": fire.name,
+            "irwin_id": fire.irwin_id,
+            "state": fire.state,
+            "discovery": fire.discovery.isoformat(),
+            "origin_lonlat": list(fire.origin) if fire.origin else None,
+            "origin_cell": list(scenario.lonlat_to_cell(*fire.origin)) if fire.origin else None,
+        },
+        "config": asdict(cfg),
+        "sim_start": t0.isoformat(),
+        "ignition_time": t_ign.isoformat(),
+        "ignition_minutes": res.ignition_minutes,
+        # With start "perimeter" the viewer burns all of perimeter 0 instead.
+        "ignition_cell": list(res.ignition_cell),
+        "clock": {"latitude": (south + north) / 2, "day_of_year": doy, "start_hour": hour},
+        "moisture": [
+            preset.dead_1h,
+            preset.dead_10h,
+            preset.dead_100h,
+            preset.live_herb,
+            preset.live_woody,
+        ],
+        "weather": {
+            "columns": ["minutes", "wind_20ft_ms", "wind_from_deg", "temp_c", "rh_pct", "cloud"],
+            "rows": rows,
+            "source": wx.source,
+        },
+        "perimeters": perimeters,
+        "masks": None,  # filled in by export_web
+        # Skill of this run (replay.run, native engine) for the viewer to show alongside.
+        "reference": [{**asdict(o), "time": o.time.isoformat()} for o in res.observations],
+    }
+    return block, masks
+
+
+def export_web(fire, scenario, wx, directory, config: ReplayConfig | None = None, *, progress=None):
+    """Write ``scenario`` for the browser viewer with a ``replay`` block (:func:`web_block`)
+    and the rasterized perimeters in ``<name>.replay.bin``: one bit per cell, row-major,
+    least significant bit first (``numpy.packbits(..., bitorder="little")``), each
+    perimeter padded to whole bytes. Returns the path of ``<name>.json``."""
+    from pathlib import Path
+
+    block, masks = web_block(fire, scenario, wx, config, progress=progress)
+    packed = [np.packbits(m.ravel(), bitorder="little").tobytes() for m in masks]
+    d = Path(directory)
+    d.mkdir(parents=True, exist_ok=True)
+    name = f"{scenario.name}.replay.bin"
+    (d / name).write_bytes(b"".join(packed))
+    block["masks"] = {
+        "file": name,
+        "encoding": "packbits-little",
+        "bytes_per_perimeter": len(packed[0]) if packed else 0,
+    }
+    return scenario.export_web(d, ignition=tuple(block["ignition_cell"]), replay=block)

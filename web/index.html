@@ -11,7 +11,8 @@
       <h1>SimFire</h1>
       <select id="scenario" aria-label="Scenario"></select>
       <div class="stats" aria-live="polite">
-        <span><b id="stat-time">0:00</b> elapsed</span>
+        <span id="stat-date-wrap" hidden><b id="stat-date"></b></span>
+        <span><b id="stat-time">0:00</b> <span id="stat-time-label">elapsed</span></span>
         <span id="stat-clock-wrap" hidden><b id="stat-clock">13:00</b> local</span>
         <span><b id="stat-area">0</b> ha</span>
         <span><b id="stat-spots">0</b> spot fires</span>
@@ -23,6 +24,28 @@
 
     <main>
       <aside>
+        <section id="replay-panel" hidden>
+          <h2>Historical replay</h2>
+          <label class="check" title="Ignite at the observed origin and time, run on the hourly weather recorded then, and compare with the mapped perimeters">
+            <input id="replay-mode" type="checkbox" checked /> Replay the observed fire
+          </label>
+          <p class="hint" id="replay-info"></p>
+          <div class="row">
+            <button id="replay-next" title="Run to the next mapped perimeter (n)">Next perimeter</button>
+            <button id="replay-restart" title="Back to ignition (r)">Restart</button>
+          </div>
+          <label class="check" title="Cells inside the observed perimeter the simulation has not burned (missed), and cells the simulation burned outside it (false alarm)">
+            <input id="replay-errors" type="checkbox" checked /> Shade misses and false alarms
+          </label>
+          <table id="replay-table">
+            <thead>
+              <tr><th title="When the perimeter was mapped">Mapped (UTC)</th><th title="Hours since ignition">h</th><th title="Observed area on the grid, ha">Obs</th><th title="Simulated burned area at that time, ha">Sim</th><th title="Sørensen-Dice overlap of the simulated burned area and the observed perimeter (1 = perfect, 0 = none)">Dice</th><th title="Dice from simfire replay (native engine, export settings) for reference">Ref</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <p class="hint" id="replay-live"></p>
+        </section>
+
         <section>
           <h2>Time</h2>
           <div class="row">
@@ -167,11 +190,17 @@
           <span><i style="background: #ffeca0"></i>Hand line</span>
           <span><i style="background: #46a0ff"></i>Wet line</span>
           <span><i style="background: #dc2878"></i>Retardant</span>
+          <span id="legend-replay" hidden>
+            <span><i style="background: #28dcff"></i>Observed perimeter</span>
+            <span id="legend-errors"><span><i style="background: #2f7fd0"></i>Missed (observed only)</span>
+            <span><i style="background: #c070ff"></i>False alarm (simulated only)</span></span>
+          </span>
           <span id="legend-compare" hidden>
             <span><i style="background: #3cdc8c"></i>Saved by actions</span>
             <span><i style="background: #eb3cc8"></i>Burned only with actions</span>
           </span>
         </div>
+        <div id="busy" hidden></div>
         <div id="error" hidden></div>
       </div>
     </main>

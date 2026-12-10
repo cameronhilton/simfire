@@ -105,14 +105,14 @@ export class Landscape {
 }
 
 /**
- * Weather: { windMph, windFrom, moisture: [5], airTemp °C, foliar fraction, rh %, cloud
- * fraction, diurnal: null | { tMin, tMax, rhMin, rhMax } }.
+ * Weather: { windMph (or windMs, 20-ft wind), windFrom, moisture: [5], airTemp °C, foliar
+ * fraction, rh %, cloud fraction, diurnal: null | { tMin, tMax, rhMin, rhMax } }.
  * Packed as the f64 record the C ABI expects (make_weather in crates/simfire-wasm).
  */
 function weatherRecord(w) {
   const d = w.diurnal;
   return new Float64Array([
-    w.windMph * 0.44704,
+    w.windMs ?? w.windMph * 0.44704,
     w.windFrom,
     ...w.moisture,
     w.airTemp,
@@ -183,6 +183,22 @@ export class Simulation {
   setWeather(w) {
     const e = this.engine;
     e.withBuffer(weatherRecord(w), (wp) => e.x.sim_set_weather(this.handle, wp));
+  }
+
+  /** Change the weather at absolute simulation time `at` (minutes). */
+  scheduleWeather(at, w) {
+    const e = this.engine;
+    e.withBuffer(weatherRecord(w), (wp) => e.x.sim_schedule_weather(this.handle, at, wp));
+  }
+
+  /**
+   * Arrival time (minutes, Infinity if unburned) of every cell, row-major. A view into
+   * wasm memory: use it before calling into the engine again.
+   */
+  arrival() {
+    const x = this.engine.x;
+    const n = this.landscape.width * this.landscape.height;
+    return new Float64Array(x.memory.buffer, x.sim_arrival(this.handle), n);
   }
 
   ignite(x, y) {

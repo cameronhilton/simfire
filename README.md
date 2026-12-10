@@ -86,6 +86,33 @@ moisture) and draws arrival-time contours over the burned area.
 "3D terrain" (or `t`) drapes the live map over a WebGL2 terrain mesh you can orbit, with 1–3× vertical exaggeration; click to ignite there, and draw lines in 2D.
 Procedural landscapes work without any exported data.
 
+A historical fire can be replayed in the viewer next to its mapped perimeters (see
+[Historical replay](#historical-replay)):
+
+```bash
+uv run simfire export-web --replay tests/data/replay_post_2024   # the checked-in Post Fire data
+uv run simfire export-web --replay Post --year 2024 --state CA   # or fetch a fire (network)
+python3 -m http.server -d web 8765                   # open http://localhost:8765/#post-2024
+```
+
+`--replay` takes a fire directory (`fire.json`, plus optional `landfire.tif` and `weather.json`
+as in `tests/data/replay_post_2024`), a saved fire JSON, or a WFIGS incident name or IRWIN ID,
+and accepts `simfire replay`'s `--start`, `--moisture`, `--spinup-hours` and `--seed`. The
+export runs the replay once and adds a `replay` block to the scenario: the perimeters (outlines
+in cell coordinates and rasterized masks in `<name>.replay.bin`), the hourly weather schedule,
+the ignition cell and time, and the offline scores. Plain scenarios are unchanged. In Replay
+mode the viewer conditions dead fuels on the 10 days of weather before ignition (about 40 s
+for the Post Fire in Chrome, once per set of model options), ignites where and when
+`simfire replay` does, and drives the weather from the schedule (the weather controls show
+the current hour and are locked). The newest perimeter at or before the simulation time is
+outlined in cyan, with cells it holds that the simulation hasn't burned shaded blue (missed)
+and simulated burned cells outside it shaded violet (false alarm); the 3D view shows the same.
+The header shows the UTC date and time. The run stops at each perimeter time to score it:
+the table lists observed and simulated hectares, Sørensen-Dice, and the Dice `simfire replay`
+got at export ("Ref"). With the default settings they match exactly. "Next perimeter" (`n`)
+runs to the next one, a row click runs or rewinds to that one, and lines, snapshots and the
+no-action compare work as usual.
+
 From Python:
 
 ```python

@@ -192,12 +192,22 @@ class Scenario:
             land, meta["name"], meta.get("crs"), tuple(t) if t else None, meta.get("metadata", {})
         )
 
-    def export_web(self, directory: str | Path, *, ignition: tuple[int, int] | None = None) -> Path:
+    def export_web(
+        self,
+        directory: str | Path,
+        *,
+        ignition: tuple[int, int] | None = None,
+        replay: dict[str, Any] | None = None,
+    ) -> Path:
         """Write the scenario for the browser viewer (``web/``) and list it in ``index.json``.
 
         Writes ``<name>.bin`` (fuel as uint8 padded to 4 bytes, then elevation, canopy cover,
         canopy height, canopy base height and canopy bulk density as little-endian float32)
         and ``<name>.json`` (shape, cell size, corner coordinates, suggested ignition).
+
+        ``replay`` is an optional block describing a historical fire on this grid (observed
+        perimeters, weather schedule, ignition); see :func:`simfire.replay.export_web`, which
+        writes it. Viewers that don't know it ignore it.
         """
         d = Path(directory)
         d.mkdir(parents=True, exist_ok=True)
@@ -222,11 +232,15 @@ class Scenario:
             "corners": corners,
             "ignition": list(ignition) if ignition else None,
         }
-        (d / f"{self.name}.json").write_text(json.dumps(meta, indent=2))
+        if replay is not None:
+            meta["replay"] = replay
+        # Perimeter rings make a replay block long: keep that file compact.
+        text = json.dumps(meta, separators=(",", ":")) if replay else json.dumps(meta, indent=2)
+        (d / f"{self.name}.json").write_text(text)
         index_path = d / "index.json"
         index = json.loads(index_path.read_text()) if index_path.exists() else []
         index = [e for e in index if e.get("name") != self.name] + [
-            {"name": self.name, "width": w, "height": h}
+            {"name": self.name, "width": w, "height": h} | ({"replay": True} if replay else {})
         ]
         index_path.write_text(json.dumps(index, indent=2))
         return d / f"{self.name}.json"

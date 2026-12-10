@@ -197,7 +197,7 @@ Status (2026-12-09): #2 acceleration and #3 what-if compare are done; #1 shipped
 Ideas from Cameron, plus additions. Effort: S, M or L.
 
 ### Real fires: replay, comparison, drift
-- **Historical replay in the viewer** (M–L, extends §5 #5). *Python side done (2026-12-09): `simfire replay` (WFIGS perimeters, Open-Meteo weather, Dice/Jaccard per perimeter). Viewer and arrival-time error still open.*
+- **Historical replay in the viewer** (M–L, extends §5 #5). *Python side done (2026-12-09): `simfire replay` (WFIGS perimeters, Open-Meteo weather, Dice/Jaccard per perimeter). Viewer done (2026-12-10): `simfire export-web --replay` and the viewer's Replay mode (observed perimeter outline on the sim clock, misses and false alarms shaded, Dice per perimeter matching `simfire replay`, run or rewind to any perimeter). Still open: arrival-time error (needs VIIRS/FIRMS), showing several perimeters at once, a faster fuel spin-up in the browser.*
   - Load observed progression for a past fire and draw it under or beside the simulation on the same clock, with a skill score (Sørensen/Jaccard of burned area per day, arrival-time error) updated live.
   - Sources:
     - NIFC/WFIGS perimeters (public, daily-ish)

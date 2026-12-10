@@ -297,8 +297,69 @@ button.primary {
   display: none !important;
 }
 
-#legend-compare:not([hidden]) {
+#legend-compare:not([hidden]),
+#legend-replay:not([hidden]),
+#legend-errors:not([hidden]) {
   display: contents;
+}
+
+#replay-table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+#replay-table th {
+  padding: 2px;
+  font-weight: 600;
+  text-align: right;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+
+#replay-table td {
+  padding: 3px 2px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+#replay-table th:first-child,
+#replay-table td:first-child {
+  text-align: left;
+}
+
+#replay-table tbody tr {
+  cursor: pointer;
+}
+
+#replay-table tbody tr:hover td {
+  background: #26292d;
+}
+
+#replay-table tr.current td {
+  color: #28dcff;
+}
+
+#replay-table tr.pending td {
+  color: var(--muted);
+}
+
+#replay-table td.dice {
+  font-weight: 600;
+}
+
+#busy {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgb(27 29 32 / 0.92);
+  font-size: 13px;
 }
 
 #ramp {

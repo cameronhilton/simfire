@@ -48,6 +48,9 @@ const state = {
   layerTime: -Infinity, // sim time the base layer was last refreshed
   view3d: false,
   terrain: null, // Terrain3D, created on first use
+  replay: null, // historical replay data of the scenario (see loadReplay)
+  gen: 0, // bumped on every reset, to cancel a fuel spin-up still running
+  timeOffset: 0, // sim minutes before ignition (the replay spin-up), hidden from clocks
 };
 
 // ---- controls ---------------------------------------------------------------------------
@@ -101,10 +104,23 @@ function setPlaying(on) {
 }
 
 $("play").onclick = () => setPlaying(!state.playing);
-/** Advance the run, and the baseline with it. */
+/**
+ * Advance the run, and the baseline with it. In replay mode, stop at each observed
+ * perimeter's time on the way to score it.
+ */
 function advance(minutes) {
-  state.sim.advance(minutes);
-  state.baseline?.advance(minutes);
+  if (!state.sim) return;
+  const r = replayActive() ? state.replay : null;
+  let left = minutes;
+  while (left > 1e-9) {
+    const i = r ? nextPerimeter(r) : -1;
+    const due = i >= 0 && r.times[i] - state.sim.time <= left;
+    const step = due ? Math.max(0, r.times[i] - state.sim.time) : left;
+    state.sim.advance(step);
+    state.baseline?.advance(step);
+    left -= step;
+    if (due) scorePerimeter(i);
+  }
   state.dirty = true;
 }
 
@@ -145,6 +161,7 @@ $("contours").onchange = () => (state.dirty = true);
 $("step").onclick = () => advance(60);
 $("reset").onclick = () => resetSimulation();
 $("snapshot").onclick = () => {
+  if (!state.sim) return;
   state.snapshot?.free();
   state.snapshot = state.sim.clone();
   state.baseline?.free();
@@ -159,7 +176,14 @@ $("restore").onclick = () => {
   state.sim = state.snapshot.clone();
   state.baseline?.free();
   state.baseline = state.snapshot.clone();
-  state.weatherDirty = true; // replay the moment under the current weather controls
+  if (state.replay) {
+    // Forget scores from after the snapshot, and any run to a perimeter.
+    state.replay.target = null;
+    for (const i of [...state.replay.scores.keys()]) {
+      if (state.replay.times[i] > state.sim.time + 1e-6) state.replay.scores.delete(i);
+    }
+  }
+  if (!replayActive()) state.weatherDirty = true; // the moment under the current controls
   refreshLayer();
 };
 $("compare").onchange = () => (state.dirty = true);
@@ -186,6 +210,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "s") $("snapshot").click();
   else if (e.key === "b") $("restore").click();
   else if (e.key === "t") $("view3d").click();
+  else if (e.key === "n" && replayActive()) $("replay-next").click();
   else if (e.key === "c" && !$("compare").disabled) {
     $("compare").checked = !$("compare").checked;
     state.dirty = true;
@@ -235,6 +260,7 @@ function drawCompass() {
 }
 
 function compassPick(e) {
+  if (replayActive()) return;
   const rect = compass.getBoundingClientRect();
   const x = e.clientX - rect.left - rect.width / 2;
   const y = e.clientY - rect.top - rect.height / 2;
@@ -258,22 +284,29 @@ async function scenarioOptions() {
   try {
     const r = await fetch("scenarios/index.json");
     if (r.ok) {
-      for (const s of await r.json()) add(`bundle:${s.name}`, `${s.name} (${s.width}×${s.height})`);
+      for (const s of await r.json()) {
+        add(`bundle:${s.name}`, `${s.name} (${s.width}×${s.height})${s.replay ? ", historical replay" : ""}`);
+      }
     }
   } catch {
     // No exported scenarios: procedural only.
   }
   for (const p of PROCEDURAL) add(p.key, p.label);
   select.onchange = () => loadScenario(select.value);
+  const wanted = `bundle:${decodeURIComponent(location.hash.slice(1))}`;
+  if ([...select.options].some((o) => o.value === wanted)) select.value = wanted;
   return select.value;
 }
 
 async function loadScenario(key) {
   setPlaying(false);
+  state.gen++;
   for (const k of ["sim", "snapshot", "baseline", "renderer", "land"]) {
     state[k]?.free();
     state[k] = null;
   }
+  state.replay?.spun?.sim.free();
+  state.replay = null;
   $("restore").disabled = true;
   const engine = state.engine;
   if (key.startsWith("bundle:")) {
@@ -282,6 +315,13 @@ async function loadScenario(key) {
     const buffer = await (await fetch(`scenarios/${name}.bin`)).arrayBuffer();
     state.meta = meta;
     state.land = engine.bundleLandscape(meta, buffer);
+    if (meta.replay) {
+      try {
+        state.replay = await fetchReplay(meta);
+      } catch (err) {
+        flash(`Replay data not loaded: ${err.message}`);
+      }
+    }
   } else {
     const p = PROCEDURAL.find((s) => s.key === key);
     state.meta = { name: p.label, corners: null, ignition: null };
@@ -290,6 +330,8 @@ async function loadScenario(key) {
   state.renderer = new Renderer(engine, state.land);
   offscreen.width = state.land.width;
   offscreen.height = state.land.height;
+  $("replay-panel").hidden = !state.replay;
+  if (state.replay) describeReplay();
   resetSimulation();
   fitView();
 }
@@ -301,13 +343,28 @@ function scenarioLatitude() {
 }
 
 function resetSimulation() {
+  state.gen++;
   state.sim?.free();
+  state.sim = null;
   state.snapshot?.free();
   state.snapshot = null;
   state.baseline?.free();
   state.baseline = null;
   $("restore").disabled = true;
   $("compare").disabled = true;
+  const replay = replayActive();
+  for (const id of WEATHER_CONTROLS) $(id).disabled = replay;
+  $("legend-replay").hidden = !replay;
+  $("stat-date-wrap").hidden = !replay;
+  $("stat-time-label").textContent = replay ? "since ignition" : "elapsed";
+  if (replay) {
+    startReplay().catch((err) => {
+      $("error").textContent = `Replay failed: ${err.message}`;
+      $("error").hidden = false;
+    });
+    return;
+  }
+  state.timeOffset = 0;
   state.sim = new Simulation(state.engine, state.land, weather(), {
     spotting: $("spotting").checked,
     crownFire: $("crown").checked,
@@ -404,6 +461,7 @@ canvas.addEventListener("pointerdown", (e) => {
 });
 
 function igniteAt(cell) {
+  if (!state.sim) return;
   if (state.sim.ignite(cell[0], cell[1])) state.dirty = true;
   else flash(`Can't ignite here: ${fuelLabel(state.sim.cellInfo(...cell).fuel)}`);
 }
@@ -435,6 +493,10 @@ canvas.addEventListener("pointerleave", () => {
 canvas.addEventListener("pointerup", () => {
   state.pan = null;
   if (!state.stroke) return;
+  if (!state.sim) {
+    state.stroke = null;
+    return;
+  }
   const cells = rasterize(state.stroke, state.tool === "retardant" ? 1 : 0);
   state.sim.treat(cells, state.tool);
   state.stroke = null;
@@ -563,13 +625,18 @@ function updateHover() {
   if (c.cover > 0) rows.push(["Canopy", `${(c.cover * 100).toFixed(0)}%, base ${c.cbh.toFixed(1)} m`]);
   if (Number.isFinite(c.arrival)) {
     rows.push(
-      ["Burned at", clock(c.arrival)],
+      ["Burned at", clock(c.arrival - state.timeOffset)],
       ["Flame length", `${c.flame.toFixed(1)} m`],
       ["Intensity", `${(c.intensity / 1000).toFixed(1)} MW/m`],
       ["Fire type", CROWN[c.crown]],
     );
   }
   if (c.treatment > 0) rows.push(["Treatment", TREATMENTS[c.treatment]]);
+  const p = replayActive() ? currentPerimeter() : -1;
+  if (p >= 0) {
+    const inside = state.replay.masks[p][y * state.land.width + x] === 1;
+    rows.push(["Observed", inside ? "inside the perimeter" : "outside the perimeter"]);
+  }
   if (state.startHour !== null && (c.fuel < 91 || c.fuel > 99)) rows.push(["1-h moisture", `${(c.m1 * 100).toFixed(1)}%`]);
   const ll = lonLat(x, y);
   rows.push(["Cell", ll ? `${ll[1].toFixed(4)}, ${ll[0].toFixed(4)}` : `${x}, ${y}`]);
@@ -594,6 +661,377 @@ function flash(text) {
   flashTimer = setTimeout(updateHover, 1500);
 }
 
+// ---- historical replay ------------------------------------------------------------------
+//
+// A scenario exported with `simfire export-web --replay` carries a `replay` block (see
+// python/simfire/replay.py, web_block): the observed perimeters (rings in cell coordinates
+// plus rasterized masks in <name>.replay.bin), the hourly weather schedule, the ignition
+// cell and time, and the clock and moisture settings of `simfire replay`. Replay mode
+// conditions dead fuels on the weather before ignition, ignites, and scores the simulated
+// burned area against each perimeter when the simulation reaches its time.
+
+const WEATHER_CONTROLS = ["wind", "dir", "moisture", "temp", "rh", "diurnal", "foliar", "moisture-model", "start-hour", "month"];
+const OBSERVED_RGB = [40, 220, 255];
+const MISS_RGB = [47, 127, 208];
+const FALSE_RGB = [192, 112, 255];
+const JUMP_CHUNK_MINUTES = 120; // per frame, when running to a perimeter
+const SPINUP_CHUNK_MINUTES = 360; // per frame, while conditioning fuels
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "Jun 16 18:53" (UTC). */
+function utc(ms) {
+  const d = new Date(ms);
+  const two = (v) => String(v).padStart(2, "0");
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`;
+}
+
+function replayActive() {
+  return !!state.replay && $("replay-mode").checked;
+}
+
+async function fetchReplay(meta) {
+  const block = meta.replay;
+  if (block.format !== "simfire-replay/1") throw new Error(`unknown format ${block.format}`);
+  const r = await fetch(`scenarios/${block.masks.file}`);
+  if (!r.ok) throw new Error(`${block.masks.file}: HTTP ${r.status}`);
+  return loadReplay(block, await r.arrayBuffer(), meta.width, meta.height);
+}
+
+/** Unpack the perimeter masks (one bit per cell, LSB first) and build outline paths. */
+function loadReplay(block, buffer, width, height) {
+  const n = width * height;
+  const stride = block.masks.bytes_per_perimeter;
+  if (stride < Math.ceil(n / 8) || buffer.byteLength < stride * block.perimeters.length) {
+    throw new Error("perimeter masks don't match the grid");
+  }
+  const bytes = new Uint8Array(buffer);
+  const masks = block.perimeters.map((_, i) => {
+    const m = new Uint8Array(n);
+    const base = i * stride;
+    for (let k = 0; k < n; k++) m[k] = (bytes[base + (k >> 3)] >> (k & 7)) & 1;
+    return m;
+  });
+  const paths = block.perimeters.map((p) => {
+    const path = new Path2D();
+    for (const ring of p.rings) {
+      ring.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
+      path.closePath();
+    }
+    return path;
+  });
+  const reference = new Map(block.reference.map((o) => [Date.parse(o.time), o]));
+  return {
+    block,
+    masks,
+    paths,
+    edges: [],
+    times: block.perimeters.map((p) => p.minutes),
+    reference: block.perimeters.map((p) => reference.get(Date.parse(p.time)) ?? null),
+    start: Date.parse(block.sim_start),
+    ignMin: block.ignition_minutes,
+    scores: new Map(), // perimeter index -> { dice, simHa, obsHa }
+    live: null, // overlap with the current perimeter, now
+    spun: null, // { key, sim }: fuels conditioned, not yet ignited
+    target: null, // sim minutes to run to (a perimeter's time)
+    pendingTarget: null,
+    wxRow: -1,
+    tableKey: "",
+  };
+}
+
+function describeReplay() {
+  const { block } = state.replay;
+  const f = block.fire;
+  const [ix, iy] = block.ignition_cell;
+  const where = (() => {
+    if (block.config.start === "perimeter") return "by burning the first mapped perimeter";
+    if (!f.origin_cell) return "at the reported origin";
+    const d = Math.hypot(ix - f.origin_cell[0], iy - f.origin_cell[1]) * state.land.cellSize;
+    return d < 1
+      ? "at the reported origin"
+      : `${(d / 1000).toFixed(1)} km from the reported origin (○), at the nearest burnable cell that can spread (●)`;
+  })();
+  const wx = block.weather.source?.provider ?? "hourly weather";
+  $("replay-info").textContent =
+    `${f.name} fire${f.state ? `, ${f.state.replace("US-", "")}` : ""}: ignites ${utc(Date.parse(block.ignition_time))} UTC ` +
+    `${where}. Weather: ${wx}, hourly; dead fuels are conditioned on the ` +
+    `${block.config.spinup_hours} h before. No suppression is modeled.`;
+}
+
+function replayWeather(row) {
+  const [, windMs, windFrom, airTemp, rh, cloud] = row;
+  return { windMs, windFrom, moisture: state.replay.block.moisture, airTemp, foliar: 1, rh, cloud, diurnal: null };
+}
+
+/** Start the replay: condition fuels once per set of model options, then ignite. */
+async function startReplay() {
+  const r = state.replay;
+  const gen = state.gen;
+  const opts = {
+    spotting: $("spotting").checked,
+    crownFire: $("crown").checked,
+    acceleration: $("accel").checked,
+    seed: +$("seed").value,
+  };
+  const key = JSON.stringify(opts);
+  if (r.spun?.key !== key) {
+    r.spun?.sim.free();
+    r.spun = null;
+    const rows = r.block.weather.rows;
+    const c = r.block.clock;
+    const sim = new Simulation(state.engine, state.land, replayWeather(rows[0]), {
+      ...opts,
+      moistureModel: true,
+      latitude: c.latitude,
+      dayOfYear: c.day_of_year,
+      startHour: c.start_hour,
+    });
+    for (const row of rows.slice(1)) sim.scheduleWeather(row[0], replayWeather(row));
+    const busy = $("busy");
+    busy.hidden = false;
+    while (sim.time < r.ignMin - 1e-6) {
+      busy.textContent = `Conditioning fuels on the weather before ignition: ${Math.round(sim.time / 60)} of ${Math.round(r.ignMin / 60)} h`;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (gen !== state.gen) {
+        sim.free();
+        return;
+      }
+      sim.advance(Math.min(SPINUP_CHUNK_MINUTES, r.ignMin - sim.time));
+    }
+    busy.hidden = true;
+    r.spun = { key, sim };
+  }
+  if (gen !== state.gen) return;
+  state.sim = r.spun.sim.clone();
+  if (r.block.config.start === "perimeter") {
+    const m = r.masks[0];
+    for (let k = 0; k < m.length; k++) {
+      if (m[k]) state.sim.ignite(k % state.land.width, Math.floor(k / state.land.width));
+    }
+  } else {
+    state.sim.ignite(...r.block.ignition_cell);
+  }
+  state.startHour = r.block.clock.start_hour;
+  state.timeOffset = r.ignMin;
+  r.scores.clear();
+  r.wxRow = -1;
+  r.target = r.pendingTarget;
+  r.pendingTarget = null;
+  refreshLayer();
+  setPlaying(false);
+  state.dirty = true;
+}
+
+/** Index of the next perimeter to score: after ignition, not yet scored, not passed. */
+function nextPerimeter(r) {
+  const t = state.sim.time;
+  return r.times.findIndex((m, i) => m > r.ignMin && m >= t - 1e-6 && !r.scores.has(i));
+}
+
+/** The most recent perimeter at or before the current time, or -1. */
+function currentPerimeter() {
+  const r = state.replay;
+  const t = state.sim.time + 1e-6;
+  let cur = -1;
+  r.times.forEach((m, i) => {
+    if (m <= t) cur = i;
+  });
+  return cur;
+}
+
+/** Overlap of the simulated burned area (arrival <= now) with perimeter `i`'s mask. */
+function overlap(i) {
+  const m = state.replay.masks[i];
+  const arrival = state.sim.arrival();
+  const t = state.sim.time;
+  let hit = 0;
+  let ns = 0;
+  let no = 0;
+  for (let k = 0; k < m.length; k++) {
+    const s = arrival[k] <= t;
+    ns += s;
+    no += m[k];
+    hit += s & m[k];
+  }
+  const cellHa = state.land.cellSize ** 2 / 1e4;
+  return { dice: ns + no ? (2 * hit) / (ns + no) : 1, simHa: ns * cellHa, obsHa: no * cellHa };
+}
+
+function scorePerimeter(i) {
+  state.replay.scores.set(i, overlap(i));
+}
+
+function jumpToPerimeter(i) {
+  const r = state.replay;
+  if (!state.sim || i < 0) return;
+  if (r.times[i] <= r.ignMin) {
+    flash("That perimeter was mapped before ignition");
+    return;
+  }
+  setPlaying(false);
+  if (r.times[i] < state.sim.time - 1e-6) {
+    r.pendingTarget = r.times[i]; // rewind: restart from ignition and run forward
+    resetSimulation();
+  } else {
+    r.target = r.times[i];
+  }
+}
+
+$("replay-mode").onchange = () => {
+  $("replay-mode").blur();
+  resetSimulation();
+};
+$("replay-restart").onclick = () => resetSimulation();
+$("replay-errors").onchange = () => (state.dirty = true);
+$("replay-next").onclick = () => {
+  const r = state.replay;
+  if (!state.sim) return;
+  const t = Math.max(state.sim.time, r.ignMin) + 1e-6;
+  const i = r.times.findIndex((m) => m > t);
+  if (i < 0) flash("No later perimeter");
+  else jumpToPerimeter(i);
+};
+$("replay-table").addEventListener("click", (e) => {
+  const tr = e.target.closest("tbody tr");
+  if (tr) jumpToPerimeter(+tr.dataset.index);
+});
+
+/** Cells on the edge of perimeter `i`'s mask (for the 3D view, which has no vectors). */
+function perimeterEdges(i) {
+  const r = state.replay;
+  if (!r.edges[i]) {
+    const { width: w, height: h } = state.land;
+    const m = r.masks[i];
+    const e = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const k = y * w + x;
+        if (!m[k]) continue;
+        e[k] = x === 0 || y === 0 || x === w - 1 || y === h - 1 || !m[k - 1] || !m[k + 1] || !m[k - w] || !m[k + w];
+      }
+    }
+    r.edges[i] = e;
+  }
+  return r.edges[i];
+}
+
+/** Shade misses and false alarms against the current perimeter into the frame. */
+function overlayReplay(image) {
+  const r = state.replay;
+  const i = currentPerimeter();
+  r.live = i >= 0 && state.sim.time > r.ignMin ? { index: i, ...overlap(i) } : null;
+  if (i < 0) return;
+  const d = image.data;
+  const m = r.masks[i];
+  const tint = (k, rgb, a) => {
+    for (let c = 0; c < 3; c++) d[4 * k + c] = (1 - a) * d[4 * k + c] + a * rgb[c];
+  };
+  if ($("replay-errors").checked && state.sim.time > r.ignMin) {
+    const arrival = state.sim.arrival();
+    const t = state.sim.time;
+    for (let k = 0; k < m.length; k++) {
+      const s = arrival[k] <= t;
+      if (m[k] && !s) tint(k, MISS_RGB, 0.45);
+      else if (s && !m[k]) tint(k, FALSE_RGB, 0.5);
+    }
+  }
+  if (state.view3d) {
+    const e = perimeterEdges(i);
+    for (let k = 0; k < e.length; k++) if (e[k]) tint(k, OBSERVED_RGB, 1);
+  }
+}
+
+/** The current perimeter's outline and the origin markers, over the 2D map. */
+function drawReplayVectors(scale) {
+  const r = state.replay;
+  const dpr = window.devicePixelRatio || 1;
+  const i = state.sim ? currentPerimeter() : -1;
+  ctx.lineJoin = "round";
+  if (i >= 0) {
+    ctx.strokeStyle = "#28dcff";
+    ctx.lineWidth = (1.75 * dpr) / scale;
+    ctx.stroke(r.paths[i]);
+  }
+  const marker = ([x, y], fill) => {
+    ctx.beginPath();
+    ctx.arc(x + 0.5, y + 0.5, (4 * dpr) / scale, 0, 2 * Math.PI);
+    ctx.lineWidth = (1.5 * dpr) / scale;
+    ctx.strokeStyle = "#ffffff";
+    if (fill) {
+      ctx.fillStyle = "#ff8c1e";
+      ctx.fill();
+    }
+    ctx.stroke();
+  };
+  const f = r.block.fire;
+  if (r.block.config.start !== "perimeter") {
+    if (f.origin_cell) marker(f.origin_cell, false);
+    marker(r.block.ignition_cell, true);
+  }
+}
+
+function updateReplayStats() {
+  const r = state.replay;
+  const t = state.sim.time;
+  $("stat-date").textContent = `${utc(r.start + t * 60000)} UTC`;
+  // Show the hour's weather on the (disabled) controls.
+  const rows = r.block.weather.rows;
+  let w = 0;
+  while (w + 1 < rows.length && rows[w + 1][0] <= t + 1e-6) w++;
+  if (w !== r.wxRow) {
+    r.wxRow = w;
+    const [, windMs, from, temp, rh] = rows[w];
+    $("wind").value = Math.round(windMs / 0.44704);
+    $("dir").value = Math.round(from) % 360;
+    $("temp").value = temp;
+    $("rh").value = rh;
+    $("diurnal").checked = false;
+    $("moisture").value = r.block.config.moisture.replace("-", " ");
+    syncOutputs();
+    $("wind-out").value = `${(windMs / 0.44704).toFixed(0)} mph`;
+    $("temp-out").value = `${temp.toFixed(0)} °C`;
+    $("rh-out").value = `${rh.toFixed(0)}%`;
+  }
+  const cur = currentPerimeter();
+  const key = `${cur}|${[...r.scores.keys()].join()}`;
+  if (key !== r.tableKey) {
+    r.tableKey = key;
+    const cellHa = state.land.cellSize ** 2 / 1e4;
+    const tbody = $("replay-table").tBodies[0];
+    tbody.replaceChildren(
+      ...r.block.perimeters.map((p, i) => {
+        const tr = document.createElement("tr");
+        tr.dataset.index = i;
+        tr.className = i === cur ? "current" : r.times[i] > t + 1e-6 ? "pending" : "";
+        const s = r.scores.get(i);
+        const ref = r.reference[i];
+        const hours = (r.times[i] - r.ignMin) / 60;
+        const cells = [
+          utc(Date.parse(p.time)),
+          hours > 0 ? hours.toFixed(1) : "–",
+          Math.round(p.cells * cellHa).toLocaleString(),
+          s ? Math.round(s.simHa).toLocaleString() : "",
+          s ? s.dice.toFixed(3) : "",
+          ref ? ref.dice.toFixed(3) : "",
+        ];
+        for (const [j, v] of cells.entries()) {
+          const td = document.createElement("td");
+          td.textContent = v;
+          if (j === 4) td.className = "dice";
+          tr.append(td);
+        }
+        tr.title = `${p.map_method ?? "perimeter"}; click to run (or rewind) to it`;
+        return tr;
+      }),
+    );
+  }
+  const live = r.live;
+  $("replay-live").textContent = live
+    ? `Now vs the ${utc(Date.parse(r.block.perimeters[live.index].time))} perimeter: ` +
+      `simulated ${Math.round(live.simHa).toLocaleString()} ha, observed ${Math.round(live.obsHa).toLocaleString()} ha, Dice ${live.dice.toFixed(3)}`
+    : "No perimeter mapped yet.";
+}
+
 // ---- render loop ------------------------------------------------------------------------
 
 function render() {
@@ -603,6 +1041,7 @@ function render() {
   }
   const baseline = $("compare").checked ? state.baseline : null;
   const image = state.renderer.draw(state.sim, 45, baseline, +$("contours").value);
+  if (replayActive()) overlayReplay(image);
   offctx.putImageData(image, 0, 0);
   if (state.view3d) state.terrain.update(state.land, image);
   else compose();
@@ -627,11 +1066,13 @@ function compose() {
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
+  if (replayActive()) drawReplayVectors(scale);
 }
 
 function updateStats() {
   const s = state.sim.stats();
-  $("stat-time").textContent = clock(s.time);
+  $("stat-time").textContent = clock(Math.max(0, s.time - state.timeOffset));
+  if (replayActive()) updateReplayStats();
   $("stat-clock-wrap").hidden = state.startHour === null;
   if (state.startHour !== null) {
     const m = Math.floor(state.startHour * 60 + s.time) % 1440;
@@ -659,12 +1100,20 @@ function frame(now) {
   if (state.sim) {
     // Recomputing spread for every cell takes ~100+ ms on big scenarios: rate-limit it
     // while a slider is being dragged.
+    if (replayActive()) state.weatherDirty = false; // the replay's schedule rules
     if (state.weatherDirty && now - state.weatherAppliedAt > 250) {
       setWeather(weather());
       state.weatherDirty = false;
       state.weatherAppliedAt = now;
     }
-    if (state.playing) advance(dt * +$("speed").value);
+    const r = replayActive() ? state.replay : null;
+    if (r?.target != null) {
+      const left = r.target - state.sim.time;
+      if (left > 1e-6) advance(Math.min(left, JUMP_CHUNK_MINUTES));
+      else r.target = null;
+      $("busy").hidden = r.target == null;
+      if (r.target != null) $("busy").textContent = `Running to ${utc(r.start + r.target * 60000)} UTC…`;
+    } else if (state.playing) advance(dt * +$("speed").value);
     if (state.dirty) render();
     else if (state.viewDirty && !state.view3d) compose();
     if (state.view3d) state.terrain.frame();
