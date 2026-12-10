@@ -74,12 +74,15 @@ fn spotting_is_reproducible_and_depends_on_the_seed() {
 
 #[test]
 fn step_size_does_not_change_a_run_with_spotting() {
-    let land = Arc::new(generate(&ProcgenParams {
-        width: 160,
-        height: 160,
-        seed: 3,
-        ..Default::default()
-    }));
+    let land = Arc::new(
+        generate(&ProcgenParams {
+            width: 160,
+            height: 160,
+            seed: 3,
+            ..Default::default()
+        })
+        .expect("valid params"),
+    );
     let mut a = Simulation::new(land.clone(), windy(250.0), SimConfig::default());
     let mut b = a.clone();
     a.ignite(40, 80);

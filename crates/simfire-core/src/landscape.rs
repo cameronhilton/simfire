@@ -15,6 +15,11 @@ pub enum LandscapeError {
     },
     InvalidCellSize(f64),
     Empty,
+    /// A generator parameter out of range (see [`crate::procgen::generate`]).
+    InvalidParameter {
+        name: &'static str,
+        value: f64,
+    },
 }
 
 impl fmt::Display for LandscapeError {
@@ -29,6 +34,7 @@ impl fmt::Display for LandscapeError {
             }
             Self::InvalidCellSize(c) => write!(f, "cell size must be positive and finite, got {c}"),
             Self::Empty => write!(f, "landscape must have at least one cell"),
+            Self::InvalidParameter { name, value } => write!(f, "invalid {name}: {value}"),
         }
     }
 }

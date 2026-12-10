@@ -16,17 +16,25 @@ use simfire_core::{
 
 // ---- memory ---------------------------------------------------------------------------
 
+/// Words of 8 bytes backing an allocation of `len` bytes.
+fn words(len: usize) -> usize {
+    len.max(1).div_ceil(8)
+}
+
+/// Allocate `len` bytes, 8-byte aligned so JS can view them as `Float64Array` (backed by
+/// `u64` words rather than relying on the allocator's alignment of a byte buffer). Free
+/// with [`dealloc`] and the same `len`.
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(len: usize) -> *mut u8 {
-    let mut v = Vec::<u8>::with_capacity(len.max(1));
+    let mut v = Vec::<u64>::with_capacity(words(len));
     let p = v.as_mut_ptr();
     std::mem::forget(v);
-    p
+    p.cast()
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
-    unsafe { drop(Vec::from_raw_parts(ptr, 0, len.max(1))) };
+    unsafe { drop(Vec::from_raw_parts(ptr.cast::<u64>(), 0, words(len))) };
 }
 
 unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
@@ -42,6 +50,8 @@ unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
 /// A shared landscape handle.
 pub struct Land(Arc<Landscape>);
 
+/// A procedural landscape, or null if `relief` is not finite. `seed` is 32 bits here
+/// (JS numbers) and 64 bits in Python: the same value below 2^32 gives the same landscape.
 #[unsafe(no_mangle)]
 pub extern "C" fn landscape_procedural(
     width: u32,
@@ -56,7 +66,10 @@ pub extern "C" fn landscape_procedural(
         relief,
         ..Default::default()
     };
-    Box::into_raw(Box::new(Land(Arc::new(generate(&p)))))
+    match generate(&p) {
+        Ok(l) => Box::into_raw(Box::new(Land(Arc::new(l)))),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 /// Build a landscape from row-major layers; the float layers may be null (zeros).
@@ -151,7 +164,8 @@ pub unsafe extern "C" fn fuel_label(number: u32, out: *mut u8, cap: usize) -> us
 pub const WEATHER_LEN: usize = 16;
 
 /// `config` options: spotting, crown fire, moisture model are 0/1; the clock places the
-/// sun for the moisture model.
+/// sun for the moisture model. `seed` is 32 bits (Python's is 64); a seed below 2^32 gives
+/// the same run in both.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn sim_new(
@@ -235,10 +249,15 @@ pub unsafe extern "C" fn sim_set_weather(sim: *mut Simulation, weather: *const f
 
 /// Change the weather at absolute simulation time `at` (minutes); `weather` is a record as
 /// for [`sim_new`]. Changes apply in time order as the simulation advances past them.
+/// Returns 1, or 0 (and schedules nothing) if `at` is NaN.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_schedule_weather(sim: *mut Simulation, at: f64, weather: *const f64) {
+pub unsafe extern "C" fn sim_schedule_weather(
+    sim: *mut Simulation,
+    at: f64,
+    weather: *const f64,
+) -> u32 {
     let w = unsafe { make_weather(weather) };
-    unsafe { (*sim).schedule_weather(at, w) };
+    unsafe { (*sim).try_schedule_weather(at, w) }.is_ok() as u32
 }
 
 #[unsafe(no_mangle)]
@@ -246,9 +265,11 @@ pub unsafe extern "C" fn sim_ignite(sim: *mut Simulation, x: u32, y: u32) -> u32
     unsafe { (*sim).ignite(x as usize, y as usize) as u32 }
 }
 
+/// Advance by `minutes`. Returns 1, or 0 (and does nothing) unless `minutes` is finite
+/// and not negative, as Python's `advance` raises.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_advance(sim: *mut Simulation, minutes: f64) {
-    unsafe { (*sim).advance(minutes) };
+pub unsafe extern "C" fn sim_advance(sim: *mut Simulation, minutes: f64) -> u32 {
+    unsafe { (*sim).try_advance(minutes) }.is_ok() as u32
 }
 
 /// Treat `n` cells given as (x, y) u32 pairs. `kind`: 1 handline, 2 wetline,
@@ -291,8 +312,9 @@ pub unsafe extern "C" fn sim_is_extinguished(sim: *const Simulation) -> u32 {
     unsafe { (*sim).is_extinguished() as u32 }
 }
 
-/// Arrival time (minutes, +inf if unburned) of every cell, row-major. The pointer is
-/// valid until the next call that changes the simulation or grows memory.
+/// Arrival time (minutes, +inf if unburned) of every cell, row-major, as f64 (Python's
+/// `arrival` is float32). The pointer is valid until the next call that changes the
+/// simulation or grows memory.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_arrival(sim: *const Simulation) -> *const f64 {
     unsafe { (*sim).arrival().as_ptr() }
@@ -307,18 +329,23 @@ pub unsafe extern "C" fn sim_crown_cells(sim: *const Simulation, state: u32) -> 
         .count() as u32
 }
 
+/// Number of f64 values [`sim_cell_info`] writes.
+const CELL_INFO_LEN: usize = 11;
+
 /// Writes 11 values describing cell (x, y) into `out`: fuel model, elevation m, slope
 /// degrees, canopy cover, canopy base height m, arrival min (inf if unburned), flame
 /// length m, fireline intensity kW/m, crown state, treatment, 1-h dead fuel moisture.
+/// Outside the grid all 11 are NaN.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_cell_info(sim: *const Simulation, x: u32, y: u32, out: *mut f64) {
     let sim = unsafe { &*sim };
     let land = sim.landscape();
     if x as usize >= land.width() || y as usize >= land.height() {
+        unsafe { std::slice::from_raw_parts_mut(out, CELL_INFO_LEN).fill(f64::NAN) };
         return;
     }
     let i = land.index(x as usize, y as usize);
-    let v = [
+    let v: [f64; CELL_INFO_LEN] = [
         land.fuel()[i] as f64,
         land.elevation()[i] as f64,
         (land.tan_slope()[i] as f64).atan().to_degrees(),
@@ -331,7 +358,7 @@ pub unsafe extern "C" fn sim_cell_info(sim: *const Simulation, x: u32, y: u32, o
         sim.treatment()[i] as f64,
         sim.dead_moisture_at(i, 0),
     ];
-    unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len()) };
+    unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), out, CELL_INFO_LEN) };
 }
 
 // ---- rendering ------------------------------------------------------------------------
@@ -742,6 +769,43 @@ mod tests {
             assert!(std::str::from_utf8(&buf[..n]).unwrap().starts_with("GR2"));
             renderer_free(r);
             sim_free(branch);
+            sim_free(sim);
+            landscape_free(land);
+        }
+    }
+
+    #[test]
+    fn alloc_is_8_byte_aligned() {
+        for len in [0, 1, 3, 7, 8, 9, 88, 1001] {
+            let p = alloc(len);
+            assert_eq!(p as usize % 8, 0, "len {len}");
+            unsafe { dealloc(p, len) };
+        }
+    }
+
+    #[test]
+    fn invalid_inputs_are_rejected() {
+        unsafe {
+            assert!(landscape_procedural(16, 16, 1, f64::NAN).is_null());
+            let land = landscape_procedural(16, 16, 1, 600.0);
+            let w: [f64; WEATHER_LEN] = [
+                5.0, 270.0, 0.06, 0.07, 0.08, 0.6, 0.9, 25.0, 1.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0,
+            ];
+            let sim = sim_new(land, w.as_ptr(), 0, 1, 0, 0.115, 1, 37.0, 196.0, 13.0);
+            for bad in [f64::INFINITY, f64::NAN, -1.0] {
+                assert_eq!(sim_advance(sim, bad), 0, "{bad}");
+            }
+            assert_eq!(sim_time(sim), 0.0);
+            assert_eq!(sim_advance(sim, 5.0), 1);
+            assert_eq!(sim_schedule_weather(sim, f64::NAN, w.as_ptr()), 0);
+            assert_eq!(sim_schedule_weather(sim, 10.0, w.as_ptr()), 1);
+            // Out of range: every value is NaN, so stale hover data cannot show.
+            let mut info = [0.0; CELL_INFO_LEN];
+            sim_cell_info(sim, 16, 0, info.as_mut_ptr());
+            assert!(info.iter().all(|v| v.is_nan()));
+            sim_cell_info(sim, 3, 3, info.as_mut_ptr());
+            assert!(info.iter().all(|v| !v.is_nan()));
             sim_free(sim);
             landscape_free(land);
         }

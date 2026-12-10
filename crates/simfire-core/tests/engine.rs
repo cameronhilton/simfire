@@ -103,12 +103,15 @@ fn wind_driven_fire_matches_rothermel_head_and_back_rates() {
 
 #[test]
 fn step_size_does_not_change_the_result() {
-    let land = Arc::new(generate(&ProcgenParams {
-        width: 96,
-        height: 96,
-        seed: 7,
-        ..Default::default()
-    }));
+    let land = Arc::new(
+        generate(&ProcgenParams {
+            width: 96,
+            height: 96,
+            seed: 7,
+            ..Default::default()
+        })
+        .expect("valid params"),
+    );
     let mut a = Simulation::new(land.clone(), weather(5.0, 225.0), spread_only());
     let mut b = a.clone();
     a.ignite(48, 48);
@@ -197,12 +200,15 @@ fn wet_weather_pauses_spread_and_drying_resumes_it() {
 
 #[test]
 fn clones_are_deterministic_and_independent() {
-    let land = Arc::new(generate(&ProcgenParams {
-        width: 64,
-        height: 64,
-        seed: 3,
-        ..Default::default()
-    }));
+    let land = Arc::new(
+        generate(&ProcgenParams {
+            width: 64,
+            height: 64,
+            seed: 3,
+            ..Default::default()
+        })
+        .expect("valid params"),
+    );
     let mut a = Simulation::new(land, weather(4.0, 200.0), spread_only());
     a.ignite(20, 20);
     a.advance(30.0);

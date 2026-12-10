@@ -7,12 +7,15 @@ use std::time::Instant;
 fn main() {
     for n in [128usize, 256, 512, 1024, 2048] {
         let t0 = Instant::now();
-        let land = Arc::new(generate(&ProcgenParams {
-            width: n,
-            height: n,
-            seed: 1,
-            ..Default::default()
-        }));
+        let land = Arc::new(
+            generate(&ProcgenParams {
+                width: n,
+                height: n,
+                seed: 1,
+                ..Default::default()
+            })
+            .expect("valid params"),
+        );
         let t_gen = t0.elapsed();
         let t1 = Instant::now();
         let w = Weather {
