@@ -5,10 +5,10 @@ exploration and reinforcement learning.
 
 <p align="center">
   <img src="assets/julian_santa_ana.jpg" width="560"
-       alt="Simulated 8-hour Santa Ana wind fire near Julian, California on LANDFIRE fuels and terrain">
-  <br><em>8 hours of a 25 mph northeast-wind fire near Julian, CA, on real LANDFIRE 2025 fuels and
-  terrain. Embers start spot fires downwind that grow into fingers; the main fire breaches roads
-  only where its flames are long enough.</em>
+       alt="Simulated 4-hour Santa Ana wind fire near Julian, California on LANDFIRE fuels and terrain">
+  <br><em>The first 4 hours of a 25 mph northeast-wind fire near Julian, CA, on real LANDFIRE 2025
+  fuels, canopy and terrain. Timber torches and crowns (black), embers start spot fires ahead of
+  the front, and roads stop the fire only where its flames are too short to breach them.</em>
 </p>
 
 > **v3 is a ground-up rewrite** of [MITRE SimFire](https://github.com/mitrefireline/simfire)
@@ -24,13 +24,18 @@ exploration and reinforcement learning.
 - **Event-driven minimum-travel-time spread.** Each cell records the fire's arrival time,
   processed in time order on a multi-ring neighbor stencil
   ([engine.rs](crates/simfire-core/src/engine.rs)), so there are no octagon artifacts and step
-  size does not change the result. 512² grids advance in ~0.06 ms per simulated minute
-  (~2,000× faster than v2).
+  size does not change the result. 512² grids advance in ~0.08 ms per simulated minute with
+  spotting and crown fire on (over 1,000× faster than v2).
 - **Barriers that behave like barriers.** Hand lines, dozer lines and roads have real widths.
   They hold unless the flame length is long enough to breach them (Wilson 1988), so the
   simulation reproduces the tactical limits crews use. Wet lines and retardant slow spread.
+- **Crown fire.** Where LANDFIRE has canopy fuel, fires torch and crown following Van Wagner
+  (1977) initiation, Rothermel (1991) crown spread and Scott & Reinhardt (2001) crown fraction
+  burned. The port matches BehavePlus on **2,016 crown fire cases**. The engine evaluates
+  crowning in every spread direction, so backing fires stay on the ground while the head runs
+  through the canopy.
 - **Ember spotting.** Burning cells launch embers downwind, up to the maximum spotting distance
-  from Albini's surface fire model. Each ember lights a spot fire with Schroeder's ignition
+  from Albini's surface fire or crown fire plume model. Each ember lights a spot fire with Schroeder's ignition
   probability, which depends on fine fuel moisture, air temperature and shade. Both models are
   ported from BehavePlus and checked against it. Embers cross rivers and dozer lines. Runs stay
   reproducible from a seed, independent of step size.
@@ -100,7 +105,7 @@ uv run pytest -m network  # live LANDFIRE test
 
 ## Roadmap
 
-Next up: crown fire, a browser viewer (WebAssembly + MapLibre), Gymnasium
+Next up: a browser viewer (WebAssembly + MapLibre), Gymnasium
 and PettingZoo environments with PPO baselines (replacing SimHarness), historical fire replay
 (BurnMD, WFIGS) and calibration. See [docs/PLAN.md](docs/PLAN.md).
 

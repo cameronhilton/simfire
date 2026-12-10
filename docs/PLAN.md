@@ -10,13 +10,14 @@ _Review date: 2026-12-09. Repos reviewed: `simfire` @ 04905b1 (last commit Nov 2
 |---|---|---|
 | 0: v2 oracle | Skipped. BehavePlus (`firelab/behave`) is the oracle instead | `tools/behave_oracle/` |
 | 1: Rust engine | **Done (MVP)** | Behave parity on 12,720 surface-fire cases; MTT spread with 24-offset stencil; barrier breaching (Wilson 1988); weather schedule; `copy()` for counterfactuals. 512² at ~0.06 ms/step (~2,200× v2) |
-| 5a: Ember spotting | **Done** | Albini surface-fire max spot distance + Schroeder ignition probability, parity with behave on 285 cases; seeded, step-size invariant. `ember_rate` 0.005/MW/m is a rough calibration (Julian 25 mph very dry: 2.5–6.5k ha in 8 h vs 0.7k without spotting), not yet fitted to observed fires |
+| 5a: Ember spotting | **Done** | Albini surface-fire and active-crown max spot distance + Schroeder ignition probability, parity with behave on 360 cases; seeded, step-size invariant. `ember_rate` 0.005/MW/m is a rough calibration (Julian 25 mph very dry: 2.5–6.5k ha in 8 h vs 0.7k without spotting), not yet fitted to observed fires |
+| 5b: Crown fire | **Done** | Scott & Reinhardt (Van Wagner initiation, Rothermel 1991 crown ROS, CFB), parity with behave on 2,016 cases; per-direction torching/crowning; LANDFIRE CBH/CBD in scenario bundles (format 2). Julian 25 mph very dry: 8.6k ha in 8 h vs 2.5k surface-only |
 | 2: Data pipeline | **Done (MVP)** | LANDFIRE LFPS v2 client (`simfire fetch`), cached scenario bundles, procedural terrain, PNG/GIF/WebP render, `simfire run` CLI |
 | 3: Web viewer | Not started | |
 | 4: RL | Not started | |
 | 5: Follow-ons | Not started | |
 
-Known gaps in the current engine: no crown fire yet (so no torching-tree spotting), embers are launched from surface fires only, spotting distance ignores terrain (behave's mountain correction), procgen is single-threaded, `is_extinguished` ignores scheduled weather, and wetline/retardant don't decay.
+Known gaps in the current engine: torching trees spot with the surface model (behave's torching-tree model needs species and DBH), foliar moisture is one value per weather period, spotting distance ignores terrain (behave's mountain correction), procgen is single-threaded, `is_extinguished` ignores scheduled weather, and wetline/retardant don't decay.
 
 ---
 
