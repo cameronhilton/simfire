@@ -231,6 +231,14 @@ pub unsafe extern "C" fn sim_set_weather(sim: *mut Simulation, weather: *const f
     unsafe { (*sim).set_weather(w) };
 }
 
+/// Change the weather at absolute simulation time `at` (minutes); `weather` is a record as
+/// for [`sim_new`]. Changes apply in time order as the simulation advances past them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_schedule_weather(sim: *mut Simulation, at: f64, weather: *const f64) {
+    let w = unsafe { make_weather(weather) };
+    unsafe { (*sim).schedule_weather(at, w) };
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_ignite(sim: *mut Simulation, x: u32, y: u32) -> u32 {
     unsafe { (*sim).ignite(x as usize, y as usize) as u32 }
@@ -279,6 +287,13 @@ pub unsafe extern "C" fn sim_spot_fires(sim: *const Simulation) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sim_is_extinguished(sim: *const Simulation) -> u32 {
     unsafe { (*sim).is_extinguished() as u32 }
+}
+
+/// Arrival time (minutes, +inf if unburned) of every cell, row-major. The pointer is
+/// valid until the next call that changes the simulation or grows memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_arrival(sim: *const Simulation) -> *const f64 {
+    unsafe { (*sim).arrival().as_ptr() }
 }
 
 /// Count of burned cells that torched (`state` 1) or crowned (`state` 2).
@@ -689,6 +704,16 @@ mod tests {
             assert_eq!(info[9], 4.0);
             // Modeled 1-h moisture at 14:00 with a 12% afternoon low is a few percent.
             assert!(info[10] > 0.01 && info[10] < 0.08, "{}", info[10]);
+            // A scheduled change applies once the simulation passes its time.
+            let mut calm = w;
+            calm[0] = 0.0;
+            let t = sim_time(branch);
+            sim_schedule_weather(branch, t + 30.0, calm.as_ptr());
+            let arrival = std::slice::from_raw_parts(sim_arrival(branch), 64 * 48);
+            let burned = arrival.iter().filter(|&&a| a <= t).count() as f64;
+            let cell = landscape_cell_size(land);
+            assert!((burned * cell * cell / 1e4 - sim_burned_area_ha(branch)).abs() < 1e-6);
+            assert!(arrival.iter().any(|a| a.is_infinite()));
             sim_set_weather(branch, w.as_ptr());
             let frame = std::slice::from_raw_parts(renderer_draw(r, sim, 45.0, 60.0), 64 * 48 * 4);
             let mut range = [0.0; 2];
