@@ -3,6 +3,9 @@
 #
 #   tools/check.sh          full gate: Rust fmt/clippy/tests, build the extension, ruff, pytest
 #   tools/check.sh --fast   skip the extension build and pytest (Rust + ruff only)
+#   tools/check.sh --web    also build the viewer and run tools/web_smoke.py in headless
+#                           Chromium (opt-in: needs Playwright via uv and a Chromium download
+#                           on first use; combine with --fast)
 #
 # Prints one line per step and a summary. Exits non-zero if any step fails.
 set -uo pipefail
@@ -10,7 +13,14 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 FAST=0
-[[ "${1:-}" == "--fast" ]] && FAST=1
+WEB=0
+for arg in "$@"; do
+    case "$arg" in
+        --fast) FAST=1 ;;
+        --web) WEB=1 ;;
+        *) echo "usage: tools/check.sh [--fast] [--web]" >&2; exit 2 ;;
+    esac
+done
 
 # rustup's proxies aren't always on PATH on this machine; fall back to the toolchain dir.
 if ! command -v cargo >/dev/null 2>&1; then
@@ -64,6 +74,13 @@ else
         printf '  FAIL  pytest\n'; tail -n 30 "$log" | sed 's/^/        /'
         failed+=("pytest")
     fi
+fi
+
+if (( WEB )); then
+    echo "== Viewer"
+    step "build wasm"          tools/build_web.sh
+    step "web smoke"           uv run --no-sync --with playwright python tools/web_smoke.py --no-build
+    grep -E '^  (ok  |FAIL)' "$log" | sed 's/^/      /'
 fi
 
 echo
