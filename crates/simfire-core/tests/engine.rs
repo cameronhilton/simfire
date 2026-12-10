@@ -28,7 +28,15 @@ fn weather(wind_mps: f64, from: f64) -> Weather {
         wind_speed: wind_mps,
         wind_from: from,
         moisture: Moisture::DRY,
-        wind_grid: None,
+        ..Default::default()
+    }
+}
+
+/// Spread without ember spotting: these tests pin down the deterministic spread model.
+fn spread_only() -> SimConfig {
+    SimConfig {
+        spotting: false,
+        ..Default::default()
     }
 }
 
@@ -44,7 +52,7 @@ fn ros0_m_per_min(fuel: u8) -> f64 {
 #[test]
 fn no_wind_flat_fire_is_nearly_circular() {
     let n = 201;
-    let mut sim = Simulation::new(flat(n, n, SH5), weather(0.0, 0.0), SimConfig::default());
+    let mut sim = Simulation::new(flat(n, n, SH5), weather(0.0, 0.0), spread_only());
     assert!(sim.ignite(100, 100));
     sim.advance(1e6);
     let ros = ros0_m_per_min(SH5);
@@ -65,7 +73,7 @@ fn no_wind_flat_fire_is_nearly_circular() {
 fn wind_driven_fire_matches_rothermel_head_and_back_rates() {
     let (w, h) = (400, 120);
     // Wind from the west pushes the fire east.
-    let mut sim = Simulation::new(flat(w, h, GR2), weather(6.0, 270.0), SimConfig::default());
+    let mut sim = Simulation::new(flat(w, h, GR2), weather(6.0, 270.0), spread_only());
     sim.ignite(100, 60);
     sim.advance(1e6);
     let fm = *FuelCatalog::standard().get(GR2).unwrap();
@@ -101,7 +109,7 @@ fn step_size_does_not_change_the_result() {
         seed: 7,
         ..Default::default()
     }));
-    let mut a = Simulation::new(land.clone(), weather(5.0, 225.0), SimConfig::default());
+    let mut a = Simulation::new(land.clone(), weather(5.0, 225.0), spread_only());
     let mut b = a.clone();
     a.ignite(48, 48);
     b.ignite(48, 48);
@@ -117,7 +125,7 @@ fn step_size_does_not_change_the_result() {
 fn straight_and_diagonal_dozer_lines_hold() {
     let n = 80;
     // Vertical line at x = 50 across the whole map, fire west of it with wind pushing east.
-    let mut sim = Simulation::new(flat(n, n, GR2), weather(8.0, 270.0), SimConfig::default());
+    let mut sim = Simulation::new(flat(n, n, GR2), weather(8.0, 270.0), spread_only());
     let line: Vec<_> = (0..n).map(|y| (50, y)).collect();
     sim.apply_treatment(&line, Treatment::DozerLine);
     sim.ignite(20, 40);
@@ -131,7 +139,7 @@ fn straight_and_diagonal_dozer_lines_hold() {
         }
     }
     // A one-cell-wide diagonal line must also hold (8-neighbor grids leak through these).
-    let mut sim = Simulation::new(flat(n, n, GR2), weather(8.0, 225.0), SimConfig::default());
+    let mut sim = Simulation::new(flat(n, n, GR2), weather(8.0, 225.0), spread_only());
     let diag: Vec<_> = (0..n).map(|i| (i, n - 1 - i)).collect();
     sim.apply_treatment(&diag, Treatment::DozerLine);
     sim.ignite(10, 10);
@@ -151,7 +159,7 @@ fn straight_and_diagonal_dozer_lines_hold() {
 #[test]
 fn line_built_ahead_of_a_running_fire_stops_it() {
     let n = 100;
-    let mut sim = Simulation::new(flat(n, n, GR2), weather(5.0, 270.0), SimConfig::default());
+    let mut sim = Simulation::new(flat(n, n, GR2), weather(5.0, 270.0), spread_only());
     sim.ignite(10, 50);
     sim.advance(20.0);
     let reached = (0..n)
@@ -169,7 +177,7 @@ fn line_built_ahead_of_a_running_fire_stops_it() {
 #[test]
 fn wet_weather_pauses_spread_and_drying_resumes_it() {
     let n = 60;
-    let mut sim = Simulation::new(flat(n, n, GR2), weather(3.0, 270.0), SimConfig::default());
+    let mut sim = Simulation::new(flat(n, n, GR2), weather(3.0, 270.0), spread_only());
     sim.ignite(30, 30);
     sim.advance(5.0);
     let before = sim.burned_cells();
@@ -195,7 +203,7 @@ fn clones_are_deterministic_and_independent() {
         seed: 3,
         ..Default::default()
     }));
-    let mut a = Simulation::new(land, weather(4.0, 200.0), SimConfig::default());
+    let mut a = Simulation::new(land, weather(4.0, 200.0), spread_only());
     a.ignite(20, 20);
     a.advance(30.0);
     let mut b = a.clone();
@@ -215,9 +223,9 @@ fn line_test(kind: Treatment, wind_mps: f64, moisture: Moisture) -> (bool, f32) 
         wind_speed: wind_mps,
         wind_from: 270.0,
         moisture,
-        wind_grid: None,
+        ..Default::default()
     };
-    let mut sim = Simulation::new(flat(n, n, GR2), w, SimConfig::default());
+    let mut sim = Simulation::new(flat(n, n, GR2), w, spread_only());
     let line: Vec<_> = (0..n).map(|y| (50, y)).collect();
     sim.apply_treatment(&line, kind);
     sim.ignite(20, 40);
@@ -267,9 +275,9 @@ fn wind_driven_chaparral_fire_crosses_a_road_but_grass_fire_does_not() {
             wind_speed: 9.0,
             wind_from: from,
             moisture: Moisture::VERY_DRY,
-            wind_grid: None,
+            ..Default::default()
         };
-        let mut sim = Simulation::new(road_land(fuel), w, SimConfig::default());
+        let mut sim = Simulation::new(road_land(fuel), w, spread_only());
         sim.ignite(20, 40);
         sim.advance(1e6);
         (

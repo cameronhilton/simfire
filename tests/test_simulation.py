@@ -106,3 +106,32 @@ def test_fuel_models_catalog():
     assert len(models) == 13 + 40 + 5
     assert models["SH5"]["number"] == 145
     assert not models["NB9"]["burnable"]
+
+
+def river_land():
+    fuel = np.full((80, 200), 145, np.uint8)  # SH5 chaparral
+    fuel[:, 100:110] = 98  # 300 m of open water
+    return Landscape(fuel, np.full(fuel.shape, 100, np.float32), 30.0)
+
+
+def test_spotting_jumps_a_river_and_is_seeded():
+    def run(**kw):
+        sim = Simulation(
+            river_land(),
+            wind_speed=9,
+            wind_from=270,
+            moisture=Moisture.very_dry(),
+            air_temperature=32,
+            **kw,
+        )
+        sim.ignite(40, 40)
+        sim.advance(240)
+        return sim
+
+    off = run(spotting=False)
+    assert not np.isfinite(off.arrival[:, 110:]).any()
+    assert off.embers_launched == off.spot_fires == 0
+    on = run(seed=1)
+    assert on.spot_fires > 0 and np.isfinite(on.arrival[:, 110:]).any()
+    np.testing.assert_array_equal(on.arrival, run(seed=1).arrival)
+    assert not np.array_equal(on.arrival, run(seed=2).arrival)

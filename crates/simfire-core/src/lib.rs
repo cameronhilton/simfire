@@ -3,12 +3,15 @@
 //! * [`surface`] - Rothermel/Albini surface fire behavior (validated against USFS behave)
 //! * [`landscape`] - gridded fuels, terrain and canopy
 //! * [`engine`] - event-driven minimum-travel-time fire spread with mitigations
+//! * [`spotting`] - ember spotting distance and firebrand ignition (from USFS behave)
 
 pub mod engine;
 pub mod fuel;
 mod fuel_table;
 pub mod landscape;
 pub mod procgen;
+mod rng;
+pub mod spotting;
 pub mod surface;
 
 pub use engine::{BurnState, SimConfig, Simulation, Treatment, Weather};

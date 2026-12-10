@@ -70,6 +70,7 @@ class Simulation:
         wind_speed: float = 0.0,
         wind_from: float = 0.0,
         moisture: Moisture | None = None,
+        air_temperature: float = 25.0,
         wind_grid: WindGrid | None = None,
         wind_limit: bool = False,
         wetline_factor: float = 0.25,
@@ -78,6 +79,11 @@ class Simulation:
         dozer_width: float = 4.0,
         road_width: float = 8.0,
         breach_factor: float = 1.5,
+        spotting: bool = True,
+        seed: int = 0,
+        ember_rate: float = 0.005,
+        ember_spread_deg: float = 10.0,
+        spot_delay: float = 5.0,
     ) -> None: ...
     def ignite(self, x: int, y: int) -> bool: ...
     def advance(self, minutes: float) -> None: ...
@@ -87,6 +93,7 @@ class Simulation:
         wind_speed: float,
         wind_from: float,
         moisture: Moisture | None = None,
+        air_temperature: float = 25.0,
         wind_grid: WindGrid | None = None,
     ) -> None: ...
     def schedule_weather(
@@ -96,6 +103,7 @@ class Simulation:
         wind_speed: float,
         wind_from: float,
         moisture: Moisture | None = None,
+        air_temperature: float = 25.0,
         wind_grid: WindGrid | None = None,
     ) -> None: ...
     def apply_treatment(self, cells: list[tuple[int, int]], kind: str) -> None: ...
@@ -104,6 +112,8 @@ class Simulation:
     time: float
     burned_cells: int
     burned_area_ha: float
+    embers_launched: int
+    spot_fires: int
     is_extinguished: bool
     arrival: npt.NDArray[np.float32]
     burn_state: npt.NDArray[np.uint8]

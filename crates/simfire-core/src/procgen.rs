@@ -2,20 +2,12 @@
 //! aspect and patch noise, plus canopy for timber and a non-burnable road.
 
 use crate::landscape::Landscape;
+use crate::rng::hash;
 
 /// Deterministic 2-D gradient (Perlin-style) noise.
 #[derive(Debug, Clone, Copy)]
 pub struct Noise {
     seed: u64,
-}
-
-#[inline]
-fn hash(mut x: u64) -> u64 {
-    // SplitMix64 finalizer.
-    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^ (x >> 31)
 }
 
 impl Noise {

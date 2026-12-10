@@ -19,7 +19,7 @@ fn main() {
             wind_speed: 5.0,
             wind_from: 250.0,
             moisture: Moisture::VERY_DRY,
-            wind_grid: None,
+            ..Default::default()
         };
         let mut sim = Simulation::new(land, w, SimConfig::default());
         let t_init = t1.elapsed();

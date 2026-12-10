@@ -8,6 +8,11 @@
 //!
 //! Conditions change piecewise: on a weather change or a new treatment, pending edges
 //! keep the fraction of the distance they already covered and finish at the new rate.
+//!
+//! Burning cells also launch embers (see [`crate::spotting`]). Each ember is a separate
+//! event that lands downwind and may start a new fire there, even across barriers. Every
+//! random draw is keyed by `(seed, cell)`, so a run stays reproducible and independent of
+//! step size.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -18,11 +23,18 @@ use rayon::prelude::*;
 
 use crate::fuel::{FuelCatalog, Moisture};
 use crate::landscape::Landscape;
+use crate::rng::Rng;
+use crate::spotting::{firebrand_ignition_probability, surface_fire_max_spot_distance};
 use crate::surface::{FT_PER_M, Fuelbed};
 
 const M_PER_FT: f64 = 0.3048;
 /// m/s -> ft/min
 const FTPM_PER_MPS: f64 = FT_PER_M * 60.0;
+/// BTU/ft/s -> kW/m
+const KW_PER_M_PER_BTU_FT_S: f64 = 3.461_306;
+/// Ember landing distances are exponential with this mean, as a fraction of the Albini
+/// maximum spotting distance, truncated at the maximum.
+const EMBER_DISTANCE_SCALE: f64 = 0.25;
 
 fn catalog() -> &'static FuelCatalog {
     static CATALOG: OnceLock<FuelCatalog> = OnceLock::new();
@@ -76,6 +88,8 @@ pub struct Weather {
     /// Meteorological direction the wind blows *from*, degrees clockwise from north.
     pub wind_from: f64,
     pub moisture: Moisture,
+    /// Air temperature, °C (drives firebrand ignition probability).
+    pub air_temperature: f64,
     /// Optional per-cell wind (speed m/s, from-direction degrees) overriding the uniform wind.
     pub wind_grid: Option<Arc<(Vec<f32>, Vec<f32>)>>,
 }
@@ -86,6 +100,7 @@ impl Default for Weather {
             wind_speed: 0.0,
             wind_from: 0.0,
             moisture: Moisture::default(),
+            air_temperature: 25.0,
             wind_grid: None,
         }
     }
@@ -139,6 +154,17 @@ pub struct SimConfig {
     pub road_width: f64,
     /// Barrier width needed per meter of flame length for a barrier to hold.
     pub breach_factor: f64,
+    /// Launch embers from burning cells.
+    pub spotting: bool,
+    /// Seed for the stochastic parts of the model (spotting).
+    pub seed: u64,
+    /// Expected embers launched per burning cell per MW/m of fireline intensity. The default
+    /// is a rough calibration (Santa Ana runs near Julian, CA), not fitted to observed fires.
+    pub ember_rate: f64,
+    /// Standard deviation (degrees) of ember direction around downwind.
+    pub ember_spread_deg: f64,
+    /// Minutes from an ember landing to a spot fire that spreads.
+    pub spot_delay: f64,
 }
 
 impl Default for SimConfig {
@@ -151,6 +177,11 @@ impl Default for SimConfig {
             dozer_width: 4.0,
             road_width: 8.0,
             breach_factor: 1.5,
+            spotting: true,
+            seed: 0,
+            ember_rate: 0.005,
+            ember_spread_deg: 10.0,
+            spot_delay: 5.0,
         }
     }
 }
@@ -252,6 +283,10 @@ pub struct Simulation {
     /// Burned cells that may still have unburned neighbors.
     frontier: Vec<u32>,
     heap: BinaryHeap<Event>,
+    /// Embers in flight; `stamp` carries the key for the ember's ignition draw.
+    embers: BinaryHeap<Event>,
+    embers_launched: usize,
+    spot_fires: usize,
     burned_cells: usize,
 }
 
@@ -292,6 +327,9 @@ impl Simulation {
             dwell: vec![0.0; n],
             frontier: Vec::new(),
             heap: BinaryHeap::new(),
+            embers: BinaryHeap::new(),
+            embers_launched: 0,
+            spot_fires: 0,
             burned_cells: 0,
         };
         sim.barrier_width = (0..n).map(|i| sim.compute_barrier_width(i)).collect();
@@ -332,12 +370,25 @@ impl Simulation {
     pub fn burned_area_m2(&self) -> f64 {
         self.burned_cells as f64 * self.land.cell_size().powi(2)
     }
+    /// Embers launched so far.
+    pub fn embers_launched(&self) -> usize {
+        self.embers_launched
+    }
+    /// Spot fires started by embers so far.
+    pub fn spot_fires(&self) -> usize {
+        self.spot_fires
+    }
     /// True when no further spread is possible (with current conditions).
     pub fn is_extinguished(&self) -> bool {
-        self.heap
-            .iter()
-            .all(|e| e.stamp != self.stamp[e.cell as usize])
-            && self.burned_cells > 0
+        self.burned_cells > 0
+            && self
+                .heap
+                .iter()
+                .all(|e| e.stamp != self.stamp[e.cell as usize])
+            && self
+                .embers
+                .iter()
+                .all(|e| self.arrival[e.cell as usize].is_finite())
     }
 
     /// Head fire rate of spread (m/min) under current conditions, per cell.
@@ -455,7 +506,8 @@ impl Simulation {
                     None => break f64::INFINITY,
                 }
             };
-            if next_event <= target && next_event <= next_weather {
+            let next_ember = self.embers.peek().map_or(f64::INFINITY, |e| e.time);
+            if next_event <= target && next_event <= next_weather && next_event <= next_ember {
                 let e = self.heap.pop().expect("peeked");
                 let src = self.source[e.cell as usize];
                 self.burn(
@@ -463,6 +515,9 @@ impl Simulation {
                     e.time,
                     (src != u32::MAX).then_some(src as usize),
                 );
+            } else if next_ember <= target && next_ember <= next_weather {
+                let e = self.embers.pop().expect("peeked");
+                self.land_ember(e);
             } else if next_weather <= target {
                 let (t, w) = self.schedule.remove(0);
                 self.now = self.now.max(t);
@@ -513,10 +568,7 @@ impl Simulation {
         if !bed.is_burnable() {
             return CellSpread::default();
         }
-        let (speed, from) = match &self.weather.wind_grid {
-            Some(g) => (g.0[i] as f64, g.1[i] as f64),
-            None => (self.weather.wind_speed, self.weather.wind_from),
-        };
+        let (speed, from) = self.wind_at(i);
         let midflame = self.waf[i] as f64 * speed * FTPM_PER_MPS;
         let heading = (from + 180.0).to_radians();
         let s = bed.spread(
@@ -526,17 +578,106 @@ impl Simulation {
             land.upslope[i] as f64,
             self.config.wind_limit,
         );
-        let factor = match treat {
-            t if t == Treatment::Wetline as u8 => self.config.wetline_factor,
-            t if t == Treatment::Retardant as u8 => self.config.retardant_factor,
-            _ => 1.0,
-        };
+        let factor = self.treatment_factor(i);
         CellSpread {
             ros: (s.ros_head * M_PER_FT * factor) as f32,
             heading: s.heading as f32,
             ecc: s.eccentricity as f32,
             intensity_per_ros: (s.reaction_intensity * s.residence_time / 60.0) as f32,
             residence: s.residence_time as f32,
+        }
+    }
+
+    /// 20-ft wind (speed m/s, from-direction degrees) at cell `i`.
+    fn wind_at(&self, i: usize) -> (f64, f64) {
+        match &self.weather.wind_grid {
+            Some(g) => (g.0[i] as f64, g.1[i] as f64),
+            None => (self.weather.wind_speed, self.weather.wind_from),
+        }
+    }
+
+    /// Multiplier on spread rate (and ember ignition) from wetline or retardant.
+    fn treatment_factor(&self, i: usize) -> f64 {
+        match Treatment::from_u8(self.treatment[i]) {
+            Some(Treatment::Wetline) => self.config.wetline_factor,
+            Some(Treatment::Retardant) => self.config.retardant_factor,
+            _ => 1.0,
+        }
+    }
+
+    /// Launch embers from cell `i`, which ignited at `t`. Embers are released while the
+    /// cell burns, fly downwind, and land up to the Albini maximum spotting distance.
+    fn launch_embers(&mut self, i: usize, t: f64) {
+        let cfg = &self.config;
+        let flame = self.flame_length[i] as f64;
+        if !cfg.spotting || cfg.ember_rate <= 0.0 || flame <= 0.0 {
+            return;
+        }
+        let (speed, from) = self.wind_at(i);
+        let land = &self.land;
+        let fuel_depth = catalog()
+            .get(land.fuel[i])
+            .map_or(0.0, |f| f.depth / FT_PER_M);
+        let cover = (land.canopy_height[i] as f64).max(fuel_depth);
+        let d_max = surface_fire_max_spot_distance(flame, speed, cover);
+        let cs = land.cell_size();
+        // Embers that land within the spread stencil add nothing the spread doesn't.
+        let d_min = 2.5 * cs;
+        if d_max <= d_min {
+            return;
+        }
+        let intensity_mw = (flame * FT_PER_M / 0.45).powf(1.0 / 0.46) * KW_PER_M_PER_BTU_FT_S / 1e3;
+        let mut rng = Rng::keyed(cfg.seed, i as u64, 0);
+        let n = rng.poisson(cfg.ember_rate * intensity_mw);
+        let downwind = (from + 180.0).to_radians();
+        let sigma = cfg.ember_spread_deg.to_radians();
+        let tail = 1.0 - (-1.0 / EMBER_DISTANCE_SCALE).exp();
+        let (w, h) = (land.width() as f64, land.height() as f64);
+        let (x0, y0) = (
+            (i % land.width()) as f64 + 0.5,
+            (i / land.width()) as f64 + 0.5,
+        );
+        let dwell = self.dwell[i] as f64;
+        for _ in 0..n {
+            // Draw everything up front so each ember consumes the same numbers.
+            let frac = -EMBER_DISTANCE_SCALE * (1.0 - rng.uniform() * tail).ln();
+            let theta = downwind + sigma * rng.normal();
+            let release = t + rng.uniform() * dwell;
+            let key = rng.next_u64() as u32;
+            let d = d_max * frac;
+            if d < d_min {
+                continue;
+            }
+            let (x, y) = (x0 + d * theta.sin() / cs, y0 - d * theta.cos() / cs);
+            if x < 0.0 || y < 0.0 || x >= w || y >= h {
+                continue;
+            }
+            let cell = land.index(x as usize, y as usize);
+            let flight = d / (speed * 60.0);
+            self.embers.push(Event {
+                time: release + flight + cfg.spot_delay,
+                cell: cell as u32,
+                stamp: key,
+            });
+            self.embers_launched += 1;
+        }
+    }
+
+    /// An ember lands: it may ignite the cell (Schroeder ignition probability).
+    fn land_ember(&mut self, e: Event) {
+        let c = e.cell as usize;
+        if self.arrival[c].is_finite() || self.spread[c].ros <= 0.0 {
+            return;
+        }
+        let p = firebrand_ignition_probability(
+            self.weather.air_temperature,
+            self.land.canopy_cover[c] as f64,
+            self.weather.moisture.dead_1h,
+        ) * self.treatment_factor(c);
+        let mut rng = Rng::keyed(self.config.seed, c as u64, 1 + e.stamp as u64);
+        if rng.uniform() < p {
+            self.burn(c, e.time, None);
+            self.spot_fires += 1;
         }
     }
 
@@ -645,6 +786,7 @@ impl Simulation {
         };
         self.dwell[i] = s.residence.max(crossing);
         self.frontier.push(i as u32);
+        self.launch_embers(i, t);
 
         let sp = |c: usize| self.spread[c];
         let width = |c: usize| self.barrier_width[c];

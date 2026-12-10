@@ -54,7 +54,12 @@ def _run(args: argparse.Namespace) -> int:
 
     scn = _load(args)
     sim = scn.simulation(
-        wind_speed=mph(args.wind_mph), wind_from=args.wind_from, moisture=MOISTURE[args.moisture]()
+        wind_speed=mph(args.wind_mph),
+        wind_from=args.wind_from,
+        moisture=MOISTURE[args.moisture](),
+        air_temperature=args.air_temp,
+        spotting=not args.no_spotting,
+        seed=args.seed,
     )
     x, y = _ignition(scn, args)
     if not sim.ignite(x, y):
@@ -71,7 +76,7 @@ def _run(args: argparse.Namespace) -> int:
     dt = time.perf_counter() - t0
     print(
         f"{scn.name}: ignited ({x}, {y}); after {args.hours:g} h "
-        f"burned {sim.burned_area_ha:,.0f} ha "
+        f"burned {sim.burned_area_ha:,.0f} ha, {sim.spot_fires} spot fires "
         f"({dt:.2f} s) -> {out}"
     )
     return 0
@@ -92,13 +97,15 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run", help="run a fire and save a PNG, GIF or WebP")
     r.add_argument("--scenario", help="scenario directory (default: procedural)")
     r.add_argument("--size", type=int, default=256, help="procedural landscape size (cells)")
-    r.add_argument("--seed", type=int, default=0)
+    r.add_argument("--seed", type=int, default=0, help="terrain and ember seed")
     ig = r.add_mutually_exclusive_group()
     ig.add_argument("--ignite", help="ignition cell as x,y (column,row); default: center")
     ig.add_argument("--ignite-lonlat", help="ignition point as lon,lat (georeferenced scenarios)")
     r.add_argument("--wind-mph", type=float, default=10.0, help="20-ft wind speed")
     r.add_argument("--wind-from", type=float, default=270.0, help="degrees the wind blows from")
     r.add_argument("--moisture", choices=sorted(MOISTURE), default="dry")
+    r.add_argument("--air-temp", type=float, default=25.0, help="air temperature, °C")
+    r.add_argument("--no-spotting", action="store_true", help="disable ember spotting")
     r.add_argument("--hours", type=float, default=6.0)
     r.add_argument("--frame-minutes", type=float, default=10.0)
     r.add_argument("--scale", type=int, default=2)

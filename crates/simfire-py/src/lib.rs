@@ -271,6 +271,7 @@ fn make_weather(
     wind_speed: f64,
     wind_from: f64,
     moisture: Option<PyMoisture>,
+    air_temperature: f64,
     wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
 ) -> PyResult<Weather> {
     if !(wind_speed.is_finite() && wind_speed >= 0.0) {
@@ -294,6 +295,7 @@ fn make_weather(
         wind_speed,
         wind_from,
         moisture: moisture.map_or_else(Moisture::default, |m| m.0),
+        air_temperature,
         wind_grid,
     })
 }
@@ -307,13 +309,14 @@ struct PySimulation(Simulation);
 #[pymethods]
 impl PySimulation {
     #[new]
-    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5))]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         landscape: &PyLandscape,
         wind_speed: f64,
         wind_from: f64,
         moisture: Option<PyMoisture>,
+        air_temperature: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
         wind_limit: bool,
         wetline_factor: f64,
@@ -322,8 +325,20 @@ impl PySimulation {
         dozer_width: f64,
         road_width: f64,
         breach_factor: f64,
+        spotting: bool,
+        seed: u64,
+        ember_rate: f64,
+        ember_spread_deg: f64,
+        spot_delay: f64,
     ) -> PyResult<Self> {
-        let weather = make_weather(&landscape.0, wind_speed, wind_from, moisture, wind_grid)?;
+        let weather = make_weather(
+            &landscape.0,
+            wind_speed,
+            wind_from,
+            moisture,
+            air_temperature,
+            wind_grid,
+        )?;
         let config = SimConfig {
             wind_limit,
             wetline_factor,
@@ -332,6 +347,11 @@ impl PySimulation {
             dozer_width,
             road_width,
             breach_factor,
+            spotting,
+            seed,
+            ember_rate,
+            ember_spread_deg,
+            spot_delay,
         };
         Ok(Self(Simulation::new(landscape.0.clone(), weather, config)))
     }
@@ -360,12 +380,13 @@ impl PySimulation {
     }
 
     /// Change the weather now.
-    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, wind_grid=None))]
+    #[pyo3(signature = (*, wind_speed, wind_from, moisture=None, air_temperature=25.0, wind_grid=None))]
     fn set_weather(
         &mut self,
         wind_speed: f64,
         wind_from: f64,
         moisture: Option<PyMoisture>,
+        air_temperature: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
     ) -> PyResult<()> {
         let w = make_weather(
@@ -373,6 +394,7 @@ impl PySimulation {
             wind_speed,
             wind_from,
             moisture,
+            air_temperature,
             wind_grid,
         )?;
         self.0.set_weather(w);
@@ -380,13 +402,14 @@ impl PySimulation {
     }
 
     /// Schedule a weather change at absolute time `at` (minutes).
-    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, wind_grid=None))]
+    #[pyo3(signature = (at, *, wind_speed, wind_from, moisture=None, air_temperature=25.0, wind_grid=None))]
     fn schedule_weather(
         &mut self,
         at: f64,
         wind_speed: f64,
         wind_from: f64,
         moisture: Option<PyMoisture>,
+        air_temperature: f64,
         wind_grid: Option<(PyReadonlyArray2<'_, f32>, PyReadonlyArray2<'_, f32>)>,
     ) -> PyResult<()> {
         let w = make_weather(
@@ -394,6 +417,7 @@ impl PySimulation {
             wind_speed,
             wind_from,
             moisture,
+            air_temperature,
             wind_grid,
         )?;
         self.0.schedule_weather(at, w);
@@ -434,6 +458,16 @@ impl PySimulation {
     #[getter]
     fn burned_area_ha(&self) -> f64 {
         self.0.burned_area_m2() / 1e4
+    }
+    /// Embers launched so far.
+    #[getter]
+    fn embers_launched(&self) -> usize {
+        self.0.embers_launched()
+    }
+    /// Spot fires started by embers so far.
+    #[getter]
+    fn spot_fires(&self) -> usize {
+        self.0.spot_fires()
     }
     #[getter]
     fn is_extinguished(&self) -> bool {

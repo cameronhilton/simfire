@@ -18,3 +18,11 @@ The fuel table `crates/simfire-core/src/fuel_table.rs` is generated from the sam
 python tools/gen_fuel_table.py /tmp/behave/src/behave/fuelModels.cpp > crates/simfire-core/src/fuel_table.rs
 cargo fmt
 ```
+
+`spot_oracle.cpp` generates `crates/simfire-core/tests/data/spot_reference.csv` (maximum
+surface-fire spotting distance and firebrand ignition probability, 285 cases) the same way:
+
+```bash
+c++ -std=c++17 -O2 -w -I$B spot_oracle.cpp $(ls $B/*.cpp | grep -v client.cpp) -o /tmp/spot_oracle
+/tmp/spot_oracle > ../../crates/simfire-core/tests/data/spot_reference.csv
+```
