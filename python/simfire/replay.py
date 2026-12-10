@@ -77,6 +77,17 @@ class ReplayConfig:
     seed: int = 0
     spotting: bool = True
     crown_fire: bool = True
+    # Global knobs fitted by simfire.calibrate (docs/calibration.md). The defaults are the
+    # untuned model: the engine's ember rate and the weather as observed.
+    #: Embers launched per MW of fireline intensity per m of front (None: engine default).
+    ember_rate: float | None = None
+    #: Multiplier on the 20-ft wind (so on the midflame wind through each cell's wind
+    #: adjustment factor, and on the crown-fire and spotting winds too).
+    wind_factor: float = 1.0
+    #: Percentage points added to relative humidity, which moves the dead fuel moisture the
+    #: moisture model computes (about 0.12-0.16 points of moisture per point of RH in the
+    #: 10-50% range): a stand-in for a dead-moisture offset the engine doesn't have.
+    rh_offset: float = 0.0
 
 
 @dataclass
@@ -275,8 +286,11 @@ def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -
         spotting=cfg.spotting,
         crown_fire=cfg.crown_fire,
         seed=cfg.seed,
+        **({} if cfg.ember_rate is None else {"ember_rate": cfg.ember_rate}),
     )
-    weather.apply(sim, wx, t0, moisture=preset)
+    weather.apply(
+        sim, wx, t0, moisture=preset, wind_factor=cfg.wind_factor, rh_offset=cfg.rh_offset
+    )
     ign_min = cfg.spinup_hours * 60.0
     say(f"conditioning fuels for {cfg.spinup_hours:g} h of weather before ignition")
     sim.advance(ign_min)
@@ -442,9 +456,11 @@ def web_block(
     rain rate in mm/h, the last hour at or before the simulation start at minute 0, then
     each later hour.
     """
-    from simfire.data import fires
+    from simfire.data import fires, weather
 
     cfg = config or ReplayConfig()
+    if cfg.ember_rate is not None:
+        raise ValueError("the viewer uses the engine's ember rate; leave ember_rate unset")
     res = run(fire, scenario, wx, cfg, progress=progress)
     t_ign = res.ignition_time
     t0 = t_ign - dt.timedelta(hours=cfg.spinup_hours)
@@ -456,16 +472,16 @@ def web_block(
         return (t - t0).total_seconds() / 60.0
 
     rows: list[list[float]] = []
-    rain = wx.precipitation_rate
-    for i, t in enumerate(wx.times):
+    values = weather.hourly_values(wx, wind_factor=cfg.wind_factor, rh_offset=cfg.rh_offset)
+    for t, v in zip(wx.times, values, strict=True):
         row = [
             minutes(t),
-            float(wx.wind_speed_20ft[i]),
-            float(wx.wind_from[i]) % 360.0,
-            float(wx.temperature[i]),
-            float(wx.relative_humidity[i]),
-            float(wx.cloud_cover[i]) / 100.0,
-            float(rain[i]),
+            v["wind_speed"],
+            v["wind_from"],
+            v["air_temperature"],
+            v["relative_humidity"],
+            v["cloud_cover"],
+            v["precipitation"],
         ]
         if row[0] <= 0:
             rows = []  # only the last hour at or before the start applies

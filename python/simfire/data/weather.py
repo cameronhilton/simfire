@@ -189,26 +189,55 @@ def fetch(
     return HourlyWeather.from_open_meteo(fetch_json(lat, lon, start, end, cache_dir=cache_dir))
 
 
-def apply(sim, wx: HourlyWeather, t0: dt.datetime, *, moisture=None) -> int:
+def hourly_values(
+    wx: HourlyWeather, *, wind_factor: float = 1.0, rh_offset: float = 0.0
+) -> list[dict[str, float]]:
+    """Engine weather arguments for each hour of ``wx``: 20-ft wind (m/s), wind direction,
+    air temperature, relative humidity, cloud cover (fraction) and rain rate (mm/h).
+
+    ``wind_factor`` multiplies the 20-ft wind and ``rh_offset`` adds percentage points to
+    the relative humidity (clipped to 0-100): the global knobs of :mod:`simfire.calibrate`.
+    The defaults leave the weather as observed.
+    """
+    if not (np.isfinite(wind_factor) and wind_factor >= 0):
+        raise ValueError(f"wind_factor must be finite and >= 0, got {wind_factor}")
+    if not np.isfinite(rh_offset):
+        raise ValueError(f"rh_offset must be finite, got {rh_offset}")
+    rain = wx.precipitation_rate
+    return [
+        {
+            "wind_speed": float(wx.wind_speed_20ft[i]) * wind_factor,
+            "wind_from": float(wx.wind_from[i]) % 360.0,
+            "air_temperature": float(wx.temperature[i]),
+            "relative_humidity": min(max(float(wx.relative_humidity[i]) + rh_offset, 0.0), 100.0),
+            "cloud_cover": float(wx.cloud_cover[i]) / 100.0,
+            "precipitation": float(rain[i]),
+        }
+        for i in range(len(wx.times))
+    ]
+
+
+def apply(
+    sim,
+    wx: HourlyWeather,
+    t0: dt.datetime,
+    *,
+    moisture=None,
+    wind_factor: float = 1.0,
+    rh_offset: float = 0.0,
+) -> int:
     """Put ``wx`` on ``sim``'s weather schedule, with simulation time 0 at UTC ``t0``.
 
     Each hourly value holds from its hour until the next one. The last value at or before
-    ``t0`` is applied immediately. Rain is :attr:`HourlyWeather.precipitation_rate`.
-    Returns the number of scheduled changes.
+    ``t0`` is applied immediately. Rain is :attr:`HourlyWeather.precipitation_rate`;
+    ``wind_factor`` and ``rh_offset`` are as in :func:`hourly_values`. Returns the number of
+    scheduled changes.
     """
     n = 0
     current = None
-    rain = wx.precipitation_rate
-    for i, t in enumerate(wx.times):
-        kw = {
-            "wind_speed": float(wx.wind_speed_20ft[i]),
-            "wind_from": float(wx.wind_from[i]) % 360.0,
-            "air_temperature": float(wx.temperature[i]),
-            "relative_humidity": float(wx.relative_humidity[i]),
-            "cloud_cover": float(wx.cloud_cover[i]) / 100.0,
-            "precipitation": float(rain[i]),
-            "moisture": moisture,
-        }
+    values = hourly_values(wx, wind_factor=wind_factor, rh_offset=rh_offset)
+    for t, v in zip(wx.times, values, strict=True):
+        kw = {**v, "moisture": moisture}
         at = (t - t0).total_seconds() / 60.0
         if at <= 0:
             current = kw

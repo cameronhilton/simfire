@@ -270,3 +270,30 @@ def test_wfigs_and_open_meteo_live(tmp_path):
     assert wx.times[0] <= fire.discovery - dt.timedelta(hours=240)
     assert wx.times[-1] >= fire.perimeters[-1].time
     assert 0 < np.median(wx.wind_speed_10m) < 30
+
+
+def test_calibration_knobs_scale_wind_and_shift_humidity():
+    t0 = dt.datetime(2024, 6, 15, 0, tzinfo=UTC)
+    wx = _rainy_weather(t0, 4, range(1, 2))
+    wx.wind_speed_10m[:] = 11.5
+    wx.relative_humidity[:] = [5, 15, 50, 95]
+    plain = weather.hourly_values(wx)
+    tuned = weather.hourly_values(wx, wind_factor=1.5, rh_offset=10)
+    assert [v["wind_speed"] for v in plain] == pytest.approx([10.0] * 4)
+    assert [v["wind_speed"] for v in tuned] == pytest.approx([15.0] * 4)
+    assert [v["relative_humidity"] for v in tuned] == [15, 25, 60, 100]  # clipped at 100
+    drier = weather.hourly_values(wx, rh_offset=-10)
+    assert [v["relative_humidity"] for v in drier] == [0, 5, 40, 85]
+    assert [v["precipitation"] for v in tuned] == [0, 2, 0, 0]
+    with pytest.raises(ValueError):
+        weather.hourly_values(wx, wind_factor=-1)
+    with pytest.raises(ValueError):
+        weather.hourly_values(wx, rh_offset=float("nan"))
+    # A humidity offset moves the dead fuel moisture the model computes.
+    land = Landscape(np.full((10, 10), 102, np.uint8), np.zeros((10, 10), np.float32), 30.0)
+    sims = {}
+    for off in (0.0, 20.0):
+        sims[off] = Simulation(land, moisture_model=True)
+        weather.apply(sims[off], _rainy_weather(t0, 30, range(0)), t0, rh_offset=off)
+        sims[off].advance(24 * 60)
+    assert sims[20.0].dead_moisture(0).mean() > sims[0.0].dead_moisture(0).mean() + 0.02
