@@ -204,8 +204,8 @@ class Evaluator:
         return self.cache[k]
 
 
-def _fmt(knobs: dict[str, float]) -> str:
-    return ", ".join(f"{k} {v:g}" for k, v in knobs.items())
+def _fmt(knobs: dict[str, Any]) -> str:
+    return ", ".join(f"{k} {v:g}" if isinstance(v, float) else f"{k} {v}" for k, v in knobs.items())
 
 
 def coordinate_search(
