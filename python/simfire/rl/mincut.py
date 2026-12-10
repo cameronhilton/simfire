@@ -5,17 +5,22 @@ one side of the line and the map edge on the other. The cheapest such line is a 
 *node* cut between them on the grid:
 
 * a burnable cell the fire reaches at or after ``T`` costs one cell of line,
-* a cell that is already line or does not burn (rock, water, roads) costs nothing: it is a
-  barrier already, so the planner uses natural barriers for free,
+* a cell the fire cannot ignite (already line, non-burnable fuel such as rock or water, or a
+  zero spread rate) costs nothing: the fire can never occupy it,
 * a cell the fire reaches before ``T`` cannot be part of the line.
 
-Cells connect to their 8 neighbors, so the cut is a 4-connected line that fire cannot slip
-through diagonally. Roads, and a built line one cell thick, are treated as holding. In the
-engine, though, the stencil's 2-cell jumps breach a barrier whose width is under
-``breach_factor`` x flame length: with the defaults a one-cell hand line falls to flames of
-about 0.7 m, a dozer line to about 2.7 m. Burnable cells with zero spread rate also count as
-free barriers here, while the engine's knight moves can cross them. So the planner's lines can
-leak, which makes this baseline weaker than a breach-aware planner (PLAN §10, N10).
+**Breach-proof by construction.** The engine's spread stencil reaches every cell within 2
+(adjacent cells, knight moves and 2-cell breach jumps; ``STENCIL`` in
+``crates/simfire-core/src/engine.rs``), and a jump over a barrier succeeds when the flames
+are long enough, or, for knight moves past a zero-rate cell, always. So each cell connects to
+every cell within ``reach`` (default 2, the stencil's radius) and the cut separates the fire
+from the edge for *every* stencil move: no move can jump it, whatever the flame length. In
+practice that is a line about two cells thick. A free cell blocks only landing on it, never a
+jump over it, so a one-cell strip of rock or zero-rate fuel no longer counts as a barrier on
+its own. ``reach=1`` gives the older, thinner plan (8 neighbors: a 4-connected line one cell
+thick), which the engine breaches when flames exceed ``width / breach_factor`` (about 0.7 m
+for a hand line, 2.7 m for a dozer line, with the defaults) and which knight moves cross at
+zero-rate cells.
 
 The planner tries the earliest ``T`` whose line the resources can walk to and build with
 ``margin`` of the remaining time to spare. This is the classical baseline that RL
@@ -28,16 +33,27 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, maximum_flow
 
-_NEIGHBORS = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
+BREACH_PROOF_REACH = 2  # the engine stencil's radius, in cells
+
+
+def _neighbors(reach: int) -> list[tuple[int, int]]:
+    r = range(-reach, reach + 1)
+    return [(dx, dy) for dy in r for dx in r if (dx, dy) != (0, 0)]
 
 
 def min_cut_line(
-    arrival: np.ndarray, burnable: np.ndarray, line: np.ndarray, t: float
+    arrival: np.ndarray,
+    burnable: np.ndarray,
+    line: np.ndarray,
+    t: float,
+    reach: int = BREACH_PROOF_REACH,
 ) -> np.ndarray | None:
     """Cells to build so that cells with ``arrival < t`` are cut off from the map edge.
 
-    Returns a boolean mask of new line cells, or None when no line can contain the fire
-    region (it already touches the map edge).
+    ``burnable`` marks cells the fire can ignite (burnable fuel with a positive spread rate);
+    ``line`` marks line already built. Cells connect to every cell within ``reach`` (see the
+    module docstring). Returns a boolean mask of new line cells, or None when no line can
+    contain the fire region (it already touches the map edge).
     """
     h, w = arrival.shape
     n = h * w
@@ -53,7 +69,7 @@ def min_cut_line(
     idx = np.arange(n).reshape(h, w)
     src, snk = 2 * n, 2 * n + 1
     rows, cols, caps = [idx.ravel()], [idx.ravel() + n], [cost.ravel()]
-    for dx, dy in _NEIGHBORS:
+    for dx, dy in _neighbors(reach):
         ys = slice(max(0, -dy), h - max(0, dy))
         xs = slice(max(0, -dx), w - max(0, dx))
         yd = slice(max(0, dy), h - max(0, -dy))
@@ -93,10 +109,17 @@ class MinCutPolicy:
     direct attack when no line can be finished in time.
     """
 
-    def __init__(self, margin: float = 0.3, interval: float = 15.0, replan_every: int | None = 10):
+    def __init__(
+        self,
+        margin: float = 0.3,
+        interval: float = 15.0,
+        replan_every: int | None = 10,
+        reach: int = BREACH_PROOF_REACH,
+    ):
         from simfire.rl.policies import PerimeterPolicy
 
         self.margin = margin
+        self.reach = reach
         self.interval = interval
         self.replan_every = replan_every
         self.fallback = PerimeterPolicy()
@@ -117,7 +140,7 @@ class MinCutPolicy:
         speed = c.resource_spec().walk_rate
         self.target, self.t = None, None
         for t in np.arange(now + self.interval, c.horizon_minutes + 1e-9, self.interval):
-            cut = min_cut_line(arrival, burnable, line, float(t))
+            cut = min_cut_line(arrival, burnable, line, float(t), self.reach)
             if cut is None:
                 break  # later regions are larger and reach the edge too
             if not cut.any():

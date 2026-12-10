@@ -177,3 +177,100 @@ def test_the_horizon_is_terminal_and_the_last_step_is_clamped():
     assert obs["progress"][0] == 1.0
     # Measured against the baseline at the horizon, not past it.
     assert info["baseline_burned_ha"] == info["baseline_final_ha"]
+
+
+def _reachable_from_edge(blocked: np.ndarray, reach: int) -> np.ndarray:
+    """Cells reachable from the map edge by stencil moves of up to ``reach`` that never land
+    on a blocked cell."""
+    from collections import deque
+
+    h, w = blocked.shape
+    seen = np.zeros_like(blocked)
+    q = deque()
+    for y in range(h):
+        for x in range(w):
+            if (y in (0, h - 1) or x in (0, w - 1)) and not blocked[y, x]:
+                seen[y, x] = True
+                q.append((x, y))
+    while q:
+        x, y = q.popleft()
+        for dy in range(-reach, reach + 1):
+            for dx in range(-reach, reach + 1):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h and not blocked[ny, nx] and not seen[ny, nx]:
+                    seen[ny, nx] = True
+                    q.append((nx, ny))
+    return seen
+
+
+def test_min_cut_lines_are_breach_proof():
+    # Review R4 / PLAN N10: no stencil move (reach 2) can jump the default plan, while the
+    # old 8-neighbor plan (reach 1) is one cell thick and a 2-cell jump clears it.
+    from simfire.rl.mincut import min_cut_line
+
+    n = 24
+    arrival = np.full((n, n), np.inf)
+    arrival[10:14, 9:15] = 0.0
+    burnable = np.ones((n, n), bool)
+    none = np.zeros((n, n), bool)
+    thin = min_cut_line(arrival, burnable, none, 1.0, reach=1)
+    thick = min_cut_line(arrival, burnable, none, 1.0)
+    inside = arrival < 1.0
+    for cut, leaks in ((thin, True), (thick, False)):
+        outside = _reachable_from_edge(cut, reach=2)
+        assert (outside & inside).any() == leaks
+        assert not _reachable_from_edge(cut, reach=1)[inside].any()
+    assert thick.sum() > thin.sum()
+
+
+def test_min_cut_does_not_trust_a_one_cell_strip_of_unburnable_cells():
+    # Review R5: a ring of zero-rate (or rock) cells one cell wide used to be a free
+    # containment line; knight moves cross it, so the plan must add line.
+    from simfire.rl.mincut import min_cut_line
+
+    n = 24
+    arrival = np.full((n, n), np.inf)
+    arrival[11:13, 11:13] = 0.0
+    burnable = np.ones((n, n), bool)
+    burnable[8:16, 8:16] = False
+    burnable[9:15, 9:15] = True  # a one-cell ring of unburnable cells around the fire
+    none = np.zeros((n, n), bool)
+    assert not min_cut_line(arrival, burnable, none, 1.0, reach=1).any()
+    cut = min_cut_line(arrival, burnable, none, 1.0)
+    assert cut.any()
+    blocked = cut | ~burnable
+    assert not _reachable_from_edge(blocked, reach=2)[arrival < 1.0].any()
+
+
+def test_a_planned_line_holds_in_the_engine():
+    # End to end: plan around a wind-driven brush fire, build the line as hand line (the
+    # easiest to breach), and burn to the end. The fire stays inside the line.
+    from simfire._core import Landscape, Moisture, Simulation
+    from simfire.rl.mincut import min_cut_line
+
+    n = 40
+    land = Landscape(np.full((n, n), 4, np.uint8), np.zeros((n, n), np.float32), 30.0)
+
+    def fire():
+        sim = Simulation(
+            land, wind_speed=4.0, wind_from=270.0, moisture=Moisture.dry(), spotting=False
+        )
+        sim.ignite(12, 20)
+        sim.advance(5.0)
+        return sim
+
+    sim = fire()
+    forecast = sim.copy()
+    forecast.advance(600.0)
+    burnable = sim.rate_of_spread > 0
+    held = {}
+    for reach in (1, 2):
+        cut = min_cut_line(forecast.arrival, burnable, sim.treatment > 0, 25.0, reach)
+        assert cut is not None and cut.any()
+        run = fire()
+        run.apply_treatment([(int(x), int(y)) for y, x in np.argwhere(cut)], "handline")
+        run.advance(600.0)
+        outside = _reachable_from_edge(cut, reach=1)
+        held[reach] = not (np.isfinite(run.arrival) & outside).any()
+    assert held[2], "the breach-proof line leaked"
+    assert not held[1], "the one-cell line should be breached by these flames"
