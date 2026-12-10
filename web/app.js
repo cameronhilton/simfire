@@ -179,6 +179,7 @@ $("restore").onclick = () => {
   if (state.replay) {
     // Forget scores from after the snapshot, and any run to a perimeter.
     state.replay.target = null;
+    $("busy").hidden = true;
     for (const i of [...state.replay.scores.keys()]) {
       if (state.replay.times[i] > state.sim.time + 1e-6) state.replay.scores.delete(i);
     }
@@ -292,41 +293,67 @@ async function scenarioOptions() {
     // No exported scenarios: procedural only.
   }
   for (const p of PROCEDURAL) add(p.key, p.label);
-  select.onchange = () => loadScenario(select.value);
+  select.onchange = () =>
+    loadScenario(select.value).then(
+      () => ($("error").hidden = true),
+      (err) => showError(`Failed to load scenario: ${err.message}`),
+    );
   const wanted = `bundle:${decodeURIComponent(location.hash.slice(1))}`;
   if ([...select.options].some((o) => o.value === wanted)) select.value = wanted;
   return select.value;
 }
 
+/** Fetch that rejects on an HTTP error instead of handing a 404 page to the parser. */
+async function fetchOk(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return r;
+}
+
 async function loadScenario(key) {
   setPlaying(false);
-  state.gen++;
+  // A newer call (the user picked another scenario while this one was fetching) bumps gen;
+  // this call then drops what it built instead of mixing two scenarios.
+  const gen = ++state.gen;
   for (const k of ["sim", "snapshot", "baseline", "renderer", "land"]) {
     state[k]?.free();
     state[k] = null;
   }
   state.replay?.spun?.sim.free();
   state.replay = null;
+  state.hover = null;
+  $("busy").hidden = true;
   $("restore").disabled = true;
   const engine = state.engine;
+  let meta;
+  let land;
+  let replay = null;
   if (key.startsWith("bundle:")) {
     const name = key.slice(7);
-    const meta = await (await fetch(`scenarios/${name}.json`)).json();
-    const buffer = await (await fetch(`scenarios/${name}.bin`)).arrayBuffer();
-    state.meta = meta;
-    state.land = engine.bundleLandscape(meta, buffer);
+    const m = await (await fetchOk(`scenarios/${name}.json`)).json();
+    const buffer = await (await fetchOk(`scenarios/${name}.bin`)).arrayBuffer();
+    if (gen !== state.gen) return;
+    meta = m;
+    land = engine.bundleLandscape(meta, buffer);
     if (meta.replay) {
       try {
-        state.replay = await fetchReplay(meta);
+        replay = await fetchReplay(meta);
       } catch (err) {
         flash(`Replay data not loaded: ${err.message}`);
+      }
+      if (gen !== state.gen) {
+        land.free();
+        return;
       }
     }
   } else {
     const p = PROCEDURAL.find((s) => s.key === key);
-    state.meta = { name: p.label, corners: null, ignition: null };
-    state.land = engine.proceduralLandscape(p.size, p.size, p.seed, p.relief ?? 600);
+    meta = { name: p.label, corners: null, ignition: null };
+    land = engine.proceduralLandscape(p.size, p.size, p.seed, p.relief ?? 600);
   }
+  state.meta = meta;
+  state.land = land;
+  state.replay = replay;
   state.renderer = new Renderer(engine, state.land);
   offscreen.width = state.land.width;
   offscreen.height = state.land.height;
@@ -343,7 +370,9 @@ function scenarioLatitude() {
 }
 
 function resetSimulation() {
+  if (!state.land || !state.renderer) return; // a scenario is still loading
   state.gen++;
+  $("busy").hidden = true; // any spin-up or run to a perimeter is cancelled
   state.sim?.free();
   state.sim = null;
   state.snapshot?.free();
@@ -1095,9 +1124,26 @@ function updateStats() {
 
 let last = performance.now();
 function frame(now) {
+  // Schedule the next frame first: one exception must not stop the viewer for good.
+  requestAnimationFrame(frame);
+  try {
+    step(now);
+  } catch (err) {
+    setPlaying(false);
+    showError(`Error: ${err.message}`);
+    console.error(err);
+  }
+}
+
+function showError(text) {
+  $("error").textContent = text;
+  $("error").hidden = false;
+}
+
+function step(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (state.sim) {
+  if (state.sim && state.renderer) {
     // Recomputing spread for every cell takes ~100+ ms on big scenarios: rate-limit it
     // while a slider is being dragged.
     if (replayActive()) state.weatherDirty = false; // the replay's schedule rules
@@ -1119,7 +1165,6 @@ function frame(now) {
     if (state.view3d) state.terrain.frame();
     state.dirty = state.viewDirty = false;
   }
-  requestAnimationFrame(frame);
 }
 
 // ---- start ------------------------------------------------------------------------------
@@ -1129,15 +1174,14 @@ window.simfire = state;
 
 async function main() {
   syncOutputs();
+  requestAnimationFrame(frame); // before the first load, so a failed load can be recovered from
   try {
     state.engine = await loadEngine("simfire.wasm");
     await loadScenario(await scenarioOptions());
   } catch (err) {
-    $("error").textContent = `Failed to start: ${err.message}`;
-    $("error").hidden = false;
+    showError(`Failed to start: ${err.message}`);
     throw err;
   }
-  requestAnimationFrame(frame);
 }
 
 main();
