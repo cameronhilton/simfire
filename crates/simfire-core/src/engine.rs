@@ -407,14 +407,14 @@ impl CellSpread {
         if self.ros <= 0.0 {
             return 0.0;
         }
-        self.behavior_at(azimuth).ros
+        self.rate_at(azimuth).1
     }
 
-    /// Fire behavior in direction `azimuth`. The fire torches where the surface rate in that
-    /// direction reaches R'initiation and crowns there if the canopy supports active crown
-    /// fire (Scott & Reinhardt 2001, evaluated per direction as in FARSITE).
+    /// Surface rate, total rate (m/min), fireline intensity per unit rate and crown state
+    /// in direction `azimuth`: [`Self::behavior_at`] without the flame lengths, which
+    /// travel times don't need.
     #[inline]
-    fn behavior_at(&self, azimuth: f32) -> Behavior {
+    fn rate_at(&self, azimuth: f32) -> (f32, f32, f32, CrownState) {
         let rs = if self.ros <= 0.0 {
             0.0
         } else {
@@ -444,6 +444,15 @@ impl CellSpread {
         } else {
             (rs, self.intensity_per_ros, CrownState::Surface)
         };
+        (rs, ros, ipr, crown)
+    }
+
+    /// Fire behavior in direction `azimuth`. The fire torches where the surface rate in that
+    /// direction reaches R'initiation and crowns there if the canopy supports active crown
+    /// fire (Scott & Reinhardt 2001, evaluated per direction as in FARSITE).
+    #[inline]
+    fn behavior_at(&self, azimuth: f32) -> Behavior {
+        let (rs, ros, ipr, crown) = self.rate_at(azimuth);
         let byram = |i: f64| if i >= 1e-7 { 0.45 * i.powf(0.46) } else { 0.0 };
         let surface_flame = byram(rs as f64 * FT_PER_M * self.intensity_per_ros as f64);
         let intensity = ros as f64 * FT_PER_M * ipr as f64; // BTU/ft/s
@@ -468,6 +477,62 @@ impl CellSpread {
 struct EdgeProgress {
     since: f64,
     done: [f64; STENCIL.len()],
+}
+
+/// [`EdgeProgress`] of the cells that have one: a slot index per cell into a dense pool,
+/// with freed slots reused (in a deterministic order). Cheaper than a hash map on the hot
+/// path, where every burned cell gets an entry.
+#[derive(Debug, Clone)]
+struct ProgressTable {
+    slot: Vec<u32>,
+    entries: Vec<EdgeProgress>,
+    free: Vec<u32>,
+}
+
+impl ProgressTable {
+    const NONE: u32 = u32::MAX;
+
+    fn new(cells: usize) -> Self {
+        Self {
+            slot: vec![Self::NONE; cells],
+            entries: Vec::new(),
+            free: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, cell: usize) -> Option<&EdgeProgress> {
+        match self.slot[cell] {
+            Self::NONE => None,
+            s => Some(&self.entries[s as usize]),
+        }
+    }
+
+    fn insert(&mut self, cell: usize, p: EdgeProgress) {
+        match self.slot[cell] {
+            Self::NONE => {
+                let s = match self.free.pop() {
+                    Some(s) => {
+                        self.entries[s as usize] = p;
+                        s
+                    }
+                    None => {
+                        self.entries.push(p);
+                        (self.entries.len() - 1) as u32
+                    }
+                };
+                self.slot[cell] = s;
+            }
+            s => self.entries[s as usize] = p,
+        }
+    }
+
+    fn remove(&mut self, cell: usize) {
+        let s = std::mem::replace(&mut self.slot[cell], Self::NONE);
+        if s != Self::NONE {
+            self.free.push(s);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -542,9 +607,8 @@ pub struct Simulation {
     dwell: Vec<f32>,
     /// Burned cells that may still have unburned neighbors.
     frontier: Vec<u32>,
-    /// Edge progress of frontier cells. Only looked up by cell, never iterated, so its
-    /// hash order cannot affect a run.
-    progress: HashMap<u32, EdgeProgress>,
+    /// Edge progress of frontier cells.
+    progress: ProgressTable,
     heap: BinaryHeap<Event>,
     /// Embers in flight; `stamp` carries the key for the ember's ignition draw.
     embers: BinaryHeap<Event>,
@@ -605,7 +669,7 @@ impl Simulation {
             crown_state: vec![0; n],
             dwell: vec![0.0; n],
             frontier: Vec::new(),
-            progress: HashMap::new(),
+            progress: ProgressTable::new(n),
             heap: BinaryHeap::new(),
             embers: BinaryHeap::new(),
             embers_launched: 0,
@@ -1588,7 +1652,7 @@ impl Simulation {
         self.dwell[i] = s.residence.max(crossing);
         self.frontier.push(i as u32);
         self.progress.insert(
-            i as u32,
+            i,
             EdgeProgress {
                 since: t,
                 done: [0.0; STENCIL.len()],
@@ -1598,7 +1662,8 @@ impl Simulation {
 
         let sp = |c: usize| self.spread[c];
         let width = |c: usize| self.barrier_width[c];
-        let mut pushes = Vec::with_capacity(STENCIL.len());
+        let mut pushes = [(0usize, 0.0f64); STENCIL.len()];
+        let mut n_push = 0;
         for k in 0..STENCIL.len() {
             let Some(b) = self.neighbor(i, k) else {
                 continue;
@@ -1607,12 +1672,18 @@ impl Simulation {
                 continue;
             }
             let base = self.travel(i, b, k, &sp, &width, age);
+            // An accelerating fire never beats its equilibrium time (`accelerated` returns
+            // at least `base`), so an edge that can't win at `base` skips the solve.
+            if t + base >= self.tentative[b] {
+                continue;
+            }
             let cand = t + self.accelerated(base, age);
             if cand < self.tentative[b] {
-                pushes.push((b, cand));
+                pushes[n_push] = (b, cand);
+                n_push += 1;
             }
         }
-        for (b, cand) in pushes {
+        for &(b, cand) in &pushes[..n_push] {
             self.tentative[b] = cand;
             self.source[b] = i as u32;
             self.stamp[b] = self.stamp[b].wrapping_add(1);
@@ -1634,14 +1705,10 @@ impl Simulation {
         spread: &impl Fn(usize) -> CellSpread,
         width: &impl Fn(usize) -> f32,
     ) -> EdgeProgress {
-        let mut p = self
-            .progress
-            .get(&(a as u32))
-            .copied()
-            .unwrap_or(EdgeProgress {
-                since: self.arrival[a],
-                done: [0.0; STENCIL.len()],
-            });
+        let mut p = self.progress.get(a).copied().unwrap_or(EdgeProgress {
+            since: self.arrival[a],
+            done: [0.0; STENCIL.len()],
+        });
         let now = self.now;
         if now <= p.since {
             return p;
@@ -1688,7 +1755,9 @@ impl Simulation {
 
     /// Store `checkpoints` and re-time the unburned `targets` under current conditions.
     fn retime(&mut self, targets: &[usize], checkpoints: Vec<(u32, EdgeProgress)>) {
-        self.progress.extend(checkpoints);
+        for (a, p) in checkpoints {
+            self.progress.insert(a as usize, p);
+        }
         let updates: Vec<_> = targets.iter().map(|&b| (b, self.best_arrival(b))).collect();
         for (b, best) in updates {
             self.set_tentative(b, best);
@@ -1716,7 +1785,7 @@ impl Simulation {
             if new_t.is_infinite() {
                 continue;
             }
-            let done = self.progress.get(&(a as u32)).map_or(0.0, |p| p.done[kk]);
+            let done = self.progress.get(a).map_or(0.0, |p| p.done[kk]);
             let remaining = (1.0 - done).clamp(0.0, 1.0);
             let cand = now + self.accelerated(remaining * new_t, age_now);
             if cand < best.0 {
@@ -1758,7 +1827,7 @@ impl Simulation {
             if open {
                 keep.push(a as u32);
             } else {
-                self.progress.remove(&(a as u32));
+                self.progress.remove(a);
             }
         }
         self.frontier = keep;
