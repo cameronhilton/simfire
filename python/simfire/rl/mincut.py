@@ -10,8 +10,12 @@ one side of the line and the map edge on the other. The cheapest such line is a 
 * a cell the fire reaches before ``T`` cannot be part of the line.
 
 Cells connect to their 8 neighbors, so the cut is a 4-connected line that fire cannot slip
-through diagonally. Roads are treated as holding; in the engine a narrow road can still be
-breached by long flames.
+through diagonally. Roads, and a built line one cell thick, are treated as holding. In the
+engine, though, the stencil's 2-cell jumps breach a barrier whose width is under
+``breach_factor`` x flame length: with the defaults a one-cell hand line falls to flames of
+about 0.7 m, a dozer line to about 2.7 m. Burnable cells with zero spread rate also count as
+free barriers here, while the engine's knight moves can cross them. So the planner's lines can
+leak, which makes this baseline weaker than a breach-aware planner (PLAN §10, N10).
 
 The planner tries the earliest ``T`` whose line the resources can walk to and build with
 ``margin`` of the remaining time to spare. This is the classical baseline that RL

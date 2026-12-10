@@ -185,8 +185,10 @@ During training, the greedy policy is scored on held-out validation seeds. The b
 
 On 40 held-out test seeds, the residual policy was trained on the 1-dozer, 64² track only.
 It matches the planners there and on 3 crews, and reaches 0.88 of them on the larger map,
-with no burnovers anywhere. The confidence intervals are wide and overlap. Each cell is the
-IQM of ha saved [95% CI], with the normalized score in parentheses:
+with no burnovers counted anywhere (the counter misses a front that passes over a resource within one step, so these rates are optimistic until N7 is fixed). The confidence intervals are wide and overlap. Each cell is the
+IQM of ha saved [95% CI], with the normalized score in parentheses. Each policy is **one training
+run**: the CIs cover episode noise on the 40 test seeds, not run-to-run variance, and the
+normalized score is a point estimate (PLAN §10, N11):
 
 | Track | Direct attack | Old CNN, DAgger + PPO | ResNet, DAgger only | ResNet, DAgger + PPO |
 |---|---|---|---|---|
