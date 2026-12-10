@@ -190,14 +190,14 @@ Honorable mentions:
 - Pluggable `SpreadModel` for FBP (L).
 - Pyretechnics as a second parity oracle (S).
 
-Status (2026-12-09): #2 acceleration and #3 what-if compare are done; #1 shipped as an NFDRS 1978 timelag model rather than Nelson (licensing, see PLAN.md).
+Status (2026-12-09): #2 acceleration and #3 what-if compare are done; #1 shipped as an NFDRS 1978 timelag model rather than Nelson (licensing, see PLAN.md). #5 has a first cut: `simfire replay` with Dice/Jaccard per perimeter on one fire (WFIGS + Open-Meteo); calibration, arrival-time error and a multi-fire set are open.
 
 ## 6. Backlog additions (2026-12-09)
 
 Ideas from Cameron, plus additions. Effort: S, M or L.
 
 ### Real fires: replay, comparison, drift
-- **Historical replay in the viewer** (M–L, extends §5 #5).
+- **Historical replay in the viewer** (M–L, extends §5 #5). *Python side done (2026-12-09): `simfire replay` (WFIGS perimeters, Open-Meteo weather, Dice/Jaccard per perimeter). Viewer and arrival-time error still open.*
   - Load observed progression for a past fire and draw it under or beside the simulation on the same clock, with a skill score (Sørensen/Jaccard of burned area per day, arrival-time error) updated live.
   - Sources:
     - NIFC/WFIGS perimeters (public, daily-ish)
@@ -206,14 +206,14 @@ Ideas from Cameron, plus additions. Effort: S, M or L.
     - FIRED event polygons
     - BurnMD (fires plus documented mitigations)
   - Weather from RAWS stations or the HRRR archive.
-- **Drift regression suite** (S).
+- **Drift regression suite** (S). *Done (2026-12-09) with one real fire (Post 2024) and three seeded synthetic runs: `tests/drift_suite.py`. More fires to add.*
   - A pinned set of 5–10 historical fires and synthetic scenarios.
   - CI records burned area, arrival-time quantiles and a skill score per fire, and fails on unexplained changes, like `behave_parity.rs` does for single-point behavior.
   - Protect against overfitting:
     - Calibrate only a few global knobs (e.g., ember rate, wind adjustment).
     - Fit on one set of fires and report skill on held-out fires.
     - Never tune to a single fire.
-- **Real historical weather** (M). Hourly RAWS observations and the HRRR archive for replay days, and as *training* weather for RL: real days with wind shifts, afternoon peaks and overnight recovery, instead of the current constant random wind (the moisture model's daily cycle already consumes temperature and RH).
+- **Real historical weather** (M). *Partly done (2026-12-09): hourly Open-Meteo ERA5-based reanalysis for replay. RAWS, HRRR and RL training weather are open.* Hourly RAWS observations and the HRRR archive for replay days, and as *training* weather for RL: real days with wind shifts, afternoon peaks and overnight recovery, instead of the current constant random wind (the moisture model's daily cycle already consumes temperature and RH).
 - **Calibration report** (M). Per fire: the parameters that would have matched best, with uncertainty. This shows where the physics is weak (e.g., systematic under-prediction in grass, which suggests fuel-map error, not model error).
 
 ### Anywhere, including your own place

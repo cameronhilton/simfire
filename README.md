@@ -140,6 +140,48 @@ episodes on 64² cells:
 | forecast contour | 30.6 | 13.2 | 0 / 6 |
 | min cut + replanning (MPC) | 78.6 | 37.2 | 0 |
 
+### Historical replay
+
+`simfire replay` runs a real fire with the weather it burned in and scores the simulation
+against the mapped perimeters:
+
+```bash
+uv run simfire replay --fire Post --year 2024 --state CA --seeds 5 --png post.png
+```
+
+It fetches (and caches) the incident's perimeters from NIFC's public WFIGS services, LANDFIRE
+fuels from the newest version that predates the fire (LF2023 for a 2024 fire, so the burn scar
+isn't already in the fuel map), and hourly ERA5-based weather at the point of origin from the
+Open-Meteo archive (10 m wind reduced to 20 ft by ÷1.15). Dead fuel moisture is spun up
+from 10 days of that weather before ignition. The fire is lit at the reported origin at
+discovery (moved to the nearest burnable cell inside the earliest perimeter when the origin
+is on a road or in town), or with `--start perimeter` from the earliest perimeter. At each
+perimeter time it reports Sørensen-Dice and Jaccard overlap of burned area and both areas.
+Nothing is fitted to the fire, and there is no suppression in the simulation.
+
+The default example is the 2024 Post Fire near Gorman (6,300 ha of grass and shrub, mostly
+wildland), 5 ember seeds:
+
+| Perimeter (UTC) | Hours | Observed ha | Simulated ha, median [range] | Dice, median [range] |
+|---|---|---|---|---|
+| Jun 16 01:47 | 5.0 | 816 | 459 [452–467] | 0.50 [0.49–0.52] |
+| Jun 16 04:11 | 7.4 | 1,460 | 893 [837–910] | 0.54 [0.49–0.58] |
+| Jun 16 18:53 | 22.1 | 4,932 | 2,177 [1,139–2,596] | 0.40 [0.26–0.49] |
+| Jun 17 06:14 | 33.5 | 5,917 | 2,753 [1,949–5,691] | 0.44 [0.40–0.58] |
+| Jun 17 16:13 | 43.4 | 6,310 | 2,837 [2,195–13,124] | 0.42 [0.40–0.49] |
+| Jun 20 19:05 | 118.3 | 6,297 | 2,863 [2,655–21,309] | 0.40 [0.36–0.43] |
+
+The simulation runs the right direction but at about half the real rate through the first
+night. Reanalysis winds (5–7 m/s at 10 m) smooth out the local Gorman winds that drove the
+real run. Two of five seeds throw embers across a barrier and keep burning well past
+where crews held the real fire. Skill depends on the weather grid point and on single ember
+draws, so compare ensembles, not single runs.
+
+`tests/drift_suite.py` pins whole-fire results (this replay on a cropped checked-in copy of
+its data, plus procedural scenarios with fixed seeds) in `tests/data/drift_reference.json`,
+and `tests/test_drift.py` fails with a diff if they move. After an intended change:
+`uv run python tests/drift_suite.py --update`, with the reason in the commit.
+
 ## Layout
 
 | Path | What |
@@ -148,7 +190,7 @@ episodes on 64² cells:
 | `crates/simfire-py` | PyO3 bindings (`simfire._core`) |
 | `crates/simfire-wasm` | C-ABI WebAssembly build of the engine and renderer for `web/` |
 | `web` | Browser viewer (vanilla JS, no build step beyond `tools/build_web.sh`) |
-| `python/simfire` | Python API: scenarios, LANDFIRE client, rendering, CLI, `rl` environments |
+| `python/simfire` | Python API: scenarios, data clients (LANDFIRE, WFIGS perimeters, Open-Meteo weather), historical replay, rendering, CLI, `rl` environments |
 | `tools/behave_oracle` | Generates the BehavePlus reference data used by the parity test |
 | `docs/PLAN.md` | Modernization plan and roadmap |
 
@@ -157,13 +199,14 @@ episodes on 64² cells:
 ```bash
 tools/check.sh            # the full gate: Rust fmt/clippy/tests, extension build, ruff, pytest
 cargo run --release -p simfire-core --example bench
-uv run pytest -m network  # live LANDFIRE test
+uv run pytest -m network  # live LANDFIRE, WFIGS and Open-Meteo tests
+uv run python tests/drift_suite.py   # whole-fire drift report (--update to accept a change)
 ```
 
 ## Roadmap
 
-Next up: PPO training against the RL baselines, a min-cut line planner,
-historical fire replay (BurnMD, WFIGS) and calibration. See [docs/PLAN.md](docs/PLAN.md).
+Next up: PPO training against the RL baselines, more replayed fires (a held-out set) and
+calibration, VIIRS arrival times and HRRR weather for replay. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Credits and license
 
@@ -172,3 +215,6 @@ Apache-2.0. Originally developed by The MITRE Corporation as part of the
 If this code is used in a deployment or embedded in another project, MITRE asks that you email
 opensource@mitre.org. The fuel model table and surface fire equations follow the public-domain USFS
 Missoula Fire Sciences Laboratory `behave` library.
+Fire perimeters: National Interagency Fire Center (NIFC) WFIGS. Historical weather:
+[Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0), from Copernicus ERA5 and ECMWF IFS.
+Fuels and terrain: LANDFIRE (USGS/USDA).
