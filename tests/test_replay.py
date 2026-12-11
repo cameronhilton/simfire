@@ -259,6 +259,60 @@ def test_replay_fixture_end_to_end(tmp_path):
     assert ((img == (40, 220, 255)).all(axis=-1)).any()  # perimeter outline drawn
 
 
+def _post_run(treatments=()):
+    scn = Scenario.from_geotiff(POST / "landfire.tif")
+    fire = fires.FireRecord.load(POST / "fire.json")
+    wx = weather.HourlyWeather.from_open_meteo(json.loads((POST / "weather.json").read_text()))
+    cfg = replay.ReplayConfig(spinup_hours=48, max_hours=8, start="perimeter")
+    return fire, replay.run(fire, scn, wx, cfg, treatments=treatments)
+
+
+def _ring(geometry, inner: float, outer: float) -> dict:
+    """A square band around a WGS84 geometry's bounding box, ``inner``-``outer`` degrees out."""
+    pts = list(fires._coords(geometry))
+    w, e = min(p[0] for p in pts), max(p[0] for p in pts)
+    s, n = min(p[1] for p in pts), max(p[1] for p in pts)
+
+    def box(d):
+        return [[w - d, s - d], [e + d, s - d], [e + d, n + d], [w - d, n + d], [w - d, s - d]]
+
+    return {"type": "Polygon", "coordinates": [box(outer), box(inner)[::-1]]}
+
+
+def test_scheduled_treatments_apply_at_their_time():
+    fire, plain = _post_run()
+    t0 = fire.perimeters[0].time
+    # Off the grid: applied but touches nothing, so the run is exactly the plain one (the
+    # extra stop in advance() doesn't change the simulation).
+    far = {"type": "LineString", "coordinates": [[-100.0, 30.0], [-100.01, 30.0]]}
+    late = t0 + dt.timedelta(hours=30)  # after the last scored perimeter
+    _, res = _post_run(
+        [
+            replay.ScheduledTreatment(t0 + dt.timedelta(hours=1), "dozer", far, "far"),
+            replay.ScheduledTreatment(late, "dozer", far, "late"),
+        ]
+    )
+    assert [o.dice for o in res.observations] == [o.dice for o in plain.observations]
+    assert [(t.label, t.applied, t.cells) for t in res.treatments] == [
+        ("far", True, 0),
+        ("late", False, 0),
+    ]
+    assert res.treatments[0].hours == pytest.approx(1.0)
+    assert len(json.loads(json.dumps(res.summary()))["treatments"]) == 2
+    assert "treatments" not in plain.summary()
+
+    # A dozer band around the seed perimeter, put in an hour after ignition, holds the fire.
+    band = replay.ScheduledTreatment(
+        t0 + dt.timedelta(hours=1), "dozer", _ring(fire.perimeters[0].geometry, 0.004, 0.006)
+    )
+    _, held = _post_run([band])
+    (tr,) = held.treatments
+    assert tr.applied and tr.cells > 100 and tr.cells_burned < tr.cells
+    assert held.observations[0].sim_ha < plain.observations[0].sim_ha
+    treated = held.sim.treatment == 4
+    assert treated.sum() == tr.cells - tr.cells_burned
+
+
 @pytest.mark.network
 def test_wfigs_and_open_meteo_live(tmp_path):
     fire = fires.fetch("Post", year=2024, state="CA", cache_dir=tmp_path)

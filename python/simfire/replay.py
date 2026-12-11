@@ -27,6 +27,7 @@ fire grows little, Dice is near 1 whatever the model does. Compare growth, not j
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -96,6 +97,36 @@ class ReplayConfig:
     wind_mesh: float = 120.0
 
 
+@dataclass(frozen=True)
+class ScheduledTreatment:
+    """A treatment to apply during a replay: the cells a WGS84 GeoJSON line (or polygon)
+    touches get ``kind`` (a name :meth:`Simulation.apply_treatment` accepts) once the
+    simulation clock reaches ``time`` (UTC), never earlier. Cells already burned by then are
+    left alone, as the engine does. Widths are the engine's (``SimConfig``)."""
+
+    time: dt.datetime
+    kind: str
+    geometry: dict[str, Any] = field(repr=False)
+    #: Where it came from, e.g. a BurnMD line's global ID.
+    label: str = ""
+
+
+@dataclass
+class AppliedTreatment:
+    """What happened to one :class:`ScheduledTreatment` in a run."""
+
+    time: dt.datetime
+    hours: float  # since ignition
+    kind: str
+    label: str
+    #: Grid cells the line touches.
+    cells: int
+    #: Of those, cells the simulated fire had already reached (not treated).
+    cells_burned: int
+    #: False if it fell after the last scored perimeter (never applied).
+    applied: bool
+
+
 @dataclass
 class Observation:
     time: dt.datetime
@@ -127,9 +158,11 @@ class ReplayResult:
     #: The moisture model's state at ignition (``Simulation.moisture_state``), if
     #: :func:`run` was asked to keep it.
     spinup: dict[str, Any] | None = field(repr=False, default=None)
+    #: The scheduled treatments of the run (``run(treatments=...)``), in time order.
+    treatments: list[AppliedTreatment] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
-        return {
+        out = {
             "fire": self.fire,
             "irwin_id": self.irwin_id,
             "ignition_time": self.ignition_time.isoformat(),
@@ -137,6 +170,9 @@ class ReplayResult:
             "config": asdict(self.config),
             "observations": [{**asdict(o), "time": o.time.isoformat()} for o in self.observations],
         }
+        if self.treatments:
+            out["treatments"] = [{**asdict(t), "time": t.time.isoformat()} for t in self.treatments]
+        return out
 
     def table(self) -> str:
         rows = [
@@ -284,10 +320,16 @@ def run(
     progress=None,
     *,
     keep_spinup: bool = False,
+    treatments: Sequence[ScheduledTreatment] = (),
 ) -> ReplayResult:
     """Replay ``fire`` (:class:`~simfire.data.fires.FireRecord`) on ``scenario`` under hourly
     weather ``wx`` (:class:`~simfire.data.weather.HourlyWeather`). With ``keep_spinup`` the
-    result also holds the conditioned moisture state at ignition (``spinup``)."""
+    result also holds the conditioned moisture state at ignition (``spinup``).
+
+    ``treatments`` (e.g. documented suppression lines, :func:`simfire.data.burnmd.schedule`)
+    are applied as the clock reaches each one's time; one timed before ignition is applied
+    at ignition. Those after the last scored perimeter can't change a score and are not
+    applied. With none the run is exactly the untreated replay."""
     from simfire.data import fires, weather
 
     cfg = config or ReplayConfig()
@@ -383,16 +425,41 @@ def run(
     cell_ha = scenario.landscape.cell_size**2 / 1e4
     obs: list[Observation] = []
     observed: list[np.ndarray] = []
+    pending = sorted(treatments, key=lambda t: t.time)
+    applied: list[AppliedTreatment] = []
+
+    def hours_after_ignition(t: dt.datetime) -> float:
+        return (t - t_ign).total_seconds() / 3600
+
     for p, mask in perims:
-        hours = (p.time - t_ign).total_seconds() / 3600
+        hours = hours_after_ignition(p.time)
+        # Treatments due by this perimeter, in order; at a tie the perimeter is scored first.
+        while pending and pending[0].time < p.time:
+            tr = pending.pop(0)
+            t_hours = max(hours_after_ignition(tr.time), 0.0)
+            sim.advance(ign_min + t_hours * 60 - sim.time)
+            line = fires.rasterize(tr.geometry, scenario, all_touched=True)
+            ys, xs = np.nonzero(line)
+            burned = int((sim.arrival[ys, xs] <= sim.time).sum())
+            sim.apply_treatment([(int(x), int(y)) for x, y in zip(xs, ys, strict=True)], tr.kind)
+            applied.append(
+                AppliedTreatment(tr.time, t_hours, tr.kind, tr.label, len(xs), burned, True)
+            )
         sim.advance(ign_min + hours * 60 - sim.time)
         burned = sim.arrival <= sim.time
         s = skill(burned, mask, cell_ha)
         obs.append(Observation(p.time, hours, **s, sim_at_edge=_touches_edge(burned)))
         observed.append(mask)
         say(f"+{hours:.1f} h: observed {s['obs_ha']:,.0f} ha, sim {s['sim_ha']:,.0f} ha")
+    for tr in pending:
+        applied.append(
+            AppliedTreatment(tr.time, hours_after_ignition(tr.time), tr.kind, tr.label, 0, 0, False)
+        )
+    if treatments:
+        n = sum(a.applied for a in applied)
+        say(f"applied {n} of {len(applied)} scheduled treatments (the rest fall after scoring)")
     return ReplayResult(
-        fire.name, fire.irwin_id, t_ign, cell, cfg, obs, sim, observed, ign_min, spinup
+        fire.name, fire.irwin_id, t_ign, cell, cfg, obs, sim, observed, ign_min, spinup, applied
     )
 
 
