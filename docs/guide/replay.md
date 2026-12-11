@@ -1,0 +1,88 @@
+# Historical replay
+
+_Part of the [SimFire v3 docs](../../README.md#documentation)._
+
+`simfire replay` runs a real fire with the weather it burned in and scores the simulation
+against the mapped perimeters:
+
+```bash
+uv run simfire replay --fire Post --year 2024 --state CA --seeds 5 --png post.png
+```
+
+It fetches (and caches) the incident's perimeters from NIFC's public WFIGS services, LANDFIRE
+fuels from the newest version that predates the fire (LF2023 for a 2024 fire, so the burn scar
+isn't already in the fuel map), and hourly ERA5-based weather at the point of origin from the
+Open-Meteo archive (10 m wind reduced to 20 ft by ÷1.15). Dead fuel moisture is spun up
+from 10 days of that weather before ignition. The fire is lit at the reported origin at
+discovery (moved to the nearest burnable cell inside the earliest perimeter when the origin
+is on a road or in town), or with `--start perimeter` from the earliest perimeter. At each
+perimeter time it reports Sørensen-Dice and Jaccard overlap of burned area and both areas.
+Nothing is fitted to the fire, and there is no suppression in the simulation.
+
+The default example is the 2024 Post Fire near Gorman (6,300 ha of grass and shrub, mostly
+wildland), 5 ember seeds:
+
+| Perimeter (UTC) | Hours | Observed ha | Simulated ha, median [range] | Dice, median [range] |
+|---|---|---|---|---|
+| Jun 16 01:47 | 5.0 | 816 | 459 [452–467] | 0.50 [0.49–0.52] |
+| Jun 16 04:11 | 7.4 | 1,460 | 893 [837–910] | 0.54 [0.49–0.58] |
+| Jun 16 18:53 | 22.1 | 4,932 | 2,177 [1,139–2,596] | 0.40 [0.26–0.49] |
+| Jun 17 06:14 | 33.5 | 5,917 | 2,753 [1,949–5,691] | 0.44 [0.40–0.58] |
+| Jun 17 16:13 | 43.4 | 6,310 | 2,837 [2,195–13,124] | 0.42 [0.40–0.49] |
+| Jun 20 19:05 | 118.3 | 6,297 | 2,863 [2,655–21,309] | 0.40 [0.36–0.43] |
+
+The simulation runs the right direction but at about half the real rate through the first
+night. Reanalysis winds (5–7 m/s at 10 m) smooth out the local Gorman winds that drove the
+real run. Two of five seeds throw embers across a barrier and keep burning well past
+where crews held the real fire. Skill depends on the weather grid point and on single ember
+draws, so compare ensembles, not single runs.
+
+## Held-out set
+
+One fire says little about skill, so `simfire.data.fire_set` names a fixed set of eleven
+fires from California and north-central Washington, with IRWIN IDs, frames and start modes
+checked in. Ten have WFIGS daily perimeters and are scored. The eleventh, the 2020 Valley Fire
+in San Diego County, has only a final perimeter, so it is fetched as a landscape for the viewer
+and left out of the scores. The set is **held out**: nothing was tuned on it, and the numbers
+below are what the engine produced on the first run. Don't calibrate against these fires.
+
+```bash
+uv run simfire replay --set holdout --seeds 5 --png out/holdout --json out/holdout/scores.json
+uv run simfire replay --set holdout --only basin-2024,york-2023   # a subset
+```
+
+Each fire is scored on its perimeters up to 120 h after ignition, because later ones mostly
+measure suppression, which the simulation doesn't have. Perimeters smaller than half of an
+earlier one are WFIGS placeholder or partial records and are skipped. Fuel shares are the
+LANDFIRE FBFM40 groups inside the final perimeter (GR grass, GS grass-shrub, SH shrub, TU timber
+understory, TL timber litter, NB non-burnable). Results for 5 ember seeds, untuned (Dec 2026):
+
+| Fire | Fuels in the scar | Scored (h) | Observed ha | Simulated ha, median [range] | Dice median | Dice last | Runs at edge | What goes wrong |
+|---|---|---|---|---|---|---|---|---|
+| Post 2024 (CA) | GS 56%, SH 26%, NB 11% | 7 (5–118) | 6,297 | 2,863 [2,655–21,309] | 0.42 | 0.40 | 2/5 | Half the real rate on the first night; 2 seeds spot across a barrier |
+| Sites 2024 (CA) | SH 78%, GR 13% | 12 (10–119) | 7,754 | 38,288 [27,620–39,344] | 0.34 | 0.33 | 3/5 | Three times too big by 10 h; keeps running east and south past where the real fire stopped |
+| Franklin 2024 (CA) | GS 52%, SH 22%, NB 9% | 10 (12–69) | 1,717 | 4,946 [4,946–5,582] | 0.56 | 0.46 | 5/5 | Good through 20 h (Dice 0.70), then burns north and inland, away from the coast |
+| Mountain 2024 (CA)\* | GS 53%, GR 31%, NB 9% | 10 (3–102) | 8,379 | 13,040 [13,040–13,040] | 0.73 | 0.71 | 0/5 | Starts from the 4,200 ha perimeter, which inflates Dice; then about 1.6× too big |
+| Borel 2024 (CA) | SH 36%, GR 22%, TU 22%, GS 15% | 13 (5–116) | 23,747 | 54,297 [48,052–64,032] | 0.46 | 0.48 | 5/5 | Three times too fast on day 1; close during the day-3 run (Dice 0.51); 2.3× by 116 h |
+| Bridge 2024 (CA) | SH 31%, GS 29%, TU 28% | 15 (5–120) | 21,303 | 28,823 [28,723–43,418] | 0.56 | 0.58 | 5/5 | Runs on day 1 instead of day 3 (6,000 vs 1,200 ha at 30 h, Dice 0.09); right size after the real blowup |
+| Basin 2024 (CA) | GS 37%, SH 19%, TU 19%, GR 18% | 7 (29–117) | 5,337 | 27,744 [27,742–27,810] | 0.45 | 0.31 | 5/5 | Best start in the set (Dice 0.81, 0.71), then keeps growing to 5× the observed area |
+| York 2023 (CA, NV) | GR 66%, GS 33% | 4 (6–105) | 39,147 | 47,253 [47,248–47,287] | 0.50 | 0.65 | 5/5 | Far too slow in the first two days (9,400 vs 27,800 ha at 43 h), then catches up |
+| Lower Sugarloaf 2025 (WA) | TU 48%, SH 14%, TL 10%, NB 10% | 6 (38–107) | 3,686 | 5,096 [5,096–5,096] | 0.51 | 0.52 | 0/5 | The closest on size throughout (0.7–2.3× observed) |
+| Pearl Hill 2026 (WA) | GR 52%, GS 33%, NB 6% | 10 (20–86) | 3,280 | 1,312 [1,312–1,312] | 0.14 | 0.14 | 0/5 | Stops at cropland that LANDFIRE maps as non-burnable; the real fire ran east through it |
+
+\* Mountain has no reported point of origin, so it starts from its first perimeter (2.8 h).
+
+Across the ten fires, the median per-fire Dice is 0.48 (range 0.14–0.73). Without suppression
+the simulation usually overshoots: in 5 of 10 fires it ends more than 1.5× the observed area,
+and in 7 of 10 at least one run reaches the grid edge, which makes its area a lower bound.
+Three fires under-predict. Post runs at half the real rate. York's real early run was far
+faster than the simulation under reanalysis wind. On Pearl Hill the fuel map can't carry fire
+through the fields. Timing errors are as large as size errors: Bridge burns the right area two
+days early, so its Dice is near zero until the real fire catches up. Ember seeds change the
+outcome only for Post, Borel and Bridge, so most of the differences come from the inputs
+(weather point, fuel map, ignition), not from chance.
+
+`tests/drift_suite.py` pins whole-fire results (this replay on a cropped checked-in copy of
+its data, plus procedural scenarios with fixed seeds) in `tests/data/drift_reference.json`,
+and `tests/test_drift.py` fails with a diff if they move. After an intended change:
+`uv run python tests/drift_suite.py --update`, with the reason in the commit.
