@@ -104,6 +104,18 @@ def test_probability_and_percentiles(result):
     assert np.isin(p50[finite], result.arrival[:, finite]).all()
 
 
+def test_percentiles_match_numpy_inverted_cdf(result):
+    # One sort for all percentiles gives exactly numpy's inverted-CDF quantiles.
+    qs = (1, 8.3, 10, 25, 50, 75, 90, 99, 100)
+    got = result.arrival_percentiles(qs)
+    for q in qs:
+        want = np.quantile(result.arrival, q / 100, axis=0, method="inverted_cdf")
+        np.testing.assert_array_equal(got[q], want.astype(np.float32))
+        assert got[q].dtype == np.float32
+    with pytest.raises(ValueError, match="percentile"):
+        result.arrival_percentiles([50, 0])
+
+
 def test_written_outputs(julian, result, tmp_path):
     m = write_ensemble(result, julian, tmp_path, perimeter_interval=60)
     assert set(m["rasters"]) == {"burn_probability", "arrival_p10", "arrival_p50", "arrival_p90"}

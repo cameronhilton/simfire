@@ -145,9 +145,20 @@ class EnsembleResult:
         """The time by which at least ``q`` percent of members had burned each cell, float32;
         ``inf`` where fewer than ``q`` percent burned it at all. A member that never burned
         a cell counts as arriving at infinity (inverted-CDF quantile, no interpolation)."""
-        if not 0 < q <= 100:
-            raise ValueError(f"percentile must be in (0, 100], got {q}")
-        return np.quantile(self.arrival, q / 100, axis=0, method="inverted_cdf").astype(np.float32)
+        return self.arrival_percentiles([q])[q]
+
+    def arrival_percentiles(self, qs: Sequence[float]) -> dict[float, np.ndarray]:
+        """:meth:`arrival_percentile` for each of ``qs``, from one sort of the arrival times.
+
+        The sort needs one temporary copy of :attr:`arrival` (4 bytes per member per cell);
+        each percentile is then a row of it: the ``ceil(n q / 100)``-th smallest arrival,
+        which is numpy's ``inverted_cdf`` quantile."""
+        for q in qs:
+            if not 0 < q <= 100:
+                raise ValueError(f"percentile must be in (0, 100], got {q}")
+        ordered = np.sort(self.arrival, axis=0)
+        n = self.n
+        return {q: ordered[min(n - 1, max(0, int(np.ceil(n * (q / 100))) - 1))].copy() for q in qs}
 
 
 def run_ensemble(
@@ -168,7 +179,9 @@ def run_ensemble(
 
     ``sim_kwargs`` go to :meth:`Scenario.simulation` unchanged for every member (spotting,
     crown fire, the moisture model and so on); ``seed``, wind and moisture are set per
-    member. Members share the scenario's landscape, so each costs one simulation's state.
+    member. Members share the scenario's landscape and run one at a time, but every
+    member's arrival times are kept: ``4 * n * rows * cols`` bytes (float32), and as much
+    again while :meth:`EnsembleResult.arrival_percentiles` sorts them.
     Deterministic from (scenario, ignition, inputs, seed, n, perturbation).
     """
     perturbation = Perturbation() if perturbation is None else perturbation
@@ -240,7 +253,7 @@ def write_ensemble(
         "fraction",
         f"share of {result.n} ensemble members that burned the cell",
     )
-    percentiles = {q: result.arrival_percentile(q) for q in PERCENTILES}
+    percentiles = result.arrival_percentiles(PERCENTILES)
     for q, arr in percentiles.items():
         raster(
             f"arrival_p{q}",

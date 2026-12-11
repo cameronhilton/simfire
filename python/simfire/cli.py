@@ -623,7 +623,8 @@ def main(argv: list[str] | None = None) -> int:
         type=positive_int,
         metavar="N",
         help="run N members with perturbed wind and dead fuel moisture and write burn "
-        "probability and arrival percentiles into --out-dir instead of --out",
+        "probability and arrival percentiles into --out-dir instead of --out; keeps every "
+        "member's arrival times, about 4*N*rows*cols bytes (twice that while writing)",
     )
     en.add_argument(
         "--wind-speed-sigma",

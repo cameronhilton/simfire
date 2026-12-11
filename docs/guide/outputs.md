@@ -46,6 +46,10 @@ spread of inputs, not a forecast probability.** Runs are reproducible from the s
 inputs, `--seed` and N, and a larger N with the same seed adds members without changing the
 first ones.
 
+Memory: members run one at a time, but every member's arrival times are kept, about
+4 × N × rows × cols bytes (float32), and twice that while the percentiles are computed. A
+1000 × 1000 scenario with N = 100 needs about 400 MB, peaking near 800 MB.
+
 - `burn_probability.tif`: the share of members that burned each cell (0 to 1), and
   `burn_probability.png`, a preview over the landscape.
 - `arrival_p10.tif`, `arrival_p50.tif`, `arrival_p90.tif`: the time (minutes) by which 10,
