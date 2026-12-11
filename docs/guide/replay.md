@@ -53,6 +53,42 @@ real run. Two of five seeds throw embers across a barrier and keep burning well 
 where crews held the real fire. Skill depends on the weather grid point and on single ember
 draws, so compare ensembles, not single runs.
 
+## Free and held perimeters
+
+Many real fires stop growing after a day or two because crews hold them, but the
+simulation keeps burning. So every replay also splits its scores by phase (PLAN N24):
+
+- A scored perimeter is **held** when its observed area grew less than 5% over the largest
+  earlier one (`replay.HELD_GROWTH`), so the real fire had (nearly) stopped. The first
+  scored perimeter is never held. The rule reads only the observed areas, so it is the same
+  in every run, and `simfire diagnose` uses the same function (`replay.held_flags`).
+- The **free phase** is every perimeter before the first held one. A fire that stalls and
+  then grows again has later free perimeters too, but they aren't in the free phase.
+- The **free-phase Dice** is the median Dice over the free phase (for an ensemble: per
+  perimeter the median over seeds, then the median over the free phase), the same
+  aggregation as the all-perimeter median. A single perimeter, such as the last free one,
+  would rest on one mapping time. The free-phase Dice scores the free-burning prediction
+  (weather, spread, ignition).
+- The **held overshoot** is the simulated area added in held intervals beyond the larger of
+  where the run started the interval and the largest observed area so far, in hectares and
+  as a multiple of the last scored perimeter's area. A run catching up with a fire it
+  trailed adds nothing. The held overshoot measures the missing suppression.
+
+`table()` and the ensemble table mark held perimeters `(held)` and end with a line holding
+both scores. `summary()` (the `--json` output) has them under `phases`, and the `--set` table
+adds three columns: free-phase Dice, the free-phase, free and held perimeter counts, and the
+held overshoot. The all-perimeter numbers are unchanged. `--score-until held`
+(`ReplayConfig.score_until`, opt-in; the default is `end`) stops scoring, and the run, after
+the free phase. The scores up to that point are identical, and the run is shorter. The
+viewer export marks each scored perimeter's `held` flag.
+
+The free phase can be shorter than it looks. A perimeter redrawn soon after the previous one
+with the same area counts as held: Airport 2024's free phase ends at 11.3 h because of a
+second perimeter 0.2 h later, and Lake 2024's ends at 48 h because of a 5 h stall before it
+grew again. All-perimeter Dice can also flatter a slow run. Once the real fire stops, a
+trailing simulation catches up and scores well. Chelan Hills 2026 scores 0.47 on all
+perimeters but 0.01 on its free phase.
+
 ## Held-out set
 
 One fire says little about skill, so `simfire.data.fire_set` names a fixed set of eleven
@@ -90,6 +126,10 @@ see PLAN "N29 findings"):
 
 \* Mountain has no reported point of origin, so it starts from its first perimeter (2.8 h).
 
+This table predates the [free/held split](#free-and-held-perimeters). `--set` now also prints
+free-phase Dice, perimeter counts and held overshoot per fire. For this set (3 seeds, from the
+stored diagnose runs), the split is in [PLAN](../PLAN.md), "N24 findings".
+
 Across the ten fires, the median per-fire Dice is 0.48 (range 0.14–0.73). Without suppression
 the simulation usually overshoots: in 5 of 10 fires it ends more than 1.5× the observed area,
 and in 7 of 10 at least one run reaches the grid edge, which makes its area a lower bound.
@@ -125,9 +165,10 @@ HTTPS_PROXY=http://127.0.0.1:9 uv run simfire diagnose --set fit --seeds 3 \
   wrong.
 - **Timing:** the hour the simulation first covers each observed area, against the
   perimeter's hour.
-- **Held:** intervals where the observed area grew less than 5%, how much the simulation
-  grew in them, and how much of that lies beyond the observed area (overshoot after the
-  real fire stopped, not a trailing run catching up).
+- **Held:** intervals where the observed area grew less than 5% (the replay's
+  [held rule](#free-and-held-perimeters)), how much the simulation grew in them, and how
+  much of that lies beyond the observed area (overshoot after the real fire stopped, not a
+  trailing run catching up). It also reports the free-phase Dice.
 - **Fuel and ignition:** the share of the observed scar on LANDFIRE non-burnable cells
   (agriculture separately), the distance from the reported origin to the cell the replay
   ignited, and the size of the burnable region connected to it.
