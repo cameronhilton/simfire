@@ -163,6 +163,7 @@ _LOGGERS = (
     "httpcore.http11",
     "httpcore.http2",
     "httpcore.proxy",
+    "httpcore.socks",
 )
 
 
@@ -391,9 +392,13 @@ def fetch_days(
                     need[nrt].append(d)
                     chosen[d] = nrt
                 else:
-                    # No source covers this day (e.g. a satellite not yet launched): remember
-                    # it, so an offline run treats it as uncovered instead of uncached.
-                    atomic_write(gap, "no FIRMS source covers this day\n")
+                    # Uncovered. Only a day before both sources' first day (the satellite
+                    # wasn't flying yet) stays uncovered for good: remember those, so an
+                    # offline run calls them uncovered instead of uncached. Days past a
+                    # source's last day or in a gap may be covered later, so no marker.
+                    firsts = [avail[s][0] for s in (sp, nrt) if s in avail]
+                    if firsts and d < min(firsts):
+                        atomic_write(gap, "no FIRMS source covers this day\n")
                     info.uncovered.setdefault(sat, []).append(d.isoformat())
             for source, todo in need.items():
                 if not todo:

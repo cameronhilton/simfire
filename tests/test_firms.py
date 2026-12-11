@@ -327,7 +327,7 @@ def test_timing_metric_on_synthetic_grids():
     first[3, 0], sim[3, 0] = -3.0, 5.0
     first[3, 1], sim[3, 1] = 2.0, 0.0
     t2 = firms.timing(sim, first, until=120.0, horizon=150.0)
-    # Neither is "reached but not detected" either: 5 simulated-only cells minus these two.
+    # Neither is "reached but not detected" either (before the fix, [3, 0] was).
     assert t2["cells_both"] == 10 and t2["cells_sim_only"] == 3
     only = np.zeros_like(first, bool)
     only[0, :] = True
@@ -466,3 +466,21 @@ def test_cells_detected_before_ignition_are_not_sim_only():
     inf = np.inf
     t = firms.timing(np.array([2.0, 4.0, inf]), np.array([-5.0, 3.0, inf]), until=120.0)
     assert t["cells_sim_only"] == 0 and t["cells_both"] == 1
+
+
+def test_days_past_the_last_source_day_are_not_marked(tmp_path):
+    # A day after NRT's last day may be covered later: it's uncovered now, but nothing is
+    # remembered, so an offline run says it isn't cached and a later online run fetches it.
+    def handler(request):
+        if "data_availability" in request.url.path:
+            return httpx.Response(200, text=AVAILABILITY)
+        raise AssertionError(request.url.path)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    day, bbox = dt.date(2025, 7, 10), (-120.0, 47.8, -119.8, 48.0)
+    args = dict(satellites=["snpp"], key=KEY, cache_dir=tmp_path, sleep=lambda s: None)
+    _, online = firms.fetch_days(bbox, day, day, client=client, **args)
+    assert online.uncovered == {"snpp": ["2025-07-10"]}
+    assert not list(tmp_path.rglob("*.uncovered"))
+    with pytest.raises(firms.FirmsError, match="not cached"):
+        firms.fetch_days(bbox, day, day, offline=True, **args)
