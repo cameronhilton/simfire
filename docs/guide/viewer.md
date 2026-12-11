@@ -16,7 +16,7 @@ Click to ignite, drag to cut dozer or hand lines, lay wet lines or drop retardan
 wind with the compass, and use Snapshot/Restore to try a different plan from the same moment. Tick "Compare" to run
 the snapshot forward without your later actions alongside yours: cells your lines saved show green,
 cells that burned only because of your actions show magenta.
-The compass and wind slider set the direction relative to the map grid's north. On LANDFIRE bundles that is
+The compass and the direction slider set the wind direction relative to the map grid's north. On LANDFIRE bundles that is
 within a fraction of a degree of true north; `simfire run --wind-from` takes true north and rotates it.
 The Map panel switches the base layer (fuel, elevation, slope, canopy, live spread rate, fuel
 moisture) and draws arrival-time contours over the burned area.
