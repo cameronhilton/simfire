@@ -327,7 +327,8 @@ def test_timing_metric_on_synthetic_grids():
     first[3, 0], sim[3, 0] = -3.0, 5.0
     first[3, 1], sim[3, 1] = 2.0, 0.0
     t2 = firms.timing(sim, first, until=120.0, horizon=150.0)
-    assert t2["cells_both"] == 10 and t2["cells_sim_only"] == 4
+    # Neither is "reached but not detected" either: 5 simulated-only cells minus these two.
+    assert t2["cells_both"] == 10 and t2["cells_sim_only"] == 3
     only = np.zeros_like(first, bool)
     only[0, :] = True
     assert firms.timing(sim, first, until=120.0, cells=only)["median_h"] == pytest.approx(-2)
@@ -417,5 +418,51 @@ def test_live_area_request(tmp_path):
     assert info.sources == {"snpp": {"2025-07-03": "VIIRS_SNPP_SP"}}
     assert len(det) == 58
     key = firms.resolve_key()
-    for p in tmp_path.rglob("*"):
-        assert key not in p.as_posix() and (p.is_dir() or key not in p.read_text())
+    leaks = [
+        p.name
+        for p in tmp_path.rglob("*")
+        if key in p.as_posix() or (p.is_file() and key in p.read_text())
+    ]
+    assert not leaks, f"the key appears in {len(leaks)} cache files"  # never print the key
+
+
+def test_child_httpcore_loggers_are_redacted(caplog):
+    # httpcore logs response headers (a redirect's Location) from child loggers, which a
+    # filter on "httpcore" alone wouldn't see.
+    caplog.set_level(logging.DEBUG)
+    with firms._redacted_logs(KEY):
+        logging.getLogger("httpcore.http11").debug("Location: /api/area/csv/%s/x", KEY)
+    assert caplog.records and not any(KEY in r.getMessage() for r in caplog.records)
+
+
+def test_redirects_are_errors_not_followed():
+    assert firms._firms_client(5).follow_redirects is False
+
+    def redirect(request):
+        return httpx.Response(302, headers={"Location": str(request.url)}, text="moved")
+
+    client = httpx.Client(transport=httpx.MockTransport(redirect), follow_redirects=False)
+    with pytest.raises(firms.FirmsError, match="HTTP 302") as e:
+        firms._get(client, KEY, "area/csv/{key}/x", what="t", sleep=lambda s: None)
+    _assert_clean(e.value)
+
+
+def test_uncovered_days_stay_uncovered_offline(tmp_path):
+    # A day no source covers is remembered, so an offline run doesn't call it uncached.
+    def handler(request):
+        if "data_availability" in request.url.path:
+            return httpx.Response(200, text=AVAILABILITY)
+        raise AssertionError(request.url.path)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    day, bbox = dt.date(2010, 7, 1), (-120.0, 47.8, -119.8, 48.0)
+    args = dict(satellites=["snpp"], key=KEY, cache_dir=tmp_path, sleep=lambda s: None)
+    _, online = firms.fetch_days(bbox, day, day, client=client, **args)
+    _, offline = firms.fetch_days(bbox, day, day, offline=True, **args)
+    assert online.uncovered == offline.uncovered == {"snpp": ["2010-07-01"]}
+
+
+def test_cells_detected_before_ignition_are_not_sim_only():
+    inf = np.inf
+    t = firms.timing(np.array([2.0, 4.0, inf]), np.array([-5.0, 3.0, inf]), until=120.0)
+    assert t["cells_sim_only"] == 0 and t["cells_both"] == 1

@@ -146,7 +146,9 @@ The source files cite the exact equations they implement. The main works are:
   NASA VIIRS Land Science Team) is described in Schroeder, W., Oliva, P., Giglio, L. and
   Csiszar, I. A. (2014). *The New VIIRS 375 m active fire detection data product: Algorithm
   description and initial assessment.* Remote Sensing of Environment 143: 85–96,
-  doi:10.1016/j.rse.2013.12.008. NASA data are openly shared without restriction. The client
+  doi:10.1016/j.rse.2013.12.008. NASA data are openly shared without restriction. (This wording, and the product DOIs FIRMS
+  asks users to cite, are still to be confirmed against the FIRMS citation page before
+  anything is published.) The client
   (`python/simfire/data/firms.py`) caches detections locally; the repository holds only a
   small recorded test fixture (`tests/data/firms_apple_acres_2025/`).
 

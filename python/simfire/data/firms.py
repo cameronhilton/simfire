@@ -154,7 +154,24 @@ class _RedactFilter(logging.Filter):
 
 
 _LOG_FILTER = _RedactFilter()
-_LOGGERS = ("httpx", "httpcore")
+# A logger's filter doesn't see records from its child loggers, and httpcore logs from
+# children (``httpcore.http11`` logs response headers, a redirect's Location among them).
+_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "httpcore.connection",
+    "httpcore.http11",
+    "httpcore.http2",
+    "httpcore.proxy",
+)
+
+
+def _firms_client(timeout: float):
+    """An HTTP client that doesn't follow redirects: a redirect's Location would carry the
+    key into logs and messages, so FIRMS answering with one is an error here."""
+    client = http_client(timeout=timeout)
+    client.follow_redirects = False
+    return client
 
 
 class _redacted_logs:
@@ -239,7 +256,7 @@ def availability(
             }
     key = resolve_key(key)
     own = client is None
-    client = client or http_client(timeout=60)
+    client = client or _firms_client(60)
     try:
         text = _get(client, key, "data_availability/csv/{key}/all", what="data availability")
     finally:
@@ -351,6 +368,10 @@ def fetch_days(
                 if sp_path.exists():
                     chosen[d] = sp
                     continue
+                gap = sp_path.with_suffix(".uncovered")
+                if gap.exists():
+                    info.uncovered.setdefault(sat, []).append(d.isoformat())
+                    continue
                 if offline:
                     if nrt_path.exists():
                         chosen[d] = nrt
@@ -370,13 +391,16 @@ def fetch_days(
                     need[nrt].append(d)
                     chosen[d] = nrt
                 else:
+                    # No source covers this day (e.g. a satellite not yet launched): remember
+                    # it, so an offline run treats it as uncovered instead of uncached.
+                    atomic_write(gap, "no FIRMS source covers this day\n")
                     info.uncovered.setdefault(sat, []).append(d.isoformat())
             for source, todo in need.items():
                 if not todo:
                     continue
                 k = resolve_key(key)
                 if client is None:
-                    client, own = http_client(timeout=120), True
+                    client, own = _firms_client(120), True
                 last = avail[source][1]
                 for run in _runs(todo, MAX_DAY_RANGE):
                     say(f"FIRMS {source} {run[0]}..{run[-1]} ({len(run)} d)")
@@ -742,7 +766,8 @@ def timing(
     seeded = sim_hours <= 0
     det = (first > 0) & (first <= until) & ~seeded
     sim = ~seeded & (sim_hours <= horizon)
-    sim_early = ~seeded & (sim_hours <= until)
+    # A cell detected at or before time 0 isn't "reached but not detected".
+    sim_early = ~seeded & (sim_hours <= until) & ~(first <= 0)
     if cells is not None:
         det, sim, sim_early = det & cells, sim & cells, sim_early & cells
     both = det & sim

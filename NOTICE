@@ -52,5 +52,7 @@ Third-party material
   Management System (FIRMS, https://firms.modaps.eosdis.nasa.gov/), part of
   NASA's LANCE and ESDIS; VIIRS 375 m active fire product (Suomi NPP,
   NOAA-20, NOAA-21). NASA data, openly shared without restriction.
+  (Wording to confirm against the FIRMS citation page, with the product
+  DOIs, before publishing.)
 
 ACKNOWLEDGMENTS.md lists the scientific work the models implement.
