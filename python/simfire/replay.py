@@ -718,13 +718,85 @@ def _web_parts(fire, scenario, wx, config, *, progress):
     return block, masks, spin["dead"]
 
 
-def export_web(fire, scenario, wx, directory, config: ReplayConfig | None = None, *, progress=None):
+#: Encodings of ``<name>.spinup.bin`` (the ``spinup.encoding`` field); both are lossless.
+SPINUP_ENCODINGS = ("float32-le", "float32-palette")
+
+
+def _byte_planes(values: np.ndarray) -> bytes:
+    """uint32 values as 4 byte planes: every value's lowest byte, then the next, and so on."""
+    v = np.ascontiguousarray(values, dtype="<u4").view(np.uint8).reshape(-1, 4)
+    return np.ascontiguousarray(v.T).tobytes()
+
+
+def _from_byte_planes(data: bytes, n: int) -> np.ndarray:
+    return np.frombuffer(data, np.uint8, 4 * n).reshape(4, n).T.copy().view("<u4").ravel()
+
+
+def encode_spinup(dead: np.ndarray, encoding: str = "float32-le") -> tuple[bytes, dict[str, Any]]:
+    """The bytes of ``<name>.spinup.bin`` for the per-cell dead fuel moisture ``dead``
+    (shape (cells, 3): 1-h, 10-h, 100-h), and fields to add to the ``spinup`` block.
+
+    ``float32-le``: each cell's three values as little-endian float32, row-major.
+
+    ``float32-palette`` (smaller once compressed; the scenario gallery uses it): cells
+    share few distinct triples (about one per five cells), so the file holds the ``palette``
+    distinct triples, sorted, then each cell's index into them. The palette is stored one
+    moisture class at a time: the float32 bit patterns as uint32, each minus the previous
+    one (mod 2**32, the first minus 0), split into 4 byte planes (all the lowest bytes,
+    then the next ...). Then the cell indices as uint32, in 4 byte planes the same way
+    (no differencing). 12 bytes per palette entry plus 4 per cell; decodes bit for bit.
+    """
+    dead = np.ascontiguousarray(dead, dtype="<f4").reshape(-1, 3)
+    if encoding == "float32-le":
+        return dead.tobytes(), {}
+    if encoding != "float32-palette":
+        raise ValueError(f"unknown spinup encoding {encoding!r}; have {SPINUP_ENCODINGS}")
+    bits = dead.view("<u4")
+    palette, index = np.unique(bits, axis=0, return_inverse=True)
+    parts = [
+        _byte_planes(np.diff(col.astype(np.int64), prepend=0) & 0xFFFFFFFF) for col in palette.T
+    ]
+    parts.append(_byte_planes(index.ravel()))
+    return b"".join(parts), {"palette": len(palette)}
+
+
+def decode_spinup(data: bytes, spinup: dict[str, Any]) -> np.ndarray:
+    """Inverse of :func:`encode_spinup`: shape (cells, 3) float32 from a ``spinup`` block."""
+    cells, encoding = spinup["cells"], spinup["encoding"]
+    if encoding == "float32-le":
+        return np.frombuffer(data, "<f4").reshape(cells, 3).copy()
+    if encoding != "float32-palette":
+        raise ValueError(f"unknown spinup encoding {encoding!r}")
+    n = spinup["palette"]
+    if len(data) != 12 * n + 4 * cells:
+        raise ValueError("spinup data doesn't match its palette and cell count")
+    cols = [
+        np.cumsum(_from_byte_planes(data[4 * n * k :], n).astype(np.uint64)) & 0xFFFFFFFF
+        for k in range(3)
+    ]
+    palette = np.stack(cols, axis=1).astype("<u4").view("<f4")
+    index = _from_byte_planes(data[12 * n :], cells)
+    if cells and index.max() >= n:
+        raise ValueError("spinup index outside the palette")
+    return palette[index]
+
+
+def export_web(
+    fire,
+    scenario,
+    wx,
+    directory,
+    config: ReplayConfig | None = None,
+    *,
+    progress=None,
+    spinup_encoding: str = "float32-le",
+):
     """Write ``scenario`` for the browser viewer with a ``replay`` block (:func:`web_block`),
     the rasterized perimeters in ``<name>.replay.bin`` (one bit per cell, row-major, least
     significant bit first: ``numpy.packbits(..., bitorder="little")``, each perimeter padded
     to whole bytes) and the dead fuel moisture at ignition in ``<name>.spinup.bin``
-    (little-endian float32, the engine's own precision, so the viewer resumes exactly).
-    Returns the path of ``<name>.json``."""
+    (float32, the engine's own precision, so the viewer resumes exactly; laid out as
+    ``spinup_encoding`` says, see :func:`encode_spinup`). Returns the path of ``<name>.json``."""
     from pathlib import Path
 
     block, masks, dead = _web_parts(fire, scenario, wx, config, progress=progress)
@@ -734,7 +806,9 @@ def export_web(fire, scenario, wx, directory, config: ReplayConfig | None = None
     name = f"{scenario.name}.replay.bin"
     (d / name).write_bytes(b"".join(packed))
     spin_name = f"{scenario.name}.spinup.bin"
-    (d / spin_name).write_bytes(np.ascontiguousarray(dead, dtype="<f4").tobytes())
+    spin_bytes, spin_fields = encode_spinup(dead, spinup_encoding)
+    (d / spin_name).write_bytes(spin_bytes)
+    block["spinup"].update(encoding=spinup_encoding, **spin_fields)
     block["spinup"]["file"] = spin_name
     block["masks"] = {
         "file": name,
