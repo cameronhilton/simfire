@@ -324,6 +324,13 @@ pub struct SimConfig {
     pub clock: Clock,
     /// Minutes between moisture model updates.
     pub moisture_step: f64,
+    /// Multiplier on the surface head fire rate of spread, indexed by fuel model number
+    /// (FARSITE's rate-of-spread adjustment factors): applied after the Rothermel model, to
+    /// the spread rate it gives, like a wet line's factor, so fireline intensity and flame
+    /// length follow the adjusted rate. Crown fire rates are not scaled. Each value must be
+    /// finite and > 0; 1.0 everywhere (the default) is the plain model. A calibration knob
+    /// (`simfire.calibrate`), not a physical parameter.
+    pub ros_adjustment: [f64; 256],
 }
 
 impl Default for SimConfig {
@@ -354,6 +361,7 @@ impl Default for SimConfig {
             moisture_model: false,
             clock: Clock::default(),
             moisture_step: 60.0,
+            ros_adjustment: [1.0; 256],
         }
     }
 }
@@ -644,6 +652,13 @@ impl Simulation {
         let n = land.len();
         if let Err(e) = weather.validate(n) {
             panic!("Simulation::new: {e}");
+        }
+        if let Some(f) = config
+            .ros_adjustment
+            .iter()
+            .find(|f| !(f.is_finite() && **f > 0.0))
+        {
+            panic!("Simulation::new: ros_adjustment values must be finite and > 0, got {f}");
         }
         let cat = catalog();
         let waf = (0..n)
@@ -1212,7 +1227,7 @@ impl Simulation {
             land.upslope[i] as f64,
             self.config.wind_limit,
         );
-        let factor = self.treatment_factor(i);
+        let factor = self.treatment_factor(i) * self.config.ros_adjustment[land.fuel[i] as usize];
         let mut cell = CellSpread {
             ros: (s.ros_head * M_PER_FT * factor) as f32,
             heading: s.heading as f32,

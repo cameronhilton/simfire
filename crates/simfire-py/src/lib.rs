@@ -475,7 +475,7 @@ struct PySimulation(Simulation);
 #[pymethods]
 impl PySimulation {
     #[new]
-    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, precipitation=0.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, wetline_duration=f64::INFINITY, retardant_duration=f64::INFINITY, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0, spot_terrain=false, spot_terrain_half_length=1000.0, torching_tree_spotting=false, torching_species="ponderosa_pine", torching_dbh=0.3, torching_trees=5))]
+    #[pyo3(signature = (landscape, *, wind_speed=0.0, wind_from=0.0, moisture=None, air_temperature=25.0, relative_humidity=20.0, cloud_cover=0.0, diurnal=None, foliar_moisture=1.0, precipitation=0.0, wind_grid=None, wind_limit=false, wetline_factor=0.25, retardant_factor=0.1, wetline_duration=f64::INFINITY, retardant_duration=f64::INFINITY, handline_width=1.0, dozer_width=4.0, road_width=8.0, breach_factor=1.5, crown_fire=true, spotting=true, seed=0, ember_rate=0.005, ember_spread_deg=10.0, spot_delay=5.0, acceleration=0.115, moisture_model=false, latitude=37.0, day_of_year=196.0, start_hour=13.0, moisture_step=60.0, spot_terrain=false, spot_terrain_half_length=1000.0, torching_tree_spotting=false, torching_species="ponderosa_pine", torching_dbh=0.3, torching_trees=5, ros_adjustment=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         landscape: &PyLandscape,
@@ -516,6 +516,7 @@ impl PySimulation {
         torching_species: &str,
         torching_dbh: f64,
         torching_trees: u32,
+        ros_adjustment: Option<std::collections::BTreeMap<u8, f64>>,
     ) -> PyResult<Self> {
         if !(moisture_step.is_finite() && moisture_step >= 1.0) {
             return Err(PyValueError::new_err("moisture_step must be >= 1 minute"));
@@ -534,6 +535,15 @@ impl PySimulation {
                 "unknown torching_species {torching_species:?}; expected one of {names:?}"
             ))
         })?;
+        let mut adjustment = [1.0; 256];
+        for (fuel, f) in ros_adjustment.unwrap_or_default() {
+            if !(f.is_finite() && f > 0.0) {
+                return Err(PyValueError::new_err(format!(
+                    "ros_adjustment[{fuel}] must be finite and > 0, got {f}"
+                )));
+            }
+            adjustment[fuel as usize] = f;
+        }
         let weather = make_weather(
             &landscape.0,
             wind_speed,
@@ -579,6 +589,7 @@ impl PySimulation {
             torching_species,
             torching_dbh,
             torching_trees,
+            ros_adjustment: adjustment,
         };
         Ok(Self(Simulation::new(landscape.0.clone(), weather, config)))
     }
