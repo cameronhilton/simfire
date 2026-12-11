@@ -54,6 +54,8 @@ def test_export_layout_and_backward_compatible_fields(exported):
     assert block["format"] == replay.WEB_FORMAT
     assert block["fire"]["irwin_id"] == fire.irwin_id
     assert meta["ignition"] == block["ignition_cell"]
+    # The weather model is recorded with the config and the source.
+    assert block["config"]["weather_model"] == block["weather"]["source"]["model"] == "era5"
     index = json.loads((out / "index.json").read_text())
     assert index == [{"name": "post-2024", "width": w, "height": h, "replay": True}]
 

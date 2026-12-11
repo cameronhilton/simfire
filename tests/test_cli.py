@@ -22,6 +22,7 @@ def usage_error(argv: list[str], capsys) -> str:
         (["export-web", "--scenario", "x", "--year", "2021"], "--year"),
         (["export-web", "--scenario", "x", "--name", "n"], "--name"),
         (["export-web", "--replay", "x", "--ignite", "1,2"], "--ignite"),
+        (["export-web", "--scenario", "x", "--weather-model", "hrrr"], "--weather-model"),
         (["replay", "--only", "a"], "--only"),
         (["replay", "--set", "holdout", "--fire", "Dixie"], "--fire"),
         (["replay", "--set", "holdout", "--start", "perimeter"], "--start"),

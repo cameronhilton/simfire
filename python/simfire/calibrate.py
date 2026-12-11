@@ -70,12 +70,13 @@ def _say(msg: str) -> None:
 
 # ---- one replay, in a worker process ----------------------------------------------------
 
-_LOADED: dict[str, Any] = {}
+_LOADED: dict[tuple[str, str], Any] = {}
 
 
-def _load(key: str, set_name: str):
-    """(set entry, fire record, scenario, weather) for one fire, cached per process."""
-    if key not in _LOADED:
+def _load(key: str, set_name: str, weather_model: str = "era5"):
+    """(set entry, fire record, scenario, weather) for one fire, cached per process. The
+    weather is from ``weather_model`` (``ReplayConfig.weather_model``)."""
+    if (key, weather_model) not in _LOADED:
         from simfire import replay
         from simfire.data import fire_set, fires, landfire
         from simfire.scenario import Scenario
@@ -83,9 +84,10 @@ def _load(key: str, set_name: str):
         f = next(e for e in fire_set.get(set_name) if e.key == key)
         rec = fires.fetch(f.irwin_id)
         scn = Scenario.from_landfire(f.bbox, name=f.key, layers=landfire.prefire_layers(f.year))
-        wx = replay.fetch_weather(rec, _config(f, {}, 0))
-        _LOADED[key] = (f, rec, scn, wx)
-    return _LOADED[key]
+        cfg = dataclasses.replace(_config(f, {}, 0), weather_model=weather_model)
+        wx = replay.fetch_weather(rec, cfg)
+        _LOADED[key, weather_model] = (f, rec, scn, wx)
+    return _LOADED[key, weather_model]
 
 
 def _config(f, knobs: dict[str, float], seed: int):

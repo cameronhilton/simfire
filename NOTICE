@@ -40,7 +40,9 @@ Third-party material
   three sources below.
 * Weather data in tests/data/, in replay bundles and in web/gallery/: Open-Meteo.com
   (https://open-meteo.com/), licensed CC BY 4.0, derived from Copernicus
-  ERA5 and ECMWF IFS data.
+  ERA5 and ECMWF IFS data, and (tests/data/open_meteo_hrrr_*.json, and
+  replays run with the optional HRRR weather model) from NOAA NCEP's
+  High-Resolution Rapid Refresh (HRRR), a U.S. Government work.
 * Fuels, canopy and terrain: LANDFIRE (U.S. Department of the Interior,
   Geological Survey, and U.S. Department of Agriculture), public domain.
 * Fire perimeters: National Interagency Fire Center (NIFC) Wildland Fire

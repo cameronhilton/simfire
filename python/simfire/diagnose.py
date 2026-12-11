@@ -35,7 +35,9 @@ is advanced up to :data:`EXTEND_HOURS` past the last scored perimeter (within th
 record) only to time when it reaches an observed area it hadn't yet reached.
 
 Run it on a fire set from cached data (``simfire diagnose --set fit``; see
-``docs/guide/replay.md``). Nothing here changes the replay or fits anything.
+``docs/guide/replay.md``). Nothing here changes the replay or fits anything. The weather
+source and wind model (``--weather-model``, ``--wind-model``) are the replay's own options,
+so a set can be compared under each.
 """
 
 from __future__ import annotations
@@ -469,17 +471,24 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
 # ---- fire sets ---------------------------------------------------------------------------
 
 
-def _run_one(task: tuple[str, str, int, float, str | None]) -> dict[str, Any]:
+#: The replay options :func:`run_set` passes through, and their defaults.
+OPTIONS = {
+    "weather_model": "era5",
+    "wind_model": "uniform",
+    "wind_mesh": 120.0,
+    "ignition": "nearest",
+}
+
+
+def _run_one(task: tuple[str, str, int, float, dict[str, Any]]) -> dict[str, Any]:
     """Replay one fire of a set with one ember seed and diagnose it (in a worker process)."""
-    set_name, key, seed, max_hours, ignition = task
+    set_name, key, seed, max_hours, options = task
     import dataclasses
 
     from simfire import calibrate, replay
 
-    f, rec, scn, wx = calibrate._load(key, set_name)
-    cfg = dataclasses.replace(calibrate._config(f, {}, seed), max_hours=max_hours)
-    if ignition is not None:
-        cfg = dataclasses.replace(cfg, ignition=ignition)
+    f, rec, scn, wx = calibrate._load(key, set_name, options["weather_model"])
+    cfg = dataclasses.replace(calibrate._config(f, {}, seed), max_hours=max_hours, **options)
     res = replay.run(rec, scn, wx, cfg)
     out = diagnose_run(rec, scn, wx, res)
     out["grid"] = list(scn.landscape.shape)
@@ -571,11 +580,15 @@ def run_set(
     seeds: int = 3,
     max_hours: float | None = None,
     workers: int = 1,
-    ignition: str | None = None,
     progress=None,
+    weather_model: str = "era5",
+    wind_model: str = "uniform",
+    wind_mesh: float = 120.0,
+    ignition: str = "nearest",
 ) -> dict[str, dict[str, Any]]:
     """Diagnose every scored fire of a set (or ``keys``) over ember seeds ``0 .. seeds-1``,
-    with the replay's default ignition rule or ``ignition`` (``ReplayConfig.ignition``).
+    with the replay's ``weather_model``, ``wind_model``, ``wind_mesh`` and ``ignition``
+    (:class:`simfire.replay.ReplayConfig`).
 
     Reads fires, LANDFIRE and weather through the cache like :mod:`simfire.calibrate`. A fire
     whose data can't be loaded is reported with an ``error`` and skipped."""
@@ -584,6 +597,12 @@ def run_set(
 
     say = progress or (lambda msg: None)
     hours = max_hours or fire_set.SET_MAX_HOURS
+    options = {
+        "weather_model": weather_model,
+        "wind_model": wind_model,
+        "wind_mesh": wind_mesh,
+        "ignition": ignition,
+    }
     entries = [f for f in fire_set.get(set_name) if f.scored]
     if keys:
         unknown = sorted(set(keys) - {f.key for f in entries})
@@ -595,13 +614,14 @@ def run_set(
         futures = {}
         for f in entries:
             try:
-                calibrate._load(f.key, set_name)  # fail early, in this process, if not cached
+                # Fail early, in this process, if not cached.
+                calibrate._load(f.key, set_name, weather_model)
             except Exception as e:  # noqa: BLE001 (report and skip a fire without data)
                 out[f.key] = {"error": f"no cached data ({type(e).__name__}: {e})"[:300]}
                 say(f"{f.key}: skipped, {out[f.key]['error']}")
                 continue
             futures[f.key] = [
-                pool.submit(_run_one, (set_name, f.key, s, hours, ignition)) for s in range(seeds)
+                pool.submit(_run_one, (set_name, f.key, s, hours, options)) for s in range(seeds)
             ]
         for key, fs in futures.items():
             t0 = time.perf_counter()
@@ -613,9 +633,17 @@ def run_set(
     return {k: out[k] for k in [f.key for f in entries] if k in out}
 
 
-def markdown(set_name: str, fires: dict[str, dict[str, Any]], seeds: int) -> str:
+def markdown(
+    set_name: str, fires: dict[str, dict[str, Any]], seeds: int, options: dict | None = None
+) -> str:
+    opts = {**OPTIONS, **(options or {})}
+    cond = (
+        f"{opts['weather_model']} weather, {opts['wind_model']} wind, {opts['ignition']} ignition"
+    )
+    if opts["wind_model"] == "terrain":
+        cond += f" ({opts['wind_mesh']:g} m mesh)"
     parts = [
-        f"## {set_name} set: error breakdown, {seeds} seeds, untuned\n",
+        f"## {set_name} set: error breakdown, {seeds} seeds, {cond}, untuned\n",
         "Directions are degrees clockwise from true north; errors are simulated minus observed. "
         "Timing is the hour the simulation first covers the observed area minus the perimeter "
         "hour (negative: early). Medians over seeds.\n",
@@ -644,7 +672,28 @@ def add_arguments(ap) -> None:
     ap.add_argument(
         "--ignition",
         choices=["region", "nearest"],
-        help="ignition rule for origin starts (default: the replay's, ReplayConfig.ignition)",
+        default=OPTIONS["ignition"],
+        help="ignition rule for origin starts (as simfire replay --ignition)",
+    )
+    from simfire.data.weather import MODELS
+
+    ap.add_argument(
+        "--weather-model",
+        choices=sorted(MODELS),
+        default=OPTIONS["weather_model"],
+        help="hourly weather source (as simfire replay --weather-model)",
+    )
+    ap.add_argument(
+        "--wind-model",
+        choices=["uniform", "terrain"],
+        default=OPTIONS["wind_model"],
+        help="as simfire replay --wind-model",
+    )
+    ap.add_argument(
+        "--wind-mesh",
+        type=float,
+        default=OPTIONS["wind_mesh"],
+        help="terrain wind mesh spacing, m (with --wind-model terrain)",
     )
     ap.add_argument("--json", help="write every number here")
     ap.add_argument("--md", help="write the markdown report here")
@@ -656,7 +705,10 @@ def run(args) -> int:
 
     if args.seeds < 1 or args.workers < 1:
         raise SystemExit("--seeds and --workers must be >= 1")
+    if args.wind_model != "terrain" and args.wind_mesh != OPTIONS["wind_mesh"]:
+        raise SystemExit("--wind-mesh sets the terrain wind mesh (--wind-model terrain)")
     keys = args.only.split(",") if args.only else None
+    options = {k: getattr(args, k) for k in OPTIONS}
     t0 = time.perf_counter()
     fires = run_set(
         args.set,
@@ -664,10 +716,10 @@ def run(args) -> int:
         seeds=args.seeds,
         max_hours=args.max_hours,
         workers=args.workers,
-        ignition=args.ignition,
         progress=say,
+        **options,
     )
-    md = markdown(args.set, fires, args.seeds)
+    md = markdown(args.set, fires, args.seeds, options)
     print(md)
     say(f"done in {time.perf_counter() - t0:.0f} s")
     if args.md:
@@ -675,7 +727,7 @@ def run(args) -> int:
         Path(args.md).write_text(md + "\n")
     if args.json:
         Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-        report = {"set": args.set, "seeds": args.seeds, "fires": fires}
+        report = {"set": args.set, "seeds": args.seeds, **options, "fires": fires}
         Path(args.json).write_text(json.dumps(report, indent=1))
     return 0
 

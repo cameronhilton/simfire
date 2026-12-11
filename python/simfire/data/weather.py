@@ -1,10 +1,19 @@
-"""Hourly historical weather from the Open-Meteo archive API (no key, no account).
+"""Hourly historical weather from Open-Meteo (no key, no account), from one of two models.
 
-Open-Meteo's ``/v1/archive`` endpoint serves reanalysis (ERA5 at ~25 km and ERA5-Land at
-~9 km, blended with ECMWF IFS at ~9 km from 2017 on) for any point and date range. Values
-are for the model grid cell nearest the requested point, not a station, so terrain-driven
-local winds (gap winds, slope flows) are smoothed out. The data are licensed CC BY 4.0
-(credit "Weather data by Open-Meteo.com"); the free API is for non-commercial use.
+``"era5"`` (the default): Open-Meteo's ``/v1/archive`` endpoint serves reanalysis (ERA5 at
+~25 km and ERA5-Land at ~9 km, blended with ECMWF IFS at ~9 km from 2017 on) for any point
+and date range.
+
+``"hrrr"``: Open-Meteo's Historical Forecast API serves NOAA NCEP's HRRR (3 km, hourly,
+contiguous US only) for past dates, stitched from the first hours of each hourly run. Its
+archive starts 2018-01-01; earlier hours, and points outside HRRR's domain, come back empty
+and are refused (see :func:`fetch`), never filled in from another model.
+
+Values are for the model grid cell nearest the requested point, not a station, so
+terrain-driven local winds (gap winds, slope flows) are smoothed out, less so at HRRR's
+3 km. Open-Meteo's API data are licensed CC BY 4.0 (credit "Weather data by
+Open-Meteo.com") whichever the model, and the free API is for non-commercial use. HRRR
+itself is NOAA data (a U.S. Government work; https://www.weather.gov/disclaimer).
 
 Wind is reported at 10 m. SimFire takes the 20-ft (6.1 m) open wind, the reference height
 of US fire behavior models, so speeds are divided by 1.15, the standard 10 m to 20 ft
@@ -33,6 +42,7 @@ import numpy as np
 from simfire.data import cache_root, http_client
 
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+HISTORICAL_FORECAST_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 HOURLY = (
     "temperature_2m",
     "relative_humidity_2m",
@@ -42,8 +52,41 @@ HOURLY = (
     "precipitation",
 )
 
-#: Ratio of the 20-ft (6.1 m) open wind to the 10 m wind.
+#: Ratio of the 20-ft (6.1 m) open wind to the 10 m wind (the same for every model: each
+#: reports wind at 10 m).
 WIND_20FT_PER_10M = 1 / 1.15
+
+
+@dataclass(frozen=True)
+class WeatherModel:
+    """One weather source: the Open-Meteo endpoint and its ``models`` parameter (None: the
+    endpoint's default), and the provider text recorded in :attr:`HourlyWeather.source`."""
+
+    url: str
+    models: str | None
+    provider: str
+    #: First UTC day the source has data for (None: no known limit).
+    first_day: dt.date | None = None
+
+
+#: Weather sources by name (``ReplayConfig.weather_model``, ``--weather-model``).
+MODELS = {
+    "era5": WeatherModel(
+        ARCHIVE_URL, None, "Open-Meteo archive (ERA5/ERA5-Land/IFS reanalysis), CC BY 4.0"
+    ),
+    "hrrr": WeatherModel(
+        HISTORICAL_FORECAST_URL,
+        "gfs_hrrr",
+        "Open-Meteo Historical Forecast API (NOAA NCEP HRRR, 3 km), CC BY 4.0",
+        dt.date(2018, 1, 1),
+    ),
+}
+
+
+def _model(name: str) -> WeatherModel:
+    if name not in MODELS:
+        raise ValueError(f"weather model must be one of {sorted(MODELS)}, got {name!r}")
+    return MODELS[name]
 
 
 def default_cache_dir() -> Path:
@@ -85,8 +128,16 @@ class HourlyWeather:
         rate[:-1] = self.precipitation[1:]
         return rate
 
+    @property
+    def model(self) -> str:
+        """The weather model's name (a key of :data:`MODELS`)."""
+        return self.source.get("model", "era5")
+
     @classmethod
-    def from_open_meteo(cls, data: dict[str, Any]) -> HourlyWeather:
+    def from_open_meteo(cls, data: dict[str, Any], model: str = "era5") -> HourlyWeather:
+        """Parse an Open-Meteo response from ``model`` (a key of :data:`MODELS`; a bundle's
+        ``weather.json`` is an ``"era5"`` archive response). A gap in any column raises."""
+        source = _model(model)
         h = data["hourly"]
         # Times are local to the response's timezone; shift them to UTC.
         offset = dt.timedelta(seconds=data.get("utc_offset_seconds") or 0)
@@ -115,17 +166,28 @@ class HourlyWeather:
             col("cloud_cover"),
             col("precipitation") * _PRECIP_UNITS[punit],
             {
-                "provider": "Open-Meteo archive (ERA5/ERA5-Land/IFS reanalysis), CC BY 4.0",
+                "provider": source.provider,
+                "model": model,
                 "grid_latitude": data.get("latitude"),
                 "grid_longitude": data.get("longitude"),
                 "grid_elevation": data.get("elevation"),
             },
         )
-        missing = [
-            name for name, a in zip(HOURLY, out._columns(), strict=True) if not np.isfinite(a).all()
-        ]
+        gaps = {name: ~np.isfinite(a) for name, a in zip(HOURLY, out._columns(), strict=True)}
+        missing = [name for name, bad in gaps.items() if bad.any()]
         if missing:
-            raise ValueError(f"Open-Meteo returned gaps in {missing}")
+            bad = np.flatnonzero(np.any([gaps[n] for n in missing], axis=0))
+            hint = ""
+            if source.first_day:
+                hint = (
+                    f"; {model} covers {source.first_day} on, and only its own domain: "
+                    "use weather model 'era5' for this fire"
+                )
+            raise ValueError(
+                f"Open-Meteo {model} returned gaps in {missing}: {len(bad)} of {len(times)} "
+                f"hours, {times[bad[0]]:%Y-%m-%d %H:%M} to {times[bad[-1]]:%Y-%m-%d %H:%M} "
+                f"UTC{hint}"
+            )
         return out
 
     def _columns(self):
@@ -139,15 +201,11 @@ class HourlyWeather:
         )
 
 
-def fetch_json(
-    lat: float,
-    lon: float,
-    start: dt.date,
-    end: dt.date,
-    *,
-    cache_dir: str | Path | None = None,
-) -> dict[str, Any]:
-    """The raw (cached) Open-Meteo response for :func:`fetch`."""
+def request_params(
+    lat: float, lon: float, start: dt.date, end: dt.date, model: str = "era5"
+) -> tuple[str, dict[str, str]]:
+    """(URL, query parameters) of the Open-Meteo request for ``model``."""
+    source = _model(model)
     params = {
         "latitude": f"{lat:.4f}",
         "longitude": f"{lon:.4f}",
@@ -158,19 +216,58 @@ def fetch_json(
         "precipitation_unit": "mm",
         "timezone": "GMT",
     }
-    cache = Path(cache_dir) if cache_dir else default_cache_dir()
-    key = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:16]
-    path = cache / f"{key}.json"
+    if source.models:
+        params["models"] = source.models
+    return source.url, params
+
+
+def cache_path(
+    lat: float,
+    lon: float,
+    start: dt.date,
+    end: dt.date,
+    model: str = "era5",
+    *,
+    cache_dir: str | Path | None = None,
+) -> Path:
+    """Where :func:`fetch_json` caches a response. The key hashes the query parameters (and,
+    for any endpoint but the archive, the URL), so each model has its own entries and ERA5's
+    keys are the ones cached before models were added."""
+    url, params = request_params(lat, lon, start, end, model)
+    keyed = params if url == ARCHIVE_URL else {**params, "url": url}
+    key = hashlib.sha256(json.dumps(keyed, sort_keys=True).encode()).hexdigest()[:16]
+    return (Path(cache_dir) if cache_dir else default_cache_dir()) / f"{key}.json"
+
+
+def fetch_json(
+    lat: float,
+    lon: float,
+    start: dt.date,
+    end: dt.date,
+    *,
+    model: str = "era5",
+    cache_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """The raw (cached) Open-Meteo response for :func:`fetch`. A response with gaps is
+    refused before it is cached."""
+    url, params = request_params(lat, lon, start, end, model)
+    path = cache_path(lat, lon, start, end, model, cache_dir=cache_dir)
     if path.exists():
         return json.loads(path.read_text())
+    first_day = _model(model).first_day
+    if first_day and start < first_day:
+        raise ValueError(
+            f"{model} weather starts {first_day}; this request starts {start} "
+            "(use weather model 'era5' for this fire)"
+        )
     with http_client(timeout=120) as c:
-        r = c.get(ARCHIVE_URL, params=params)
+        r = c.get(url, params=params)
         r.raise_for_status()
         data = r.json()
     if data.get("error"):
         raise RuntimeError(f"Open-Meteo: {data.get('reason')}")
-    HourlyWeather.from_open_meteo(data)  # validate before caching
-    cache.mkdir(parents=True, exist_ok=True)
+    HourlyWeather.from_open_meteo(data, model)  # validate before caching
+    path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(".part")
     part.write_text(json.dumps(data))
     part.replace(path)  # atomic: an interrupted write never leaves a truncated cache file
@@ -183,10 +280,14 @@ def fetch(
     start: dt.date,
     end: dt.date,
     *,
+    model: str = "era5",
     cache_dir: str | Path | None = None,
 ) -> HourlyWeather:
-    """Hourly weather at (lat, lon) for the UTC days ``start`` through ``end`` inclusive."""
-    return HourlyWeather.from_open_meteo(fetch_json(lat, lon, start, end, cache_dir=cache_dir))
+    """Hourly weather at (lat, lon) for the UTC days ``start`` through ``end`` inclusive,
+    from ``model`` (a key of :data:`MODELS`). Models are never mixed: if ``model`` lacks any
+    hour or variable of the request, this raises rather than fall back to another."""
+    data = fetch_json(lat, lon, start, end, model=model, cache_dir=cache_dir)
+    return HourlyWeather.from_open_meteo(data, model)
 
 
 def hourly_values(

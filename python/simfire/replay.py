@@ -102,6 +102,11 @@ class ReplayConfig:
     wind_model: str = "uniform"
     #: Horizontal mesh spacing (m) of the terrain wind solver.
     wind_mesh: float = 120.0
+    #: Hourly weather source (:data:`simfire.data.weather.MODELS`): "era5", the Open-Meteo
+    #: reanalysis archive, or "hrrr", NOAA's 3 km HRRR through Open-Meteo's Historical
+    #: Forecast API (2018 on, contiguous US). :func:`fetch_weather` reads it, and
+    #: :func:`run` checks the weather it is given came from it.
+    weather_model: str = "era5"
 
 
 @dataclass(frozen=True)
@@ -239,10 +244,12 @@ def weather_request(fire, config: ReplayConfig | None = None):
 
 
 def fetch_weather(fire, config: ReplayConfig | None = None, *, cache_dir=None):
-    """Hourly weather for a replay (:func:`weather_request`), cached."""
+    """Hourly weather for a replay (:func:`weather_request`) from the config's
+    ``weather_model``, cached."""
     from simfire.data import weather
 
-    return weather.fetch(*weather_request(fire, config), cache_dir=cache_dir)
+    model = (config or ReplayConfig()).weather_model
+    return weather.fetch(*weather_request(fire, config), model=model, cache_dir=cache_dir)
 
 
 def _solar_hour(t: dt.datetime, lon: float) -> tuple[float, float]:
@@ -424,6 +431,10 @@ def run(
         raise ValueError(f"start must be 'origin' or 'perimeter', got {cfg.start!r}")
     if cfg.ignition not in IGNITION_RULES:
         raise ValueError(f"ignition must be one of {IGNITION_RULES}, got {cfg.ignition!r}")
+    if wx.model != cfg.weather_model:
+        raise ValueError(
+            f"weather_model is {cfg.weather_model!r} but the weather given is {wx.model!r}"
+        )
     kept, partial = complete_perimeters(fire.perimeters)
     for p in partial:
         say(f"skipping the {p.time:%Y-%m-%d %H:%M} perimeter ({p.hectares:,.0f} ha): partial")

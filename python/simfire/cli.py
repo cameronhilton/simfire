@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from simfire import Moisture, Scenario, mph
+from simfire.data.weather import MODELS as WEATHER_MODELS
 
 MOISTURE = {
     "very-dry": Moisture.very_dry,
@@ -270,7 +271,14 @@ def _export_web_replay(args: argparse.Namespace) -> int:
         seed=args.seed,
         spotting=not args.no_spotting,
         crown_fire=not args.no_crown_fire,
+        weather_model=args.weather_model,
     )
+    if wx is not None and wx.model != cfg.weather_model:
+        say(
+            f"the bundle's weather.json is {wx.model}; fetching {cfg.weather_model} weather "
+            "instead (--weather-model)"
+        )
+        wx = None
     if wx is None:
         wx = replay.fetch_weather(fire, cfg)
     path = replay.export_web(fire, scn, wx, args.out, cfg, progress=say)
@@ -361,6 +369,7 @@ def _replay(args: argparse.Namespace) -> int:
         crown_fire=not args.no_crown_fire,
         wind_model=args.wind_model,
         wind_mesh=args.wind_mesh,
+        weather_model=args.weather_model,
     )
     wx = replay.fetch_weather(fire, cfg)
     results = []
@@ -429,6 +438,7 @@ def _replay_set(args: argparse.Namespace) -> int:
             crown_fire=not args.no_crown_fire,
             wind_model=args.wind_model,
             wind_mesh=args.wind_mesh,
+            weather_model=args.weather_model,
         )
         wx = replay.fetch_weather(fire, cfg)
         t0 = time.perf_counter()
@@ -772,6 +782,13 @@ def main(argv: list[str] | None = None) -> int:
     er.add_argument("--seed", type=int, default=0, help="ember seed")
     er.add_argument("--no-spotting", action="store_true")
     er.add_argument("--no-crown-fire", action="store_true")
+    er.add_argument(
+        "--weather-model",
+        choices=sorted(WEATHER_MODELS),
+        default="era5",
+        help="hourly weather source: era5 (Open-Meteo archive) or hrrr (NOAA HRRR, 2018 on, "
+        "contiguous US); a fire directory's weather.json is era5",
+    )
     e.set_defaults(func=_export_web)
 
     rp = sub.add_parser(
@@ -831,6 +848,13 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=120.0,
         help="terrain wind mesh spacing, m (with --wind-model terrain)",
+    )
+    rp.add_argument(
+        "--weather-model",
+        choices=sorted(WEATHER_MODELS),
+        default="era5",
+        help="hourly weather source: era5 (Open-Meteo archive, the default) or hrrr (NOAA "
+        "HRRR 3 km via Open-Meteo's Historical Forecast API, 2018 on, contiguous US)",
     )
     bg = rp.add_argument_group("BurnMD (2018-2021 fires; see simfire.data.burnmd)")
     bg.add_argument(
@@ -976,6 +1000,7 @@ _IGNORED: dict[str, list[tuple[tuple[str, ...], object, str]]] = {
                 "seed",
                 "no_spotting",
                 "no_crown_fire",
+                "weather_model",
             ),
             lambda a: not a.replay,
             "these configure --replay",
