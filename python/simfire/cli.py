@@ -849,6 +849,15 @@ def main(argv: list[str] | None = None) -> int:
     bm.add_argument("--geojson", help="with --fire: write perimeters and lines here")
     bm.set_defaults(func=_burnmd)
 
+    from simfire import diagnose
+
+    dg = sub.add_parser(
+        "diagnose",
+        help="split each replay's error into direction, rate, timing, held, fuel and ignition",
+    )
+    diagnose.add_arguments(dg)
+    dg.set_defaults(func=diagnose.run)
+
     b = sub.add_parser("rl-baselines", help="score the baseline policies on the RL task")
     b.add_argument("--size", type=int, default=64)
     b.add_argument("--resource", choices=["crew", "dozer"], default="dozer")
