@@ -22,8 +22,9 @@ What this module smooths over (see ``docs/PLAN.md``, "N20 BurnMD findings"):
 - The per-vertex times are a Python-list string in a 254-character DBF field, so on most
   lines they are cut off after the first few vertices (``vertex_times_truncated``). Times
   before 1900 (an OLE "time only" date, 1899-12-29/30) are dropped as unknown.
-- Timestamps are returned naive, as stored. NIFS keeps UTC, but BurnMD doesn't say, and
-  many are a date only or end-of-day placeholders (23:59:59).
+- Timestamps are returned naive, as stored. They are UTC (perimeter times equal WFIGS's to
+  the second, see :func:`_utc`), except MITRE's added ``DateStart``, which is local time.
+  Many are a date only or end-of-day placeholders (23:59:59).
 """
 
 from __future__ import annotations
@@ -44,8 +45,8 @@ FEET = 0.3048
 PERIMETER_CATEGORIES = ("Wildfire Daily Fire Perimeter", "Wildfire Final Fire Perimeter")
 
 #: NIFS line categories that are built or applied suppression, mapped to the closest engine
-#: treatment kind (the names ``Simulation.apply_treatment`` accepts). A suggestion only:
-#: nothing in replay uses it yet. Roads used as line and contained edges are left out
+#: treatment kind (the names ``Simulation.apply_treatment`` accepts), used by
+#: :func:`schedule`. Roads used as line and contained edges are left out
 #: (they are existing features or fire edges, not something crews built), and so are
 #: burnouts, which the engine has no treatment for. "Completed Line" (method not recorded)
 #: is taken as hand line.
@@ -436,6 +437,111 @@ def load_fire(state: str, year: int, name: str, root: str | Path | None = None) 
             )
     fire.lines.sort(key=lambda ln: (ln.time is None, ln.time or datetime.min, ln.global_id))
     return fire
+
+
+def _utc(t: datetime) -> datetime:
+    """A BurnMD timestamp as an aware UTC time. NIFS stores UTC, and the perimeter times of
+    45 2020-2021 BurnMD fires equal their WFIGS ``poly_PolygonDateTime`` (UTC) to the
+    second; ``LineDateTi`` equals the archive time ``GDB_FROM_D`` (same clock) on 95% of
+    lines. (MITRE's added ``DateStart`` is local time; it isn't used here.)"""
+    from datetime import UTC
+
+    return t.replace(tzinfo=UTC)
+
+
+#: :func:`schedule` modes: "mapped" applies each line at ``LineDateTi`` (when it was mapped:
+#: built by then). "estimated" applies each segment at MITRE's back-calculated build time
+#: of its later vertex: a sensitivity run only, those times are estimates, not observations.
+SCHEDULE_MODES = ("mapped", "estimated")
+
+
+def schedule(fire: Fire, mode: str = "mapped") -> tuple[list, dict[str, int]]:
+    """The fire's mitigation lines as replay treatments
+    (:class:`simfire.replay.ScheduledTreatment`, UTC), and counts of what was left out.
+
+    Only lines with a :data:`TREATMENT_KIND` are used. Left out and counted: other line
+    categories (``"no kind: <category>"``; burnouts are among them, the engine has no
+    treatment for them), lines without ``LineDateTi`` (``"no time"``) and lines without
+    geometry (``"no geometry"``). In "estimated" mode, segments whose vertices have no
+    estimate (the list was cut off) fall back to ``LineDateTi`` (``"segments at mapped
+    time"``; ``"segments at estimated time"`` counts the others).
+    """
+    from simfire.replay import ScheduledTreatment
+
+    if mode not in SCHEDULE_MODES:
+        raise ValueError(f"mode must be one of {SCHEDULE_MODES}, got {mode!r}")
+    out: list[ScheduledTreatment] = []
+    skipped: dict[str, int] = {}
+
+    def skip(why: str) -> None:
+        skipped[why] = skipped.get(why, 0) + 1
+
+    for ln in fire.lines:
+        if ln.kind is None:
+            skip(f"no kind: {ln.category}")
+            continue
+        if ln.time is None:
+            skip("no time")
+            continue
+        if ln.geometry is None:
+            skip("no geometry")
+            continue
+        if mode == "mapped":
+            out.append(ScheduledTreatment(_utc(ln.time), ln.kind, ln.geometry, ln.global_id))
+            continue
+        parts = (
+            [ln.geometry["coordinates"]]
+            if ln.geometry["type"] == "LineString"
+            else ln.geometry["coordinates"]
+        )
+        by_time: dict[datetime, list] = {}
+        k = 0  # vertex index over all parts, as MITRE's list runs
+        for part in parts:
+            for a, b in zip(part, part[1:], strict=False):
+                ta = ln.vertex_times[k] if k < len(ln.vertex_times) else None
+                tb = ln.vertex_times[k + 1] if k + 1 < len(ln.vertex_times) else None
+                t = max(ta, tb) if ta and tb else None
+                skip("segments at estimated time" if t else "segments at mapped time")
+                by_time.setdefault(t or ln.time, []).append([a, b])
+                k += 1
+            k += 1
+        for t, segs in sorted(by_time.items()):
+            geom = {"type": "MultiLineString", "coordinates": segs}
+            out.append(ScheduledTreatment(_utc(t), ln.kind, geom, ln.global_id))
+    out.sort(key=lambda s: (s.time, s.label))
+    return out, skipped
+
+
+def fire_record(fire: Fire, incident: dict):
+    """A :class:`simfire.data.fires.FireRecord` with BurnMD's perimeters (UTC) and the
+    discovery time and origin of the IRWIN record ``incident``
+    (:func:`simfire.data.fires.incident`).
+
+    Perimeters mapped at the same time by several methods overlap; the largest is kept.
+    Perimeters without a time are dropped. BurnMD's own start (local time, often rounded)
+    and origin are not used, so the replay ignites as it would from WFIGS."""
+    from simfire.data import fires
+
+    best: dict[datetime, Perimeter] = {}
+    for p in fire.perimeters:
+        if p.time is not None and (p.time not in best or p.acres > best[p.time].acres):
+            best[p.time] = p
+    perims = [
+        fires.Perimeter(_utc(t), p.geometry, p.acres, p.map_method) for t, p in sorted(best.items())
+    ]
+    return fires.FireRecord(
+        name=fire.name,
+        irwin_id=incident["irwin_id"],
+        discovery=incident["discovery"],
+        origin=incident["origin"],
+        perimeters=perims,
+        state=incident.get("state"),
+        source={
+            "service": "BurnMD perimeters; IRWIN discovery and origin (WFIGS Incident Locations)",
+            "burnmd": fire.key,
+            "credit": "MITRE BurnMD (Apache-2.0); National Interagency Fire Center (NIFC), WFIGS",
+        },
+    )
 
 
 def to_geojson(fire: Fire) -> dict:

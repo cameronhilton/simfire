@@ -26,6 +26,10 @@ def usage_error(argv: list[str], capsys) -> str:
         (["replay", "--set", "holdout", "--fire", "Dixie"], "--fire"),
         (["replay", "--set", "holdout", "--start", "perimeter"], "--start"),
         (["replay", "--scenario", "x", "--save-scenario", "y"], "--save-scenario"),
+        (["replay", "--mitigations", "mapped"], "--mitigations"),
+        (["replay", "--perimeters", "burnmd"], "--perimeters"),
+        (["replay", "--burnmd", "Nevada/2020/Poodle", "--fire", "Dixie"], "--fire"),
+        (["replay", "--set", "holdout", "--burnmd", "Nevada/2020/Poodle"], "--burnmd"),
     ],
 )
 def test_ignored_options_are_rejected(argv, flag, capsys):

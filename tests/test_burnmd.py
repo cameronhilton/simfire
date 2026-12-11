@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 import shapefile
@@ -382,3 +382,45 @@ def test_cli(root, tmp_path, capsys):
     }
     with pytest.raises(SystemExit):
         main(["burnmd", "--root", str(root), "--fire", "Valley"])
+
+
+def test_schedule_at_mapped_time(root):
+    fire = burnmd.load_fire("California", 2020, "Valley", root=root)
+    trs, skipped = burnmd.schedule(fire, "mapped")
+    assert [(t.label, t.kind, t.time) for t in trs] == [
+        ("D1", "dozer", datetime(2020, 9, 6, 20, tzinfo=UTC)),
+        ("H1", "handline", datetime(2020, 9, 7, 21, tzinfo=UTC)),
+        ("H2", "handline", datetime(2020, 9, 7, 21, tzinfo=UTC)),
+    ]
+    assert skipped == {"no kind: Uncontrolled Fire Edge": 1}
+    with pytest.raises(ValueError):
+        burnmd.schedule(fire, "early")
+
+
+def test_schedule_at_estimated_time(root):
+    fire = burnmd.load_fire("California", 2020, "Valley", root=root)
+    trs, skipped = burnmd.schedule(fire, "estimated")
+    d1 = [t for t in trs if t.label == "D1"]
+    # Two segments, each at its later vertex's estimate (18:00, 20:00).
+    assert [t.time.hour for t in d1] == [18, 20]
+    assert all(len(t.geometry["coordinates"]) == 1 for t in d1)
+    # H2's first vertex has no estimate (1899 time-only value): its segment keeps LineDateTi.
+    (h2,) = [t for t in trs if t.label == "H2"]
+    assert h2.time == datetime(2020, 9, 7, 21, tzinfo=UTC)
+    # H1's list is cut off: the segments past it fall back to the mapped time.
+    h1 = [t for t in trs if t.label == "H1"]
+    assert len(h1) > 1 and h1[-1].time == datetime(2020, 9, 7, 21, tzinfo=UTC)
+    assert skipped["segments at mapped time"] >= 2 and skipped["segments at estimated time"] >= 3
+
+
+def test_fire_record_takes_discovery_and_origin_from_irwin(root):
+    fire = burnmd.load_fire("California", 2020, "Valley", root=root)
+    disc = datetime(2020, 9, 6, 4, 15, tzinfo=UTC)
+    inc = {"irwin_id": fire.irwin_ids[0], "discovery": disc, "origin": (-116.6, 32.7)}
+    rec = burnmd.fire_record(fire, inc)
+    assert rec.discovery == disc and rec.origin == (-116.6, 32.7)
+    assert [p.time for p in rec.perimeters] == [
+        datetime(2020, 9, 6, 4, 59, 47, tzinfo=UTC),
+        datetime(2020, 9, 7, 16, 34, 59, tzinfo=UTC),
+    ]
+    assert rec.source["burnmd"] == "California/2020/Valley"

@@ -293,9 +293,33 @@ def _replay(args: argparse.Namespace) -> int:
 
     if args.set:
         return _replay_set(args)
-    fire = fires.fetch(
-        args.fire, year=args.year, state=args.state, refresh=args.refresh, progress=say
-    )
+    treatments: list = []
+    if args.burnmd:
+        from simfire.data import burnmd
+
+        try:
+            st, yr, name = args.burnmd.split("/", 2)
+            bfire = burnmd.load_fire(st, int(yr), name, root=args.burnmd_root)
+        except (ValueError, KeyError) as e:
+            raise SystemExit(f"--burnmd {args.burnmd!r}: {e} (expected STATE/YEAR/NAME)") from e
+        if not bfire.irwin_ids:
+            raise SystemExit(f"BurnMD fire {bfire.key} has no IRWIN ID")
+        irwin = bfire.irwin_ids[0]
+        if args.perimeters == "burnmd":
+            fire = burnmd.fire_record(bfire, fires.incident(irwin))
+        else:
+            fire = fires.fetch(irwin, refresh=args.refresh, progress=say)
+        if args.mitigations != "none":
+            treatments, skipped = burnmd.schedule(bfire, args.mitigations)
+            say(
+                f"BurnMD {bfire.key}: {len(treatments)} line treatments at "
+                f"{args.mitigations} time; left out: "
+                + (", ".join(f"{n} {why}" for why, n in sorted(skipped.items())) or "none")
+            )
+    else:
+        fire = fires.fetch(
+            args.fire, year=args.year, state=args.state, refresh=args.refresh, progress=say
+        )
     say(
         f"{fire.name} ({fire.irwin_id}): discovered {fire.discovery:%Y-%m-%d %H:%M} UTC, "
         f"{len(fire.perimeters)} perimeters"
@@ -332,7 +356,9 @@ def _replay(args: argparse.Namespace) -> int:
     for k in range(args.seeds):
         t0 = time.perf_counter()
         cfg_k = dataclasses.replace(cfg, seed=args.seed + k)
-        result = replay.run(fire, scn, wx, cfg_k, progress=say if k == 0 else None)
+        result = replay.run(
+            fire, scn, wx, cfg_k, progress=say if k == 0 else None, treatments=treatments
+        )
         results.append(result)
         print(
             f"{fire.name} {fire.year}: replay from {cfg.start}, seed {cfg_k.seed} "
@@ -778,6 +804,26 @@ def main(argv: list[str] | None = None) -> int:
         default=120.0,
         help="terrain wind mesh spacing, m (with --wind-model terrain)",
     )
+    bg = rp.add_argument_group("BurnMD (2018-2021 fires; see simfire.data.burnmd)")
+    bg.add_argument(
+        "--burnmd",
+        metavar="STATE/YEAR/NAME",
+        help="the BurnMD incident to replay, e.g. Nevada/2020/Poodle (replaces --fire)",
+    )
+    bg.add_argument("--burnmd-root", help="extracted BurnMD directory (default: the cache)")
+    bg.add_argument(
+        "--perimeters",
+        choices=["wfigs", "burnmd"],
+        default="wfigs",
+        help="score against WFIGS perimeters, or BurnMD's (discovery and origin from IRWIN)",
+    )
+    bg.add_argument(
+        "--mitigations",
+        choices=["none", "mapped", "estimated"],
+        default="none",
+        help="apply BurnMD's suppression lines as treatments: at the time each was mapped, "
+        "or (sensitivity only) at MITRE's estimated build times",
+    )
     rp.add_argument("--json", help="write the scores as JSON here")
     rp.add_argument("--png", help="write a PNG of the last perimeter over the simulation")
     rp.add_argument("--scale", type=int, default=1)
@@ -906,9 +952,15 @@ _IGNORED: dict[str, list[tuple[tuple[str, ...], object, str]]] = {
     "replay": [
         (("only",), lambda a: not a.set, "--only picks fires from --set"),
         (
-            ("fire", "year", "state", "scenario", "pad_km", "start"),
+            ("fire", "year", "state", "scenario", "pad_km", "start", "burnmd"),
             lambda a: a.set,
             "--set fixes each fire, its LANDFIRE box and its start",
+        ),
+        (("fire", "year", "state"), lambda a: a.burnmd, "--burnmd names the fire"),
+        (
+            ("burnmd_root", "perimeters", "mitigations"),
+            lambda a: not a.burnmd,
+            "these read a BurnMD incident; add --burnmd",
         ),
         (
             ("save_scenario",),
