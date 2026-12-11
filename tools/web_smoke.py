@@ -378,7 +378,7 @@ def run_checks(url: str, headed: bool) -> bool:
             "Open-Meteo.com",
             "CC BY 4.0",
             "not an operational fire forecast",
-            "No suppression is modeled",
+            "Replays model no historical suppression",
             "LICENSE",
             "NOTICE",
         )

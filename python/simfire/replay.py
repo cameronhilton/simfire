@@ -539,7 +539,8 @@ def _web_parts(fire, scenario, wx, config, *, progress):
         raise ValueError("the viewer has no terrain wind yet; use wind_model='uniform'")
     res = run(fire, scenario, wx, cfg, progress=progress, keep_spinup=True)
     spin = res.spinup
-    assert spin is not None  # replays always run the moisture model
+    if spin is None:  # replays always run the moisture model
+        raise RuntimeError("replay simulation has no moisture state to export")
     t_ign = res.ignition_time
     t0 = t_ign - dt.timedelta(hours=cfg.spinup_hours)
     west, south, east, north = scenario.bounds_lonlat()

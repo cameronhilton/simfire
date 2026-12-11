@@ -900,10 +900,13 @@ async function fetchReplay(meta) {
 
 const SPINUP_DB = "simfire-viewer";
 const SPINUP_STORE = "spinup";
+// Bump when the JS that turns a bundle into engine weather (replayWeather, the spin-up
+// sim's options) changes, so cached states from the old code are not reused.
+const SPINUP_CACHE_VERSION = 1;
 
 async function spinupCacheKey(meta, text, buffer) {
   const [json, bin] = await Promise.all([digest(new TextEncoder().encode(text)), digest(buffer)]);
-  return `${meta.name}|${meta.replay.config.spinup_hours}h|${json}|${bin}|${state.engine.build}`;
+  return `v${SPINUP_CACHE_VERSION}|${meta.name}|${meta.replay.config.spinup_hours}h|${json}|${bin}|${state.engine.build}`;
 }
 
 function spinupDb() {
@@ -1054,17 +1057,24 @@ async function startReplay() {
     if (gen !== state.gen) return;
     if (cached) Object.assign(r, { spinState: cached, spinFrom: "cache" });
   }
-  const sim = build();
+  let sim = build();
   if (r.spinState) {
     try {
       sim.resumeMoisture(r.spinState);
+      state.spinupSource = r.spinFrom;
+      r.spinFrom = "memory"; // the next reset in this page reuses it
     } catch (err) {
       sim.free();
-      throw err;
+      // A state from the bundle is an error; a cached one the engine refuses is stale:
+      // forget it and condition the fuels again (the new state replaces the entry).
+      if (r.spinFrom !== "cache") throw err;
+      console.warn(`cached spin-up refused (${err.message}); conditioning fuels again`);
+      r.spinState = null;
+      r.spinFrom = null;
+      sim = build();
     }
-    state.spinupSource = r.spinFrom;
-    r.spinFrom = "memory"; // the next reset in this page reuses it
-  } else {
+  }
+  if (!r.spinState) {
     const busy = $("busy");
     busy.hidden = false;
     // Show the landscape (and the origin markers) while the fuels condition.
