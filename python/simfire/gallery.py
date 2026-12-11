@@ -256,7 +256,12 @@ def build(
             (staging / "index.json").unlink()
             files = {}
             for p in sorted(staging.iterdir()):
-                blob = gzip_bytes(p.read_bytes())
+                raw = p.read_bytes()
+                # The viewer inflates a gallery file only if it starts with the gzip magic
+                # (a server may already have decoded it), so a raw file must not.
+                if raw[:2] == b"\x1f\x8b":
+                    raise RuntimeError(f"{p.name} starts with the gzip magic bytes")
+                blob = gzip_bytes(raw)
                 blobs[f"{p.name}.gz"] = blob
                 files[f"{p.name}.gz"] = len(blob)
             index.append(

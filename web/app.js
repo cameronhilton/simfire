@@ -331,7 +331,7 @@ const SOURCES = {
 /** The source and bundle name of a scenario key, or null for a procedural one. */
 function bundleOf(key) {
   const i = key.indexOf(":");
-  const source = SOURCES[key.slice(0, i)];
+  const source = Object.hasOwn(SOURCES, key.slice(0, i)) ? SOURCES[key.slice(0, i)] : null;
   return source ? { ...source, name: key.slice(i + 1) } : null;
 }
 
@@ -379,6 +379,9 @@ async function scenarioOptions() {
  * `Content-Encoding: gzip` hands over plain bytes, one that doesn't (python -m http.server)
  * the gzip stream, which is inflated here (gzip magic 1f 8b).
  */
+// A gallery file is at most 600² cells; anything inflating past this is not one.
+const MAX_GALLERY_FILE_BYTES = 64 * 1024 * 1024;
+
 async function bundleBytes(source, file) {
   const url = `${source.dir}/${encodeURIComponent(file)}${source.gz ? ".gz" : ""}`;
   const bytes = new Uint8Array(await (await fetchOk(url)).arrayBuffer());
@@ -386,7 +389,7 @@ async function bundleBytes(source, file) {
   if (typeof DecompressionStream === "undefined") {
     throw new Error("this browser can't open gallery bundles (no DecompressionStream); export the scenario instead");
   }
-  return (await pipeBytes(bytes, new DecompressionStream("gzip"))).buffer;
+  return (await inflateCapped(bytes, MAX_GALLERY_FILE_BYTES, "gzip")).buffer;
 }
 
 function openScenario(key) {
@@ -951,8 +954,9 @@ function decodeSpinup(spin, buffer, cells) {
     for (let k = 0; k < dead.length; k++) dead[k] = view.getFloat32(4 * k, true);
     return dead;
   }
+  if (spin.encoding !== "float32-palette") throw new Error(`${spin.file}: unknown encoding ${spin.encoding}`);
   const n = spin.palette;
-  if (spin.encoding !== "float32-palette" || !(n > 0) || bytes.length !== 12 * n + 4 * cells) {
+  if (!(n > 0) || bytes.length !== 12 * n + 4 * cells) {
     throw new Error(`${spin.file} doesn't match the grid`);
   }
   // Value i of `len` uint32 values stored as 4 byte planes from offset `at`.
@@ -1514,8 +1518,8 @@ async function pipeBytes(bytes, stream) {
 }
 
 /** Inflate deflate-raw `bytes`, refusing output past `limit` bytes (a decompression bomb). */
-async function inflateCapped(bytes, limit) {
-  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+async function inflateCapped(bytes, limit, format = "deflate-raw") {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
   const chunks = [];
   let size = 0;
   for (;;) {
@@ -1524,7 +1528,7 @@ async function inflateCapped(bytes, limit) {
     size += value.length;
     if (size > limit) {
       await reader.cancel();
-      throw new Error(`the link inflates past ${limit.toLocaleString()} bytes`);
+      throw new Error(`the ${format === "gzip" ? "file" : "link"} inflates past ${limit.toLocaleString()} bytes`);
     }
     chunks.push(value);
   }

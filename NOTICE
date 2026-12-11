@@ -36,7 +36,9 @@ Third-party material
   from the USDA Forest Service Missoula Fire Sciences Laboratory `behave`
   library (https://github.com/firelab/behave), the engine of BehavePlus,
   a work of the U.S. Government in the public domain.
-* Weather data in tests/data/ and in replay bundles: Open-Meteo.com
+* The scenario gallery (web/gallery/) redistributes data derived from the
+  three sources below.
+* Weather data in tests/data/, in replay bundles and in web/gallery/: Open-Meteo.com
   (https://open-meteo.com/), licensed CC BY 4.0, derived from Copernicus
   ERA5 and ECMWF IFS data.
 * Fuels, canopy and terrain: LANDFIRE (U.S. Department of the Interior,

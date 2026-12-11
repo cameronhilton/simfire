@@ -124,7 +124,9 @@ HTTPS_PROXY=http://127.0.0.1:9 uv run python tools/build_gallery.py   # proves i
 ```
 
 It reads only `~/.cache/simfire` (LANDFIRE clips, WFIGS records, Open-Meteo weather) once
-each fire has been fetched; `simfire replay --set fit` fills that cache. The output is
+each fire has been fetched. `simfire replay --set fit` fills it for the fit-set fires,
+`simfire replay --set holdout --only post-2024` for Post, and the README quick start's
+`simfire fetch --bbox ... --name julian` for Julian. The output is
 byte-for-byte the same on a rerun (gzip with no name and mtime 0; `tests/test_gallery.py`
 checks this on a small offline input), so an unchanged gallery leaves git clean. Keep the
 total near 4 MB: each bundle is at most 600 cells a side, and a replay costs about 5 to
