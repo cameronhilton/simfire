@@ -47,5 +47,10 @@ Third-party material
   Geological Survey, and U.S. Department of Agriculture), public domain.
 * Fire perimeters: National Interagency Fire Center (NIFC) Wildland Fire
   Interagency Geospatial Services (WFIGS).
+* Active fire detections in tests/data/firms_apple_acres_2025/, and those the
+  optional FIRMS client downloads: NASA's Fire Information for Resource
+  Management System (FIRMS, https://firms.modaps.eosdis.nasa.gov/), part of
+  NASA's LANCE and ESDIS; VIIRS 375 m active fire product (Suomi NPP,
+  NOAA-20, NOAA-21). NASA data, openly shared without restriction.
 
 ACKNOWLEDGMENTS.md lists the scientific work the models implement.

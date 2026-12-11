@@ -1,5 +1,5 @@
 """Real-world data sources: LANDFIRE fuels and terrain, WFIGS fire perimeters, Open-Meteo
-historical weather."""
+historical weather, NASA FIRMS satellite fire detections (optional, needs a key)."""
 
 from __future__ import annotations
 

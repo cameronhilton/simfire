@@ -487,9 +487,12 @@ OPTIONS = {
 }
 
 
-def _run_one(task: tuple[str, str, int, float, dict[str, Any]]) -> dict[str, Any]:
-    """Replay one fire of a set with one ember seed and diagnose it (in a worker process)."""
-    set_name, key, seed, max_hours, options = task
+def _run_one(task: tuple) -> dict[str, Any]:
+    """Replay one fire of a set with one ember seed and diagnose it (in a worker process).
+    With ``firms`` (the task's optional sixth item) the run is also compared with the
+    cached FIRMS detections (:func:`firms_run`)."""
+    set_name, key, seed, max_hours, options, *rest = task
+    with_firms = bool(rest and rest[0])
     import dataclasses
 
     from simfire import calibrate
@@ -499,7 +502,175 @@ def _run_one(task: tuple[str, str, int, float, dict[str, Any]]) -> dict[str, Any
     res = replay.run(rec, scn, wx, cfg)
     out = diagnose_run(rec, scn, wx, res)
     out["grid"] = list(scn.landscape.shape)
+    if with_firms:
+        out["firms"] = firms_run(rec, scn, res, load_firms(rec, f.bbox))
     return out
+
+
+# ---- satellite detections (PLAN N28) -----------------------------------------------------
+
+
+def load_firms(fire, bbox):
+    """The kept FIRMS detections (:func:`simfire.data.firms.filter_detections`) of ``fire``
+    over its window in ``bbox``, from the cache only (``simfire firms`` fetches them)."""
+    from simfire.data import firms
+
+    det, _ = firms.fetch_fire(fire, bbox, offline=True)
+    return firms.filter_detections(det)
+
+
+def firms_run(fire, scenario, result, detections) -> dict[str, Any]:
+    """Compare one diagnosed replay ``result`` (its simulation already advanced by
+    :func:`diagnose_run`) with FIRMS ``detections`` (:func:`simfire.data.firms.compare`),
+    with the fire's last perimeter as the eventual scar, plus the detections against that
+    scar (:func:`simfire.data.firms.outside_report`)."""
+    from simfire.data import fires, firms
+
+    land = scenario.landscape
+    amap = firms.arrival_map(detections, scenario, result.ignition_time)
+    sim = result.sim
+    ign = result.ignition_minutes
+    sim_hours = np.where(np.isfinite(sim.arrival), (sim.arrival - ign) / 60.0, np.inf)
+    scar = fires.rasterize(fire.perimeters[-1].geometry, scenario)
+    out = firms.compare(
+        amap,
+        sim_hours,
+        end_hours=result.observations[-1].hours,
+        horizon=(sim.time - ign) / 60.0,
+        cell=result.ignition_cell,
+        rotation=scenario.grid_rotation(),
+        cell_ha=land.cell_size**2 / 1e4,
+        scar=scar,
+    )
+    out["outside"] = firms.outside_report(amap, scar)
+    out["detections"] = len(detections)
+    # Observed perimeters on the same clock, to set the overpasses against.
+    out["perimeters"] = [
+        {"hours": o.hours, "obs_ha": o.obs_ha, "held": bool(h)}
+        for o, h in zip(
+            result.observations, result.held or [False] * len(result.observations), strict=True
+        )
+    ]
+    return out
+
+
+_TIMING = (
+    "median_h",
+    "q25_h",
+    "q75_h",
+    "early_fraction",
+    "cells_both",
+    "cells_detected_only",
+    "cells_sim_only",
+)
+
+
+def summarize_firms(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """One fire's FIRMS comparison over its seeds: observed values from the first run (the
+    same in every seed), simulated ones as medians over seeds (angles around the circle)."""
+    first = runs[0]
+    passes = []
+    for i, row in enumerate(first["overpasses"]):
+        agg = dict(row)
+        for k in ("sim_ha", "dice", "dice_in_scar"):
+            if k in row:
+                agg[k] = _median([r["overpasses"][i][k] for r in runs])
+        passes.append(agg)
+    windows = []
+    for i, row in enumerate(first["windows"]):
+        agg = dict(row)
+        for k in ("sim_growth_ha", "growth_dice"):
+            agg[k] = _median([r["windows"][i][k] for r in runs])
+        agg["sim_bearing"] = circular_median([r["windows"][i]["sim_bearing"] for r in runs])
+        agg["direction_error"] = circular_median(
+            [r["windows"][i]["direction_error"] for r in runs], signed=True
+        )
+        windows.append(agg)
+
+    def tim(name: str) -> dict[str, Any]:
+        return {k: _median([r[name][k] for r in runs]) for k in _TIMING}
+
+    errs = [abs(w["direction_error"]) for w in windows if w["direction_error"] is not None]
+    return {
+        "overpasses": passes,
+        "windows": windows,
+        "timing": tim("timing"),
+        "timing_in_scar": tim("timing_in_scar"),
+        "dice_median": _median([p["dice"] for p in passes]),
+        "dice_in_scar_median": _median([p["dice_in_scar"] for p in passes]),
+        "window_direction_error_abs_median": _median(errs),
+        "first_pass_hours": first["first_pass_hours"],
+        "passes_before_t0": first["passes_before_t0"],
+        "detections_before_t0": first["detections_before_t0"],
+        "detections": first["detections"],
+        "outside": first["outside"],
+        "perimeters": first["perimeters"],
+    }
+
+
+def report_firms(fires: dict[str, dict[str, Any]]) -> str:
+    """Markdown: one row per fire for the FIRMS comparison, then each fire's windows."""
+    rows = [
+        "\n### FIRMS (VIIRS 375 m) comparison\n",
+        "Overpasses after ignition up to the last scored perimeter. Dice is the simulated "
+        "burned area against the cumulative detected footprint (raw / clipped to the fire's "
+        "final perimeter), median over overpasses. Timing is simulated arrival minus first "
+        "detection per cell, over cells both reached (median [IQR], hours; negative: the "
+        "simulation got there first). Detections apart from the final perimeter are listed, "
+        "not masked.\n",
+        "| Fire | Detections (before ignition) | First pass (h) | Overpasses / windows "
+        "| Dice raw / in scar | Timing, all cells (h) | Timing, in scar (h) | Detected cells "
+        "not reached | Window dir. error, abs median (°) | Detections apart from scar |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    details = []
+    for key, s in fires.items():
+        fm = s.get("firms")
+        if fm is None:
+            continue
+        t, ts, out = fm["timing"], fm["timing_in_scar"], fm["outside"]
+
+        def iqr(x):
+            if x["median_h"] is None:
+                return "–"
+            return f"{x['median_h']:+.1f} [{x['q25_h']:+.1f}, {x['q75_h']:+.1f}]"
+
+        det_all = (t["cells_both"] or 0) + (t["cells_detected_only"] or 0)
+        rows.append(
+            f"| {key} | {fm['detections']} ({fm['detections_before_t0']}) "
+            f"| {_fmt(fm['first_pass_hours'], '.1f')} | {len(fm['overpasses'])} / "
+            f"{len(fm['windows'])} | {_fmt(fm['dice_median'], '.2f')} / "
+            f"{_fmt(fm['dice_in_scar_median'], '.2f')} | {iqr(t)} | {iqr(ts)} "
+            f"| {(t['cells_detected_only'] or 0) / det_all if det_all else 0:.0%} "
+            f"| {_fmt(fm['window_direction_error_abs_median'], '.0f')} "
+            f"| {out['apart_from_scar']} of {out['detections_on_grid']} |"
+        )
+        details.append(f"\n#### {key}: FIRMS overpass windows\n")
+        details.append(
+            "| Window (h) | Passes | Detected growth ha | Sim growth ha | Bearing det. / sim (°) "
+            "| Dir. err (°) | Growth Dice | Detected in scar ha, cumulative | Sim ha | Dice in "
+            "scar |"
+        )
+        details.append("|---|---|---|---|---|---|---|---|---|---|")
+        for w in fm["windows"]:
+            p = next(
+                (q for q in reversed(fm["overpasses"]) if q["hours"] <= w["hours"] + 1e-9), None
+            )
+            details.append(
+                f"| {w['prev_hours']:.1f}–{w['hours']:.1f} | {w['passes']} "
+                f"| {w['det_growth_ha']:,.0f} | {_fmt(w['sim_growth_ha'], ',.0f')} "
+                f"| {_fmt(w['det_bearing'], '.0f')} / {_fmt(w['sim_bearing'], '.0f')} "
+                f"| {_fmt(w['direction_error'], '+.0f')} | {_fmt(w['growth_dice'], '.2f')} "
+                f"| {_fmt(p and p.get('det_in_scar_ha'), ',.0f')} "
+                f"| {_fmt(p and p['sim_ha'], ',.0f')} "
+                f"| {_fmt(p and p.get('dice_in_scar'), '.2f')} |"
+            )
+        perims = ", ".join(
+            f"{q['hours']:.1f} h {q['obs_ha']:,.0f} ha{' (held)' if q['held'] else ''}"
+            for q in fm["perimeters"]
+        )
+        details.append(f"\nObserved perimeters: {perims}.")
+    return "\n".join(rows + details)
 
 
 def _fmt(v: Any, fmt: str, none: str = "–") -> str:
@@ -592,10 +763,12 @@ def run_set(
     wind_model: str = "uniform",
     wind_mesh: float = 120.0,
     ignition: str = "nearest",
+    firms: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Diagnose every scored fire of a set (or ``keys``) over ember seeds ``0 .. seeds-1``,
     with the replay's ``weather_model``, ``wind_model``, ``wind_mesh`` and ``ignition``
-    (:class:`simfire.replay.ReplayConfig`).
+    (:class:`simfire.replay.ReplayConfig`). With ``firms`` each run is also compared with
+    the fire's cached FIRMS detections (``firms`` per fire, :func:`summarize_firms`).
 
     Reads fires, LANDFIRE and weather through the cache like :mod:`simfire.calibrate`. A fire
     whose data can't be loaded is reported with an ``error`` and skipped."""
@@ -622,18 +795,23 @@ def run_set(
         for f in entries:
             try:
                 # Fail early, in this process, if not cached.
-                calibrate._load(f.key, set_name, weather_model)
+                _, rec, _, _ = calibrate._load(f.key, set_name, weather_model)
+                if firms:
+                    load_firms(rec, f.bbox)
             except Exception as e:  # noqa: BLE001 (report and skip a fire without data)
                 out[f.key] = {"error": f"no cached data ({type(e).__name__}: {e})"[:300]}
                 say(f"{f.key}: skipped, {out[f.key]['error']}")
                 continue
+            task = (set_name, f.key, hours, options, firms)
             futures[f.key] = [
-                pool.submit(_run_one, (set_name, f.key, s, hours, options)) for s in range(seeds)
+                pool.submit(_run_one, (*task[:2], s, *task[2:])) for s in range(seeds)
             ]
         for key, fs in futures.items():
             t0 = time.perf_counter()
             runs = [fu.result() for fu in fs]
             out[key] = summarize(runs)
+            if firms:
+                out[key]["firms"] = summarize_firms([r.pop("firms") for r in runs])
             out[key]["grid"] = runs[0]["grid"]
             out[key]["runs"] = runs
             say(f"{key}: done ({time.perf_counter() - t0:.0f} s waiting)")
@@ -658,6 +836,8 @@ def markdown(
     for key, s in fires.items():
         if "error" not in s:
             parts.append(report_intervals(key, s))
+    if any("firms" in s for s in fires.values()):
+        parts.append(report_firms(fires))
     return "\n".join(parts)
 
 
@@ -701,6 +881,12 @@ def add_arguments(ap) -> None:
         default=OPTIONS["wind_mesh"],
         help="terrain wind mesh spacing, m (with --wind-model terrain)",
     )
+    ap.add_argument(
+        "--firms",
+        action="store_true",
+        help="also compare each run with cached NASA FIRMS VIIRS detections (simfire firms "
+        "fetches them; opt-in, PLAN N28)",
+    )
     ap.add_argument("--json", help="write every number here")
     ap.add_argument("--md", help="write the markdown report here")
 
@@ -723,6 +909,7 @@ def run(args) -> int:
         max_hours=args.max_hours,
         workers=args.workers,
         progress=say,
+        firms=getattr(args, "firms", False),
         **options,
     )
     md = markdown(args.set, fires, args.seeds, options)
@@ -734,6 +921,8 @@ def run(args) -> int:
     if args.json:
         Path(args.json).parent.mkdir(parents=True, exist_ok=True)
         report = {"set": args.set, "seeds": args.seeds, **options, "fires": fires}
+        if getattr(args, "firms", False):
+            report["firms"] = True
         Path(args.json).write_text(json.dumps(report, indent=1))
     return 0
 

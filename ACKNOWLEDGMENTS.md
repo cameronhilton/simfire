@@ -138,6 +138,17 @@ The source files cite the exact equations they implement. The main works are:
   (`--weather-model hrrr`) is NOAA NCEP's High-Resolution Rapid Refresh (3 km), a U.S.
   Government work ([NOAA disclaimer](https://www.weather.gov/disclaimer)), served through
   Open-Meteo's Historical Forecast API under the same CC BY 4.0 terms.
+- **Satellite active fire detections (optional, `simfire firms`, `simfire diagnose --firms`):**
+  We acknowledge the use of data from NASA's Fire Information for Resource Management System
+  (FIRMS) (https://firms.modaps.eosdis.nasa.gov/), part of NASA's Land, Atmosphere Near
+  real-time Capability for Earth observations (LANCE) and Earth Science Data and Information
+  System (ESDIS). The VIIRS 375 m active fire product (Suomi NPP, NOAA-20 and NOAA-21;
+  NASA VIIRS Land Science Team) is described in Schroeder, W., Oliva, P., Giglio, L. and
+  Csiszar, I. A. (2014). *The New VIIRS 375 m active fire detection data product: Algorithm
+  description and initial assessment.* Remote Sensing of Environment 143: 85–96,
+  doi:10.1016/j.rse.2013.12.008. NASA data are openly shared without restriction. The client
+  (`python/simfire/data/firms.py`) caches detections locally; the repository holds only a
+  small recorded test fixture (`tests/data/firms_apple_acres_2025/`).
 
 ## Open-source software
 

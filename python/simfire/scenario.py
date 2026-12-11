@@ -301,6 +301,16 @@ class Scenario:
         row = (-d * (px - c) + a * (py - f)) / det
         return int(np.floor(col)), int(np.floor(row))
 
+    def lonlat_to_grid(self, lon, lat) -> tuple[np.ndarray, np.ndarray]:
+        """Fractional (column, row) grid coordinates of WGS84 points (arrays): cell (x, y)
+        spans [x, x + 1) × [y, y + 1), so :meth:`lonlat_to_cell` is their floor."""
+        px, py = self._transformer(False).transform(np.asarray(lon, float), np.asarray(lat, float))
+        a, b, c, d, e, f = self.transform  # type: ignore[misc]
+        det = a * e - b * d
+        col = (e * (px - c) - b * (py - f)) / det
+        row = (-d * (px - c) + a * (py - f)) / det
+        return np.asarray(col, float), np.asarray(row, float)
+
     def cell_to_lonlat(self, x: float, y: float) -> tuple[float, float]:
         """WGS84 (lon, lat) of the center of cell (x, y)."""
         a, b, c, d, e, f = self.transform  # type: ignore[misc]

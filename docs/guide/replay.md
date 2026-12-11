@@ -206,6 +206,74 @@ export records the model in `replay.config.weather_model` and `replay.weather.so
 Open-Meteo's CC BY 4.0 terms and attribution apply to both sources. HRRR itself is NOAA data
 (see `NOTICE`). Whether HRRR improves skill is in [PLAN](../PLAN.md), N23.
 
+### Satellite detections (NASA FIRMS)
+
+Perimeters come once or twice a day. NASA FIRMS adds the VIIRS 375 m active fire
+detections from three polar-orbiting satellites (Suomi NPP, NOAA-20, NOAA-21): the pixels
+that held an active fire when a satellite passed. `simfire diagnose --firms` compares each
+run with them. It is opt-in: without `--firms` nothing changes, and the replay's own scores
+and the drift suite never read FIRMS.
+
+**Key.** The FIRMS API needs a free MAP_KEY (request one at
+<https://firms.modaps.eosdis.nasa.gov/api/map_key/>). Set it in the environment or in the
+config file the LANDFIRE email uses; never put it in the repository:
+
+```bash
+export SIMFIRE_FIRMS_KEY=<MAP_KEY>
+# or, in ~/.config/simfire/config.toml:
+# firms_map_key = "<MAP_KEY>"
+```
+
+FIRMS puts the key in the URL path, so the client never prints a URL: errors, retries and
+the `httpx` request log show `<MAP_KEY>` instead.
+
+**Fetch once, then work offline.** `simfire firms` downloads every scored fire of a set
+over its window (one day before discovery to 144 h after it) in its set frame, for all three
+satellites, and caches one CSV per source, frame and UTC day under
+`~/.cache/simfire/firms/`. It uses the standard (archived) product where FIRMS has it and
+near-real-time data after that. `diagnose --firms` reads only that cache.
+
+```bash
+uv run simfire firms --set fit            # 6 requests a fire; --offline reads the cache
+HTTPS_PROXY=http://127.0.0.1:9 uv run simfire diagnose --set fit --seeds 3 --firms \
+    --json ~/.cache/simfire/n28/fit-era5.json --md ~/.cache/simfire/n28/fit-era5.md
+```
+
+**Filter.** Low-confidence detections are dropped (daytime pixels with sun glint or a weak
+anomaly), and so are standard-product rows not typed "presumed vegetation fire". Every other
+detection is kept, including those away from the fire's final perimeter (other fires, false
+alarms, or a perimeter mapped too small). They are counted in the report, never masked.
+
+**What it measures.** Each detection marks the 30 m cells inside its footprint (scan × track,
+about 0.4–0.8 km) with its time, and a cell's earliest time is its observed first detection.
+Against that map, per run:
+
+- per overpass: Dice of the simulated burned area against the cumulative detected
+  footprint, raw and clipped to the final perimeter;
+- per overpass window (passes less than 3 h apart): the bearing of newly detected cells
+  against that of the simulated growth, from the ignition cell, as for perimeters;
+- timing: simulated arrival minus first detection per cell, median and IQR over the cells
+  both reached, with the cells only one of them reached.
+
+**Biases.** Read first detection as an upper bound on arrival at overpass resolution, not an
+hourly arrival time:
+
+- VIIRS passes come in two windows a day, near 01:30 and 13:30 local solar time, each with
+  3–6 passes within about three hours. Nothing is seen in the 9–11 h between windows,
+  including most of the afternoon burning period.
+- Clouds and thick smoke hide the fire. A window without detections may mean the fire was
+  out, hidden, or too cool to detect; FIRMS lists detections, not passes, so these can't be
+  told apart.
+- Grass fires that burn through between passes are never hot at a pass. On the fit fires the
+  footprint covers 43–95% of the final perimeter, so the detected area is a lower bound and
+  many cells have no detection time at all.
+- A footprint lights up when fire fills part of it, so a 30 m cell can be "detected" up to a
+  pixel (about 375 m) ahead of the fire. The raw footprint overshoots the burned area; the
+  clipped Dice removes the overshoot outside the final perimeter.
+
+The fit-set results and what they say are in [PLAN](../PLAN.md), "N28 findings". The FIRMS
+acknowledgment is in `NOTICE` and `ACKNOWLEDGMENTS.md`.
+
 ## Documented suppression lines (BurnMD)
 
 For 2018–2021 fires in MITRE's BurnMD (read from a local extract, see

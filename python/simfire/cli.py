@@ -610,6 +610,29 @@ def _rl_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def _firms(args: argparse.Namespace) -> int:
+    import json
+
+    from simfire.data import firms
+
+    keys = args.only.split(",") if args.only else None
+    out = firms.fetch_set(
+        args.set,
+        keys,
+        offline=args.offline,
+        progress=lambda msg: print(msg, file=sys.stderr, flush=True),
+    )
+    print("| Fire | Detections | Kept | Low confidence | First kept (h after discovery) |")
+    print("|---|---|---|---|---|")
+    for key, s in out.items():
+        first = "–" if s["first_kept_hours"] is None else f"{s['first_kept_hours']:+.1f}"
+        print(f"| {key} | {s['detections']} | {s['kept']} | {s['low_confidence']} | {first} |")
+    if args.json:
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json).write_text(json.dumps(out, indent=1))
+    return 0
+
+
 def _burnmd(args: argparse.Namespace) -> int:
     import json
 
@@ -907,6 +930,16 @@ def main(argv: list[str] | None = None) -> int:
     bm.add_argument("--fire", help="show this fire (needs --state and --year)")
     bm.add_argument("--geojson", help="with --fire: write perimeters and lines here")
     bm.set_defaults(func=_burnmd)
+
+    fm = sub.add_parser(
+        "firms",
+        help="fetch and cache NASA FIRMS VIIRS detections for a fire set (needs a MAP_KEY)",
+    )
+    fm.add_argument("--set", default="fit", help="fire set (simfire.data.fire_set), e.g. fit")
+    fm.add_argument("--only", help="comma-separated fire keys (default: every scored fire)")
+    fm.add_argument("--offline", action="store_true", help="read the cache only")
+    fm.add_argument("--json", help="write the per-fire summary here")
+    fm.set_defaults(func=_firms)
 
     from simfire import diagnose
 
