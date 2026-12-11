@@ -441,17 +441,20 @@ def fetch(
 
 
 #: IRWIN incident records (one point per incident, all years), for incidents whose
-#: perimeters come from elsewhere (e.g. BurnMD for 2018-2021 fires, which WFIGS lacks).
+#: perimeters come from elsewhere (e.g. BurnMD for 2018-2021 fires, for which WFIGS has
+#: at most the final perimeter).
 LOCATIONS = f"{ARCGIS}/WFIGS_Incident_Locations/FeatureServer/0"
 
 
-def incident(irwin_id: str, *, cache_dir: str | Path | None = None) -> dict[str, Any]:
-    """An incident's IRWIN record from WFIGS Incident Locations, cached: ``name``,
-    ``irwin_id``, ``state``, ``discovery`` (UTC), ``origin`` ((lon, lat) of the initial
-    location, or None) and ``containment`` (UTC or None)."""
+def incident(
+    irwin_id: str, *, cache_dir: str | Path | None = None, refresh: bool = False
+) -> dict[str, Any]:
+    """An incident's IRWIN record from WFIGS Incident Locations, cached (``refresh``
+    re-fetches): ``name``, ``irwin_id``, ``state``, ``discovery`` (UTC), ``origin``
+    ((lon, lat) of the initial location, or None) and ``containment`` (UTC or None)."""
     irwin = canonical_irwin(irwin_id)
     path = (Path(cache_dir) if cache_dir else default_cache_dir()) / "incidents" / f"{irwin}.json"
-    if path.exists():
+    if path.exists() and not refresh:
         a = json.loads(path.read_text())
     else:
         with http_client(timeout=60) as c:

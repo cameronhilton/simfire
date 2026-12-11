@@ -449,6 +449,11 @@ def _utc(t: datetime) -> datetime:
     return t.replace(tzinfo=UTC)
 
 
+def _date_only(t: datetime) -> bool:
+    """True for a midnight time, which BurnMD uses for a date without a time of day."""
+    return (t.hour, t.minute, t.second, t.microsecond) == (0, 0, 0, 0)
+
+
 #: :func:`schedule` modes: "mapped" applies each line at ``LineDateTi`` (when it was mapped:
 #: built by then). "estimated" applies each segment at MITRE's back-calculated build time
 #: of its later vertex: a sensitivity run only, those times are estimates, not observations.
@@ -462,9 +467,13 @@ def schedule(fire: Fire, mode: str = "mapped") -> tuple[list, dict[str, int]]:
     Only lines with a :data:`TREATMENT_KIND` are used. Left out and counted: other line
     categories (``"no kind: <category>"``; burnouts are among them, the engine has no
     treatment for them), lines without ``LineDateTi`` (``"no time"``) and lines without
-    geometry (``"no geometry"``). In "estimated" mode, segments whose vertices have no
-    estimate (the list was cut off) fall back to ``LineDateTi`` (``"segments at mapped
-    time"``; ``"segments at estimated time"`` counts the others).
+    geometry (``"no geometry"``). A time of exactly midnight is taken to be a date without
+    a time of day (all 2018-2019 lines, some later ones): applying it at 00:00 UTC could put
+    a line in up to a day before it existed, so such lines are left out too (``"date only"``),
+    and in "estimated" mode a midnight vertex estimate counts as no estimate. In
+    "estimated" mode, segments whose vertices have no estimate (the list was cut off) fall
+    back to ``LineDateTi``. The keys ``"segments at mapped time"`` and ``"segments at
+    estimated time"`` count applied segments, not left-out ones.
     """
     from simfire.replay import ScheduledTreatment
 
@@ -486,6 +495,9 @@ def schedule(fire: Fire, mode: str = "mapped") -> tuple[list, dict[str, int]]:
         if ln.geometry is None:
             skip("no geometry")
             continue
+        if _date_only(ln.time):
+            skip("date only")
+            continue
         if mode == "mapped":
             out.append(ScheduledTreatment(_utc(ln.time), ln.kind, ln.geometry, ln.global_id))
             continue
@@ -500,6 +512,7 @@ def schedule(fire: Fire, mode: str = "mapped") -> tuple[list, dict[str, int]]:
             for a, b in zip(part, part[1:], strict=False):
                 ta = ln.vertex_times[k] if k < len(ln.vertex_times) else None
                 tb = ln.vertex_times[k + 1] if k + 1 < len(ln.vertex_times) else None
+                ta, tb = (None if v is None or _date_only(v) else v for v in (ta, tb))
                 t = max(ta, tb) if ta and tb else None
                 skip("segments at estimated time" if t else "segments at mapped time")
                 by_time.setdefault(t or ln.time, []).append([a, b])

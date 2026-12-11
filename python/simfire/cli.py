@@ -306,16 +306,25 @@ def _replay(args: argparse.Namespace) -> int:
             raise SystemExit(f"BurnMD fire {bfire.key} has no IRWIN ID")
         irwin = bfire.irwin_ids[0]
         if args.perimeters == "burnmd":
-            fire = burnmd.fire_record(bfire, fires.incident(irwin))
+            fire = burnmd.fire_record(bfire, fires.incident(irwin, refresh=args.refresh))
         else:
             fire = fires.fetch(irwin, refresh=args.refresh, progress=say)
         if args.mitigations != "none":
-            treatments, skipped = burnmd.schedule(bfire, args.mitigations)
+            treatments, counts = burnmd.schedule(bfire, args.mitigations)
+            segs = {k: n for k, n in counts.items() if k.startswith("segments at ")}
+            left = {k: n for k, n in counts.items() if k not in segs}
             say(
                 f"BurnMD {bfire.key}: {len(treatments)} line treatments at "
-                f"{args.mitigations} time; left out: "
-                + (", ".join(f"{n} {why}" for why, n in sorted(skipped.items())) or "none")
+                f"{args.mitigations} time"
+                + "".join(f", {n} {why}" for why, n in sorted(segs.items()))
+                + "; left out: "
+                + (", ".join(f"{n} {why}" for why, n in sorted(left.items())) or "none")
             )
+            if left.get("date only"):
+                say(
+                    f"  {left['date only']} lines have a date but no time of day; "
+                    "applying them at midnight UTC could precede the line, so they are not used"
+                )
     else:
         fire = fires.fetch(
             args.fire, year=args.year, state=args.state, refresh=args.refresh, progress=say

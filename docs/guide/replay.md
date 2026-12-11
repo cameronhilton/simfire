@@ -98,13 +98,16 @@ uv run simfire replay --burnmd Nevada/2020/Poodle --perimeters burnmd --mitigati
 ```
 
 - `--burnmd STATE/YEAR/NAME` picks the incident. `--perimeters burnmd` scores against
-  BurnMD's perimeters (WFIGS has none before 2021), with the discovery time and origin taken
+  BurnMD's perimeters (before 2021 WFIGS has at most the final one, the perimeter the lines
+  are most likely to trace), with the discovery time and origin taken
   from the incident's IRWIN record. `--perimeters wfigs` (the default) uses WFIGS.
 - `--mitigations mapped` applies each line when the simulation clock reaches its mapped
   time (`LineDateTi`), never earlier. Cells the simulated fire already burned are left
   alone. Line widths are the engine's global ones (`SimConfig` in
   `crates/simfire-core/src/engine.rs`), not the line's. Kinds follow
   `burnmd.TREATMENT_KIND`; burnouts, contained edges and roads are left out and counted.
+  Lines with a date but no time of day (all of 2018–2019, stored as midnight) are left
+  out too: applied at midnight UTC they could go in up to a day early.
 - `--mitigations estimated` uses MITRE's back-calculated per-vertex build times instead.
   These are estimates, not observations, and most are cut off, so use it only as a
   labelled sensitivity run.
@@ -119,4 +122,6 @@ so a line can only stop a simulation that is not already past it, and any skill 
 after the real fire stopped mostly measures the line's position, not the model. On Poodle
 2020 every line was mapped 70 h or more after discovery, when the untreated simulation had
 already burned 99.6% of the line cells, so skill was identical with and without lines
-(details: [PLAN](../PLAN.md), "N20 BurnMD findings", item 6).
+(details: [PLAN](../PLAN.md), "N20 BurnMD findings", item 6). That table's 120 h row,
+which carries the last perimeter forward, came from a one-off script, not from this
+command, which scores only BurnMD's own perimeters.

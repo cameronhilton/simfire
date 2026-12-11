@@ -397,6 +397,48 @@ def test_schedule_at_mapped_time(root):
         burnmd.schedule(fire, "early")
 
 
+def test_schedule_leaves_out_date_only_lines(root):
+    # A midnight LineDateTi is a date without a time of day: at 00:00 UTC the line could go
+    # in up to a day before it existed, so it is left out (and a midnight vertex estimate
+    # counts as no estimate).
+    import dataclasses
+
+    fire = burnmd.load_fire("California", 2020, "Valley", root=root)
+    fire.lines = [
+        dataclasses.replace(ln, time=ln.time.replace(hour=0, minute=0, second=0, microsecond=0))
+        if ln.time is not None and ln.kind == "dozer"
+        else ln
+        for ln in fire.lines
+    ]
+    trs, skipped = burnmd.schedule(fire, "mapped")
+    assert [t.label for t in trs] == ["H1", "H2"]
+    assert skipped["date only"] == 1
+    trs, _ = burnmd.schedule(fire, "estimated")
+    assert all(t.label != "D1" for t in trs)
+
+
+def test_incident_reads_its_cache(tmp_path):
+    # Offline: a cached IRWIN record is parsed without touching the network.
+    from simfire.data import fires
+
+    irwin = "A55E40C0-0000-4000-8000-000000000001"
+    cache = tmp_path / "incidents"
+    cache.mkdir()
+    attrs = {
+        "IncidentName": "Test",
+        "FireDiscoveryDateTime": 1599365700000,  # 2020-09-06 04:15 UTC
+        "InitialLatitude": 32.7,
+        "InitialLongitude": -116.6,
+        "POOState": "US-CA",
+        "ContainmentDateTime": None,
+    }
+    (cache / f"{fires.canonical_irwin(irwin)}.json").write_text(json.dumps(attrs))
+    inc = fires.incident(irwin, cache_dir=tmp_path)
+    assert inc["discovery"] == datetime(2020, 9, 6, 4, 15, tzinfo=UTC)
+    assert inc["origin"] == (-116.6, 32.7)
+    assert inc["state"] == "US-CA" and inc["containment"] is None
+
+
 def test_schedule_at_estimated_time(root):
     fire = burnmd.load_fire("California", 2020, "Valley", root=root)
     trs, skipped = burnmd.schedule(fire, "estimated")
