@@ -14,13 +14,28 @@ fuels from the newest version that predates the fire (LF2023 for a 2024 fire, so
 isn't already in the fuel map), and hourly ERA5-based weather at the point of origin from the
 Open-Meteo archive (10 m wind reduced to 20 ft by ÷1.15). Dead fuel moisture is spun up
 from 10 days of that weather before ignition. The fire is lit at the reported origin at
-discovery (moved to the nearest burnable cell inside the earliest perimeter when the origin
-is on a road or in town), or with `--start perimeter` from the earliest perimeter. At each
+discovery, or with `--start perimeter` from the earliest perimeter. At each
 perimeter time it reports Sørensen-Dice and Jaccard overlap of burned area and both areas.
 Nothing is fitted to the fire, and there is no suppression in the simulation.
 
+Reported origins are often approximate (a dispatch location) and sit on a road, in town or
+just outside the scar. When the earliest perimeter was mapped within 24 h of discovery, the
+fire is lit inside it instead. The replay looks at its burnable cells under the conditions at
+ignition (after the spin-up) and groups them into connected regions, the cells surface fire
+can reach from each other without breaching a road, stream or other non-burnable barrier
+(4-connected; why is in the comment above `replay.burnable_regions`). It takes the burnable
+cell inside the earliest perimeter nearest the origin whose region has at least 500 cells. If
+another region holds more of the earliest perimeter, it moves to that region's cell nearest
+the origin (`--ignition region`, the default since PLAN N29). Otherwise nothing moves.
+`--ignition nearest` keeps the older rule, which never switches regions. A replay that falls
+into a pocket beside the real scar can't burn into it (Thompson 2024 did; PLAN "N29
+findings"). The rule only counts perimeter cells per region: where flames breach the
+barriers between regions, or the winning region is much smaller and wins by a few cells, the
+old start can be the better one (PLAN N29 has the held-out record).
+
 The default example is the 2024 Post Fire near Gorman (6,300 ha of grass and shrub, mostly
-wildland), 5 ember seeds:
+wildland), 5 ember seeds. This table predates the region rule (`--ignition nearest`
+reproduces it); the region rule moves Post's ignition and scores lower on it (PLAN N29):
 
 | Perimeter (UTC) | Hours | Observed ha | Simulated ha, median [range] | Dice, median [range] |
 |---|---|---|---|---|
@@ -55,7 +70,9 @@ Each fire is scored on its perimeters up to 120 h after ignition, because later 
 measure suppression, which the simulation doesn't have. Perimeters smaller than half of an
 earlier one are WFIGS placeholder or partial records and are skipped. Fuel shares are the
 LANDFIRE FBFM40 groups inside the final perimeter (GR grass, GS grass-shrub, SH shrub, TU timber
-understory, TL timber litter, NB non-burnable). Results for 5 ember seeds, untuned (Dec 2026):
+understory, TL timber litter, NB non-burnable). Results for 5 ember seeds, untuned (Dec 2026),
+with the ignition rule before N29 (`--ignition nearest`; the region rule moves Post, Bridge
+and Pearl Hill, see PLAN "N29 findings"):
 
 | Fire | Fuels in the scar | Scored (h) | Observed ha | Simulated ha, median [range] | Dice median | Dice last | Runs at edge | What goes wrong |
 |---|---|---|---|---|---|---|---|---|

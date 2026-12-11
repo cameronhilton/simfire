@@ -405,6 +405,7 @@ Each item is done when its acceptance check passes and its §0 row (or IDEAS ent
 | N26 | **Cured cropland as fuel**: LANDFIRE maps farmland as non-burnable, but dryland wheat burns in July–August (Pearl Hill under-predicts; Apple Acres is grass among farms) | An opt-in map from LANDFIRE EVT agriculture classes to a grass model by month, tested on the fit fires that contain cropland | Open. Check first (N22) how much observed scar lies on NB cells per fire |
 | N27 | **Calibration, second round**: N2's three global knobs found nothing; refit with the N22 error split as the target (rate and direction separately), adding wind reduction and a per-fuel-group spread adjustment, fit set only | Held-out skill before/after, knobs documented, no per-fire tuning | Open. Only after N23–N26 say where the error is: tuning knobs over a wrong wind fits noise |
 | N28 | **Satellite arrival times** (VIIRS 375 m via NASA FIRMS) for scoring and diagnosis: hour-level growth instead of 1–2 perimeters a day | Arrival-time error per fire on the fit set; replay scorer reads FIRMS detections | Open. FIRMS needs a free MAP_KEY, which Cameron would request (outside service) |
+| N29 | **Ignition-region rule** (N22 recommendation 1): with an origin start and an early first perimeter, light the fire in the connected burnable region holding the most of that perimeter, not just the nearest burnable cell with 500 connected cells | Fit set before/after (`simfire diagnose --set fit --seeds 3`); only fires whose ignition moves may change; held-out once for the record. Default only if the fit set supports it | **Done** (simfire-9c, 2026-12-10; code `1bd955d`): `ReplayConfig.ignition = "region"` (default) or `"nearest"` (the old rule); `--ignition` on `simfire replay`, `export-web` and `diagnose`. Fit set: only Thompson moves, Dice median 0.049 → 0.512; the other four origin-start fires are identical in every seed. Held-out, for the record: 3 of 10 move, Pearl Hill up (0.14 → 0.62), Post and Bridge down. Post fixture drift regenerated. See "N29 findings" below |
 
 #### N3 wind options (checked 2026-12-10)
 WindNinja (USFS Missoula Fire Sciences Lab, `firelab/windninja`) is public domain (17 U.S.C. 105) with BSD-licensed outside contributions, so it is compatible with this repo and can be read and ported freely. It is actively maintained and validated on the Askervein and Bolund field campaigns. Its default mode is a mass-conserving solver; the optional momentum solver runs OpenFOAM.
@@ -460,7 +461,7 @@ Per fire, the dominant component:
 **Fuel (for N26):** NB cells are 2–9% of each fit scar and agriculture ≤ 1%. Most NB in the scars is urban and barren (Apple Acres: 7.8% barren). Cropland as fuel is not supported by the fit set. Pearl Hill (held-out, 3% agriculture in the scar, and the fire Cameron's cropland hypothesis came from) can't be used to choose it.
 
 **Recommendation, in order:**
-1. **Ignition-region rule** (new, small; not one of N23–N28): ignite in the burnable region that holds most of the first perimeter (or several cells across it), not just the nearest burnable cell with 500 neighbours. It fixes the Thompson pathology. It changes `replay.ignition_cell`, so the drift suite's Post replay may move and must be regenerated with a reason. Design it on the fit set only.
+1. **Ignition-region rule** (new, small; not one of N23–N28): ignite in the burnable region that holds most of the first perimeter (or several cells across it), not just the nearest burnable cell with 500 neighbours. It fixes the Thompson pathology. It changes `replay.ignition_cell`, so the drift suite's Post replay may move and must be regenerated with a reason. Design it on the fit set only. Done as N29 (see "N29 findings").
 2. **N24, hold after stop, as a scoring split first**: growth beyond the observed fire in held intervals is ≥ 0.5× the final scar on 4 of 6 fit fires (Airport 0.67×, Thompson 0.72×, Kartar 3.5×, Apple Acres 3.9×); Chelan Hills only catches up. Scoring free and held periods separately costs nothing and stops this from masking the other errors. A containment model is a later, riskier step.
 3. **N23, better wind**: the first-interval wind disagrees with the observed growth by 145° (Kartar), 88° (Lake) and 56° (Apple Acres), and Chelan Hills' reanalysis night is calm. Direction is the largest free-burning error on 3–4 of 6 fires. This is the strongest physics case, but the data can't show that HRRR or stations would be right where Open-Meteo is wrong; test it on these fires.
 4. **N25, wind ensembles**: cheap, but ±30° would not cover the 90–145° misses. Useful after N23 to express the remaining spread.
@@ -470,6 +471,36 @@ Per fire, the dominant component:
 **Held-out, for the record only (nothing chosen from it):** all ten scored fires ran from cache (Valley has no scored perimeters). The same patterns show up: first-interval direction errors above 100° on Sites, Borel, Bridge and York; held overshoot ≥ 1× the scar on Post and Franklin; and the ignition region holds ≤ 18% of the first perimeter on Post (7%), Franklin (0%) and Pearl Hill (18%, origin 6.4 km away). Table: `~/.cache/simfire/n22/holdout.md`.
 
 **Limits:** centroid bearings are crude for ring-shaped later growth and for perimeter starts. The held rule (< 5% growth) misses fires that are only partly contained (Lake). Timing uses mapping times, which are upper bounds on arrival. Wind is the single Open-Meteo point the replay uses, not what the fire saw.
+
+#### N29 findings (simfire-9c, 2026-12-10)
+**Rule** (`replay.ignition_cell`, code `1bd955d`): with `start="origin"` and a first perimeter mapped ≤ 24 h after discovery, take the cell the old rule picks (the burnable cell inside the first perimeter nearest the reported origin whose region has ≥ 500 cells). If another region of ≥ 500 cells holds more of the first perimeter, move to that region's cell inside the perimeter nearest the origin. Ties keep the old cell, so a fire whose origin region already holds the most never moves. Burnable means rate of spread > 0 at ignition, after the spin-up, as the old rule saw it. Regions are 4-connected. Without a breach, the engine's spread reaches exactly the 4-connected burnable cells: a diagonal or knight step between burnable cells is open without a breach only when the cells it passes are open. The source comment above `replay.burnable_regions` points at `Simulation::travel`. `simfire diagnose` now takes the region at ignition too (`ReplayResult.ignition_region`), not at the end of the run as in N22. On the fit set that changes no number. On the held-out set it turns Franklin's 0% into 57%, so Franklin's N22 "0%" was the end-of-run artifact the N22 review suspected.
+
+**Fit set, before/after** (3 seeds, 120 h, untuned, offline; before = `v3` a948481, after = the region rule; `--ignition nearest` on the new code reproduces "before" exactly in every interval of every seed). Raw output is in `~/.cache/simfire/n29-ignition/` (`before-fit.*`, `after-region-fit.*`, `after-nearest-fit.*`, `fit-before-after.md`).
+
+| Fire | Ignition moved | First perimeter in the ignition region | Dice median | Free growth Dice median | First-interval growth Dice | Every interval identical |
+|---|---|---|---|---|---|---|
+| Lake 2024 | no | 55% | 0.366 | 0.034 | 0.034 | yes |
+| Airport 2024 (perimeter start) | n/a | n/a | 0.669 | 0.216 | 0.527 | yes |
+| **Thompson 2024** | **yes**, (133, 215) → (141, 192), 1.3 km from the origin | **7% → 59%** | **0.049 → 0.512** | 0.000 → 0.041 | 0.005 → 0.070 | no |
+| Kartar 2026 | no | 98% | 0.457 | 0.031 | 0.041 | yes |
+| Chelan Hills 2026 | no | 57% | 0.474 | 0.010 | 0.010 | yes |
+| Apple Acres 2025 | no | 92% | 0.316 | 0.256 | 0.188 | yes |
+
+Thompson's Dice at 28, 51 and 105 h goes from 0.075, 0.057, 0.040 to 0.549, 0.580, 0.292, the same as the N22 counterfactual. Its first perimeter is still far too small (45 vs 1,213 ha at 5.6 h), and the held excess grows from 1,103 to 4,082 ha (2.7× the scar): the fire now burns in the fuel the real one burned, and keeps burning after the real one stopped (N24). The fit set supports the rule as the default: one fire improves a lot and nothing else moves.
+
+**Held-out, once, for the record only (nothing chosen from it).** Before = N22's `holdout.v2.json`; after = `after-region-holdout.*`.
+
+| Fire | Ignition moved | First perimeter in region, before → after | Dice median, before → after |
+|---|---|---|---|
+| Pearl Hill 2026 | yes (origin 7.7 km away) | 18% → 65% | 0.144 → 0.620 |
+| Post 2024 | yes | 7% → 21% | 0.471 → 0.341 |
+| Bridge 2024 | yes, 2 cells | 46% → 46% | 0.552 → 0.299 |
+| Sites, Franklin, Borel, Basin, York, Lower Sugarloaf | no | unchanged (Franklin 0% → 57%: the at-ignition fix above) | identical in every seed |
+| Mountain 2024 (perimeter start) | n/a | n/a | identical |
+
+The mean of the ten Dice medians goes from 0.479 to 0.489. The two losses share a pattern the fit set can't show: a small edge in perimeter share. On Post the first perimeter is split among many small regions (the largest holds 21%), and the old cell's fire breached the roads around its 276 ha region and ran with the real one to 5,235 ha by 33 h. On Bridge both regions round to 46%; the winner has a few cells more but is 1,660 ha against the old region's 38,853 ha. The rule treats region borders as hard walls and ignores region size. They were on Thompson (100% of its burned cells stayed in its pocket), but where flames breach them, a small edge in perimeter share isn't worth a move. A guard (e.g. move only when the new region holds a majority of the first perimeter, or a clear margin over the old one) would have kept Post and Bridge and moved Thompson and Pearl Hill. It was **not** adopted: it comes from held-out fires, and no fit fire tests it. Adopting it needs new fit-set evidence (more fit fires with moved ignitions) or Cameron's call.
+
+**Drift:** the Post fixture (`tests/data/replay_post_2024`, cropped) moves. On its cropped grid the old cell (101, 99) sits in a 276 ha region holding 7% of the 816 ha first perimeter; the rule moves it to (78, 138), a 433 ha region holding 21%. Dice at 5.0/7.4/22.1/33.5/43.4 h falls from 0.45/0.40/0.26/0.43/0.49 to 0.02/0.10/0.10/0.32/0.39, and simulated area at 43.4 h from 2,698 to 1,828 ha. The Apple Acres and procedural cases didn't move. Not updated: the checked-in viewer gallery bundles for Thompson and Post (`web/gallery/`, outside this lane's claim) still carry the old ignition cell, and so do the Post and held-out tables in the replay guide, which were made with the old rule (`--ignition nearest` reproduces them).
 
 ### Decisions needed from Cameron
 1. ~~**Wind** (N3)~~: decided 2026-12-10, option C.
