@@ -14,6 +14,7 @@ import numpy as np
 
 from simfire import Moisture, Scenario, mph
 from simfire.data.weather import MODELS as WEATHER_MODELS
+from simfire.replay import SCORE_UNTIL
 
 MOISTURE = {
     "very-dry": Moisture.very_dry,
@@ -370,6 +371,7 @@ def _replay(args: argparse.Namespace) -> int:
         wind_model=args.wind_model,
         wind_mesh=args.wind_mesh,
         weather_model=args.weather_model,
+        score_until=args.score_until,
     )
     wx = replay.fetch_weather(fire, cfg)
     results = []
@@ -439,6 +441,7 @@ def _replay_set(args: argparse.Namespace) -> int:
             wind_model=args.wind_model,
             wind_mesh=args.wind_mesh,
             weather_model=args.weather_model,
+            score_until=args.score_until,
         )
         wx = replay.fetch_weather(fire, cfg)
         t0 = time.perf_counter()
@@ -456,19 +459,25 @@ def _replay_set(args: argparse.Namespace) -> int:
     if not rows:
         return 0
     hours = args.max_hours or fire_set.SET_MAX_HOURS
-    print(f"\n{args.set}: {args.seeds} seeds, perimeters up to {hours:g} h, untuned\n")
+    until = ", scored to the end of the free phase" * (args.score_until == "held")
+    print(f"\n{args.set}: {args.seeds} seeds, perimeters up to {hours:g} h{until}, untuned\n")
     print(
         "| Fire | Fuels | Grid | Perimeters (h) | Observed ha | Simulated ha, median "
-        "[range] | Dice median | Dice last | Runs at edge |"
+        "[range] | Dice median | Dice last | Runs at edge | Free-phase Dice median "
+        "| Free phase / free / held perimeters | Held overshoot (× last observed) |"
     )
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for f, w, h, s in rows:
         lo, hi = s["sim_ha_range"]
+        ratio = s["held_excess_ratio"]
         print(
             f"| {f.name.title()} {f.year} | {f.fuels.split(',')[0]} | {w}×{h} | "
             f"{s['perimeters']} ({s['first_hours']:.0f}–{s['last_hours']:.0f}) | "
             f"{s['obs_ha']:,.0f} | {s['sim_ha']:,.0f} [{lo:,.0f}–{hi:,.0f}] | "
-            f"{s['dice_median']:.2f} | {s['dice_last']:.2f} | {s['edge_runs']}/{s['runs']} |"
+            f"{s['dice_median']:.2f} | {s['dice_last']:.2f} | {s['edge_runs']}/{s['runs']} | "
+            f"{s['free_phase_dice_median']:.2f} | {s['free_phase_perimeters']} / "
+            f"{s['free_perimeters']} / {s['held_perimeters']} | "
+            f"{s['held_excess_ha']:,.0f} ha ({'–' if ratio is None else f'{ratio:.2f}'}×) |"
         )
     if args.json:
         Path(args.json).write_text(json.dumps(runs, indent=2))
@@ -875,6 +884,13 @@ def main(argv: list[str] | None = None) -> int:
         default="none",
         help="apply BurnMD's suppression lines as treatments: at the time each was mapped, "
         "or (sensitivity only) at MITRE's estimated build times",
+    )
+    rp.add_argument(
+        "--score-until",
+        choices=list(SCORE_UNTIL),
+        default="end",
+        help="end (default): score every perimeter; held: stop after the free phase, the "
+        "perimeters before the observed fire first grew < 5%% (PLAN N24; shorter runs)",
     )
     rp.add_argument("--json", help="write the scores as JSON here")
     rp.add_argument("--png", help="write a PNG of the last perimeter over the simulation")

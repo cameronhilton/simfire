@@ -173,6 +173,9 @@ def test_diagnose_post_fixture():
         assert r["obs_ha"] == pytest.approx(o.obs_ha)
         assert r["dice"] == pytest.approx(o.dice)
         assert r["wind_speed"] > 0 and 0 <= r["wind_toward"] < 360
+    # One held rule for both modules (PLAN N24).
+    assert diagnose.HELD_GROWTH is replay.HELD_GROWTH
+    assert [r["held"] for r in rows] == res.held
     ign = d["ignition"]
     assert ign["offset_m"] >= 0 and ign["region_ha"] > 0
     assert 0 < ign["first_perimeter_in_region"] <= 1

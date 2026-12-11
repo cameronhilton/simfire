@@ -91,6 +91,9 @@ def test_perimeters_ordered_in_bounds_and_rasterized(exported):
     assert [p["scored"] for p in perims] == [
         m - block["ignition_minutes"] <= 8 * 60 for m in minutes
     ]
+    # Scored perimeters carry the free/held flag (PLAN N24); the others None.
+    assert [p["held"] is None for p in perims] == [not p["scored"] for p in perims]
+    assert [p["held"] for p in perims if p["scored"]][0] is False
 
 
 def test_weather_schedule_is_what_replay_applies(exported):

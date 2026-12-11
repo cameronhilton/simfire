@@ -435,3 +435,116 @@ def test_bundle_scenario_name_is_a_slug(tmp_path):
     (tmp_path / "fire.json").write_text(json.dumps(rec))
     _, scn, _ = replay.load_bundle(tmp_path)
     assert scn.name == "mt-st-helena-north-2024" == fires.slug(scn.name)
+
+
+# ---- free and held perimeters (PLAN N24) ---------------------------------------------------
+
+
+def test_held_flags_follow_the_largest_earlier_perimeter():
+    # Apple Acres 2025's observed areas: it stopped after 11 h (1,121 is a redrawn perimeter).
+    assert replay.held_flags([365, 1310, 1121, 1313, 1314]) == [False, False, True, True, True]
+    # The threshold is 5% over the largest earlier area, not over the previous one.
+    assert replay.HELD_GROWTH == 0.05
+    assert replay.held_flags([100, 104.9, 110.25]) == [False, True, False]
+    assert replay.held_flags([100, 50, 104, 110]) == [False, True, True, False]
+    # The first perimeter is never held; ``start`` (the seed perimeter) counts as earlier.
+    assert replay.held_flags([100, 104], start=200) == [False, True]
+    assert replay.held_flags([100, 300], start=200) == [False, False]
+    assert replay.held_flags([]) == []
+
+
+def test_free_phase_ends_before_the_first_held_perimeter():
+    # A fire that stalls, then grows again (Lake 2024): only the perimeters before the stall.
+    held = replay.held_flags([10, 20, 20, 30, 40])
+    assert held == [False, False, True, False, False]
+    assert replay.free_phase(held) == 2
+    assert replay.free_phase([False, False, False]) == 3
+    assert replay.free_phase([False, True, False]) == 1
+
+
+def test_held_excess_counts_growth_beyond_the_observed_fire_while_held():
+    obs = [100.0, 200.0, 200.0, 200.0]
+    held = [False, False, True, True]
+    # A run ahead of the fire: 300 - max(150, 200) = 100, then 350 - max(300, 200) = 50.
+    sim = [50.0, 150.0, 300.0, 350.0]
+    assert replay.held_excess(obs, sim, held, [0.0, *sim[:-1]]) == 150.0
+    # A trailing run that only catches up adds nothing; free intervals never count.
+    sim = [50.0, 100.0, 180.0, 200.0]
+    assert replay.held_excess(obs, sim, held, [0.0, *sim[:-1]]) == 0.0
+    sim = [500.0, 900.0, 900.0, 900.0]
+    assert replay.held_excess(obs, sim, held, [0.0, *sim[:-1]]) == 0.0
+    assert replay.interval_excess(1200.0, 800.0, 1000.0) == 200.0
+
+
+def _post_with_a_held_perimeter():
+    """The Post bundle's first two perimeters (5.0 and 7.4 h after discovery) and a copy of
+    the second mapped an hour later: the fire did not grow, so that one is held."""
+    import dataclasses
+
+    fire, scn, wx = replay.load_bundle(POST)
+    second = fire.perimeters[1]
+    copy = dataclasses.replace(second, time=second.time + dt.timedelta(hours=1))
+    return dataclasses.replace(fire, perimeters=[*fire.perimeters[:2], copy]), scn, wx
+
+
+def test_summary_adds_the_phase_split_and_keeps_the_old_fields():
+    import dataclasses
+
+    fire, scn, wx = _post_with_a_held_perimeter()
+    cfg = replay.ReplayConfig(max_hours=9.0, spotting=False)
+    res = replay.run(fire, scn, wx, cfg)
+    obs = res.observations
+    assert [round(o.hours, 1) for o in obs] == [5.0, 7.4, 8.4]
+    assert res.held == [False, False, True]
+    assert res.ignition_ha == pytest.approx(0.09)  # the ignition cell, 30 m
+
+    s = json.loads(json.dumps(res.summary()))
+    # The existing fields are exactly what they were; the split is one new key.
+    old = {
+        "fire": res.fire,
+        "irwin_id": res.irwin_id,
+        "ignition_time": res.ignition_time.isoformat(),
+        "ignition_cell": list(res.ignition_cell),
+        "config": dataclasses.asdict(cfg),
+        "observations": [{**dataclasses.asdict(o), "time": o.time.isoformat()} for o in obs],
+    }
+    assert {k: v for k, v in s.items() if k != "phases"} == old
+    assert set(s["observations"][0]) == {f.name for f in dataclasses.fields(replay.Observation)}
+    p = s["phases"]
+    assert p["held"] == [False, False, True]
+    assert (p["free_phase_perimeters"], p["free_perimeters"], p["held_perimeters"]) == (2, 2, 1)
+    assert p["free_phase_dice_median"] == pytest.approx(np.median([obs[0].dice, obs[1].dice]))
+    assert p["dice_median"] == pytest.approx(np.median([o.dice for o in obs]))
+    excess = max(0.0, obs[2].sim_ha - max(obs[1].sim_ha, obs[1].obs_ha))
+    assert p["held_excess_ha"] == pytest.approx(excess)
+    assert p["held_excess_ratio"] == pytest.approx(excess / obs[2].obs_ha)
+    table = res.table().splitlines()
+    assert "(held)" in table[3] and "(held)" not in table[2] and "free phase" in table[-1]
+
+    # Ensembles: the old keys keep their values, the new ones are added.
+    e = replay.ensemble_summary([res, res])
+    assert e["dice_median"] == pytest.approx(np.median([o.dice for o in obs]))
+    assert e["perimeters"] == 3 and e["runs"] == 2
+    assert e["free_phase_dice_median"] == pytest.approx(p["free_phase_dice_median"])
+    assert e["held_excess_ha"] == pytest.approx(excess)
+    assert e["held_perimeters"] == 1
+    assert "(held)" in replay.ensemble_table([res, res])
+
+
+def test_score_until_held_stops_after_the_free_phase():
+    import dataclasses
+
+    fire, scn, wx = _post_with_a_held_perimeter()
+    cfg = replay.ReplayConfig(max_hours=9.0, spotting=False)
+    full = replay.run(fire, scn, wx, cfg)
+    short = replay.run(fire, scn, wx, dataclasses.replace(cfg, score_until="held"))
+    # The same run, cut before the first held perimeter.
+    assert [dataclasses.asdict(o) for o in short.observations] == [
+        dataclasses.asdict(o) for o in full.observations[:2]
+    ]
+    assert short.held == [False, False] and short.sim.time < full.sim.time
+    p = short.phases()
+    assert p["held_perimeters"] == 0 and p["held_excess_ha"] == 0.0
+    assert p["free_phase_dice_median"] == full.phases()["free_phase_dice_median"]
+    with pytest.raises(ValueError, match="score_until"):
+        replay.run(fire, scn, wx, dataclasses.replace(cfg, score_until="contained"))

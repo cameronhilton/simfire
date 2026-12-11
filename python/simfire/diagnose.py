@@ -55,13 +55,16 @@ from typing import Any
 
 import numpy as np
 
+from simfire import replay
+
 #: Rotations (degrees, clockwise) of the simulated growth tried for the rotation-corrected
 #: Dice: the full circle, since some fit fires run 90-180 degrees off.
 ROTATIONS = tuple(range(-175, 181, 5))
 
 #: An interval whose observed area ends less than this fraction above the largest earlier
-#: perimeter's area is "held": the real fire had (nearly) stopped.
-HELD_GROWTH = 0.05
+#: perimeter's area is "held": the real fire had (nearly) stopped. The rule lives in
+#: :func:`simfire.replay.held_flags`, which the replay's free/held scores use too.
+HELD_GROWTH = replay.HELD_GROWTH
 
 #: Hours past the last scored perimeter the simulation may run on to time a late arrival.
 EXTEND_HOURS = 48.0
@@ -204,7 +207,7 @@ def intervals(
     """
     seed = arrival <= ignition_minutes  # the ignition cell, or the seed perimeter
     prev_obs, prev_sim = seed, seed
-    max_obs_cells = int(seed.sum())
+    held = replay.held_flags([int(o.astype(bool).sum()) for o in observed], start=int(seed.sum()))
     horizon = (sim_time - ignition_minutes) / 60.0 if sim_time is not None else None
     out = []
     for i, (obs, h) in enumerate(zip(observed, hours, strict=True)):
@@ -224,7 +227,7 @@ def intervals(
             "growth_ratio": ng_sim / ng_obs if ng_obs else None,
             "dice": dice(sim, obs),
             "growth_dice": dice(g_sim, g_obs),
-            "held": bool(i and n_obs < (1 + HELD_GROWTH) * max_obs_cells),
+            "held": held[i],
         }
         co, cs = centroid_offset(g_obs, cell), centroid_offset(g_sim, cell)
         row["obs_bearing"] = (bearing(*co) - rotation) % 360 if co else None
@@ -245,7 +248,6 @@ def intervals(
         row["timing_horizon_hours"] = horizon
         out.append(row)
         prev_obs, prev_sim = obs, sim
-        max_obs_cells = max(max_obs_cells, n_obs)
     return out
 
 
@@ -376,9 +378,9 @@ def _late_median(values) -> float | None:
 
 def _held_excess_ha(row: dict[str, Any], obs_max: float) -> float:
     """Simulated area added in a held interval beyond the larger of where the run started
-    the interval and the largest observed area so far: overshoot, not catching up."""
-    start = row["sim_ha"] - row["sim_growth_ha"]
-    return max(0.0, row["sim_ha"] - max(start, obs_max))
+    the interval and the largest observed area so far: overshoot, not catching up
+    (:func:`simfire.replay.interval_excess`)."""
+    return replay.interval_excess(row["sim_ha"], row["sim_ha"] - row["sim_growth_ha"], obs_max)
 
 
 def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -406,12 +408,13 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     final_obs = per[-1]["obs_ha"]
 
     def held_excess(run: dict[str, Any]) -> float:
-        total, obs_max = 0.0, 0.0
-        for row in run["intervals"]:
-            if row["held"]:
-                total += _held_excess_ha(row, obs_max)
-            obs_max = max(obs_max, row["obs_ha"])
-        return total
+        rows = run["intervals"]
+        return replay.held_excess(
+            [r["obs_ha"] for r in rows],
+            [r["sim_ha"] for r in rows],
+            [r["held"] for r in rows],
+            [r["sim_ha"] - r["sim_growth_ha"] for r in rows],
+        )
 
     excess = _median([held_excess(r) for r in runs]) or 0.0
     # Both held totals are medians over seeds of each seed's total, so excess <= growth.
@@ -423,6 +426,7 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     from simfire.calibrate import growth_phase
 
     n_growth = growth_phase([r["obs_ha"] for r in per])
+    n_free = replay.free_phase([r["held"] for r in per])
     return {
         "intervals": per,
         "growth_perimeters": n_growth,
@@ -453,6 +457,9 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "free_growth_dice_median": _median([r["growth_dice"] for r in free]),
         "free_rotated_growth_dice_median": _median([r["rotated_growth_dice"] for r in free]),
         "dice_median": _median([r["dice"] for r in per]),
+        # The free phase (replay.free_phase): the perimeters before the first held one.
+        "free_phase_perimeters": n_free,
+        "free_phase_dice_median": _median([r["dice"] for r in per[:n_free]]),
         "held_intervals": len(held),
         "held_sim_growth_ha": held_growth or 0.0,
         "held_obs_growth_ha": sum(r["obs_growth_ha"] for r in held),
@@ -485,7 +492,7 @@ def _run_one(task: tuple[str, str, int, float, dict[str, Any]]) -> dict[str, Any
     set_name, key, seed, max_hours, options = task
     import dataclasses
 
-    from simfire import calibrate, replay
+    from simfire import calibrate
 
     f, rec, scn, wx = calibrate._load(key, set_name, options["weather_model"])
     cfg = dataclasses.replace(calibrate._config(f, {}, seed), max_hours=max_hours, **options)

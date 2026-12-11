@@ -24,6 +24,12 @@ Skill scores, per observation time, over cells: Sørensen-Dice ``2|S∩O| / (|S|
 Jaccard ``|S∩O| / |S∪O|`` (1 = perfect, 0 = no overlap). With ``start="perimeter"`` the seed
 perimeter counts toward both S and O, so scores have a floor from the shared seed: when the
 fire grows little, Dice is near 1 whatever the model does. Compare growth, not just Dice.
+
+Scores are also split by phase (PLAN N24; :meth:`ReplayResult.phases`): a scored perimeter is
+*held* when the observed fire had stopped growing (:func:`held_flags`), and the *free phase*
+is every perimeter before the first held one (:func:`free_phase`). The free-phase Dice
+measures the free-burning prediction; the held overshoot (:func:`held_excess`) measures the
+missing suppression. ``ReplayConfig.score_until="held"`` scores the free phase only.
 """
 
 from __future__ import annotations
@@ -64,6 +70,66 @@ def skill(sim_burned: np.ndarray, observed: np.ndarray, cell_ha: float) -> dict[
 
 def _touches_edge(mask: np.ndarray) -> bool:
     return bool(mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any())
+
+
+# ---- free and held perimeters (PLAN N22, N24) ----------------------------------------------
+#
+# The simulation has no suppression, so once crews hold a real fire it keeps burning and every
+# later perimeter scores worse. These helpers split a replay's scored perimeters into the ones
+# where the observed fire was still growing ("free") and the ones where it had (nearly)
+# stopped ("held"), using only the observed areas, so the split is the same in every run
+# and never looks at the simulation. simfire.diagnose uses the same rule.
+
+#: A scored perimeter is "held" when its observed area is less than this fraction above the
+#: largest earlier one (perimeters are sometimes redrawn a little smaller): the real fire had
+#: (nearly) stopped, by suppression, weather or fuel. The first scored perimeter is never held.
+HELD_GROWTH = 0.05
+
+
+def held_flags(areas: Sequence[float], start: float = 0.0) -> list[bool]:
+    """Per scored perimeter (observed areas ``areas``, oldest first, in any one unit): whether
+    the observed fire was held (:data:`HELD_GROWTH`). ``start`` is the area burning at
+    ignition (the seed perimeter for a perimeter start), which counts as an earlier one."""
+    out, largest = [], start
+    for i, a in enumerate(areas):
+        out.append(bool(i and a < (1 + HELD_GROWTH) * largest))
+        largest = max(largest, a)
+    return out
+
+
+def free_phase(held: Sequence[bool]) -> int:
+    """How many leading perimeters are the *free phase*: every perimeter before the first
+    held one (all of them if none is held). A fire that grows again after a held perimeter
+    has later free perimeters too; they are not in the free phase."""
+    return next((i for i, h in enumerate(held) if h), len(held))
+
+
+def interval_excess(sim_ha: float, start_ha: float, obs_max_ha: float) -> float:
+    """Simulated area added in an interval (from ``start_ha`` to ``sim_ha``) beyond the larger
+    of where the run started it and the largest observed area so far: overshoot, not a
+    trailing run catching up."""
+    return max(0.0, sim_ha - max(start_ha, obs_max_ha))
+
+
+def held_excess(
+    obs_ha: Sequence[float],
+    sim_ha: Sequence[float],
+    held: Sequence[bool],
+    start_ha: Sequence[float],
+) -> float:
+    """The held overshoot (ha) of one run: :func:`interval_excess` summed over the held
+    intervals. Per scored perimeter, oldest first: observed and simulated area, the
+    :func:`held_flags` flag and the simulated area at the start of its interval."""
+    total, obs_max = 0.0, 0.0
+    for o, s, h, s0 in zip(obs_ha, sim_ha, held, start_ha, strict=True):
+        if h:
+            total += interval_excess(s, s0, obs_max)
+        obs_max = max(obs_max, o)
+    return total
+
+
+#: ``ReplayConfig.score_until`` values: score every perimeter, or stop after the free phase.
+SCORE_UNTIL = ("end", "held")
 
 
 @dataclass
@@ -107,6 +173,10 @@ class ReplayConfig:
     #: Forecast API (2018 on, contiguous US). :func:`fetch_weather` reads it, and
     #: :func:`run` checks the weather it is given came from it.
     weather_model: str = "era5"
+    #: "end": score every perimeter (after ``max_hours``). "held": stop after the free phase
+    #: (:func:`free_phase`), the perimeters before the observed fire was first held, so the
+    #: run ends there too. Opt-in (PLAN N24); the free phase comes from the observed areas only.
+    score_until: str = "end"
 
 
 @dataclass(frozen=True)
@@ -175,6 +245,34 @@ class ReplayResult:
     #: ``start="origin"``: the ignition cell's 4-connected burnable region at ignition
     #: (:func:`burnable_region`), the cells surface fire can reach without a breach.
     ignition_region: np.ndarray | None = field(repr=False, default=None)
+    #: Per observation: the observed fire was held (:func:`held_flags`, on cell counts, with
+    #: the cells burning at ignition as the start).
+    held: list[bool] = field(default_factory=list)
+    #: Area burning at ignition (ha): the ignition cell, or the seed perimeter's burnable cells.
+    ignition_ha: float = 0.0
+
+    def phases(self) -> dict[str, Any]:
+        """Scores split by phase (PLAN N24): the all-perimeter median Dice, the median Dice
+        over the free phase (:func:`free_phase`), perimeter counts, and the held overshoot
+        (:func:`held_excess`; ``held_excess_ratio`` is it over the last observed area)."""
+        obs = self.observations
+        held = self.held or [False] * len(obs)
+        n = free_phase(held)
+        sim = [o.sim_ha for o in obs]
+        excess = held_excess([o.obs_ha for o in obs], sim, held, [self.ignition_ha, *sim[:-1]])
+        final = obs[-1].obs_ha
+        return {
+            "held_growth": HELD_GROWTH,
+            "held": list(held),
+            "free_phase_perimeters": n,
+            "free_perimeters": len(held) - sum(held),
+            "held_perimeters": sum(held),
+            "dice_median": float(np.median([o.dice for o in obs])),
+            "free_phase_dice_median": float(np.median([o.dice for o in obs[:n]])),
+            "free_phase_last_hours": obs[n - 1].hours,
+            "held_excess_ha": excess,
+            "held_excess_ratio": excess / final if final else None,
+        }
 
     def summary(self) -> dict[str, Any]:
         out = {
@@ -187,6 +285,7 @@ class ReplayResult:
         }
         if self.treatments:
             out["treatments"] = [{**asdict(t), "time": t.time.isoformat()} for t in self.treatments]
+        out["phases"] = self.phases()
         return out
 
     def table(self) -> str:
@@ -194,12 +293,29 @@ class ReplayResult:
             f"{'perimeter (UTC)':17s} {'hours':>6s} {'observed ha':>11s} {'sim ha':>9s} "
             f"{'Dice':>6s} {'Jaccard':>7s}"
         ]
-        for o in self.observations:
+        held = self.held or [False] * len(self.observations)
+        for o, h in zip(self.observations, held, strict=True):
             rows.append(
                 f"{o.time:%Y-%m-%d %H:%M} {o.hours:6.1f} {o.obs_ha:11,.0f} {o.sim_ha:9,.0f} "
-                f"{o.dice:6.3f} {o.jaccard:7.3f}" + ("  (sim reached grid edge)" * o.sim_at_edge)
+                f"{o.dice:6.3f} {o.jaccard:7.3f}"
+                + ("  (sim reached grid edge)" * o.sim_at_edge)
+                + ("  (held)" * h)
             )
+        rows.append(_phase_line(self.phases()))
         return "\n".join(rows)
+
+
+def _phase_line(p: dict[str, Any]) -> str:
+    """The free/held footer of :meth:`ReplayResult.table` and :func:`ensemble_table`."""
+    n, total = p["free_phase_perimeters"], p["free_perimeters"] + p["held_perimeters"]
+    ratio = p["held_excess_ratio"]
+    return (
+        f"free phase: first {n} of {total} perimeters (to {p['free_phase_last_hours']:.1f} h), "
+        f"Dice median {p['free_phase_dice_median']:.3f} (all {p['dice_median']:.3f}); "
+        f"held: {p['held_perimeters']} perimeters, simulated growth beyond the observed fire "
+        f"{p['held_excess_ha']:,.0f} ha"
+        + (f" ({ratio:.2f}x the last observed area)" if ratio is not None else "")
+    )
 
 
 #: A perimeter smaller than this fraction of an earlier one is taken to be a partial or
@@ -431,6 +547,8 @@ def run(
         raise ValueError(f"start must be 'origin' or 'perimeter', got {cfg.start!r}")
     if cfg.ignition not in IGNITION_RULES:
         raise ValueError(f"ignition must be one of {IGNITION_RULES}, got {cfg.ignition!r}")
+    if cfg.score_until not in SCORE_UNTIL:
+        raise ValueError(f"score_until must be one of {SCORE_UNTIL}, got {cfg.score_until!r}")
     if wx.model != cfg.weather_model:
         raise ValueError(
             f"weather_model is {cfg.weather_model!r} but the weather given is {wx.model!r}"
@@ -530,6 +648,14 @@ def run(
     say(f"ignited at {t_ign:%Y-%m-%d %H:%M} UTC, cell {cell}")
 
     cell_ha = scenario.landscape.cell_size**2 / 1e4
+    # Free and held perimeters from the observed areas alone (cell counts, as diagnose).
+    seed_cells = int((sim.arrival <= ign_min).sum())
+    held = held_flags([int(m.sum()) for _, m in perims], start=seed_cells)
+    if cfg.score_until == "held":
+        n_free = free_phase(held)
+        if n_free < len(perims):
+            say(f"scoring the free phase: {n_free} of {len(perims)} perimeters")
+        perims, held = perims[:n_free], held[:n_free]
     obs: list[Observation] = []
     observed: list[np.ndarray] = []
     pending = sorted(treatments, key=lambda t: t.time)
@@ -578,6 +704,8 @@ def run(
         spinup,
         applied,
         ignition_region,
+        held=held,
+        ignition_ha=seed_cells * cell_ha,
     )
 
 
@@ -587,6 +715,7 @@ def ensemble_table(results: list[ReplayResult]) -> str:
         f"{'perimeter (UTC)':17s} {'hours':>6s} {'observed ha':>11s}  "
         f"{'sim ha median [range]':26s} {'Dice median [range]'}"
     ]
+    held = results[0].held or [False] * len(results[0].observations)
     for i, o in enumerate(results[0].observations):
         ha = np.array([r.observations[i].sim_ha for r in results])
         dice = np.array([r.observations[i].dice for r in results])
@@ -594,8 +723,30 @@ def ensemble_table(results: list[ReplayResult]) -> str:
         dice_col = f"{np.median(dice):.3f} [{dice.min():.3f}-{dice.max():.3f}]"
         rows.append(
             f"{o.time:%Y-%m-%d %H:%M} {o.hours:6.1f} {o.obs_ha:11,.0f}  {sim_col:26s} {dice_col}"
+            + "  (held)" * held[i]
         )
+    rows.append(_phase_line(ensemble_phases(results)))
     return "\n".join(rows)
+
+
+def ensemble_phases(results: list[ReplayResult]) -> dict[str, Any]:
+    """:meth:`ReplayResult.phases` over runs of the same fire: per perimeter the median Dice
+    over runs, then the median of those over all perimeters (``dice_median``) and over the
+    free phase (``free_phase_dice_median``); the held overshoot is the median over runs of
+    each run's (as ``simfire diagnose``)."""
+    per = [r.phases() for r in results]
+    dice = np.median([[o.dice for o in r.observations] for r in results], axis=0)
+    n = per[0]["free_phase_perimeters"]
+    excess = float(np.median([p["held_excess_ha"] for p in per]))
+    final = results[0].observations[-1].obs_ha
+    return {
+        **{k: per[0][k] for k in ("held_growth", "held", "free_phase_perimeters")},
+        **{k: per[0][k] for k in ("free_perimeters", "held_perimeters", "free_phase_last_hours")},
+        "dice_median": float(np.median(dice)),
+        "free_phase_dice_median": float(np.median(dice[:n])),
+        "held_excess_ha": excess,
+        "held_excess_ratio": excess / final if final else None,
+    }
 
 
 def ensemble_summary(results: list[ReplayResult]) -> dict[str, Any]:
@@ -604,7 +755,12 @@ def ensemble_summary(results: list[ReplayResult]) -> dict[str, Any]:
     Per perimeter, take the median over runs; then report the median of those over the
     scored perimeters (``dice_median``), and the last perimeter's observed area, median
     simulated area and Dice. ``edge_runs`` counts runs that reached the grid edge.
+
+    The phase split (PLAN N24, :func:`ensemble_phases`) adds ``free_phase_dice_median``,
+    ``free_phase_perimeters``, ``free_perimeters``, ``held_perimeters``, ``held_excess_ha``
+    and ``held_excess_ratio``.
     """
+    p = ensemble_phases(results)
     dice = np.array([[o.dice for o in r.observations] for r in results])
     sim_ha = np.array([[o.sim_ha for o in r.observations] for r in results])
     per_perimeter = np.median(dice, axis=0)
@@ -621,6 +777,17 @@ def ensemble_summary(results: list[ReplayResult]) -> dict[str, Any]:
         "dice_last": float(per_perimeter[-1]),
         "edge_runs": sum(any(o.sim_at_edge for o in r.observations) for r in results),
         "runs": len(results),
+        **{
+            k: p[k]
+            for k in (
+                "free_phase_dice_median",
+                "free_phase_perimeters",
+                "free_perimeters",
+                "held_perimeters",
+                "held_excess_ha",
+                "held_excess_ratio",
+            )
+        },
     }
 
 
@@ -649,6 +816,7 @@ def overlay(result: ReplayResult, index: int = -1, *, scale: int = 1) -> np.ndar
 #: Version of the ``replay`` block that :func:`export_web` adds to a viewer scenario.
 #: Version 2 added ``spinup``: the dead fuel moisture at ignition, so the viewer needn't
 #: condition the fuels itself. The viewer also reads version 1 (and then spins up).
+#: Each perimeter's ``held`` flag (PLAN N24) was added within version 2; the viewer ignores it.
 WEB_FORMAT = "simfire-replay/2"
 
 
@@ -759,6 +927,8 @@ def _web_parts(fire, scenario, wx, config, *, progress):
 
     masks = fires.burned_masks(fire, scenario)
     scored = {o.time for o in res.observations}
+    # Scored perimeters: whether the observed fire was held (PLAN N24); None if not scored.
+    held = dict(zip([o.time for o in res.observations], res.held, strict=True))
     cell_ha = scenario.landscape.cell_size**2 / 1e4
     perimeters = [
         {
@@ -769,6 +939,7 @@ def _web_parts(fire, scenario, wx, config, *, progress):
             "cells": int(m.sum()),
             "hectares_on_grid": float(m.sum() * cell_ha),
             "scored": p.time in scored,
+            "held": held.get(p.time),
             "rings": _cell_rings(p.geometry, scenario),
         }
         for p, m in zip(fire.perimeters, masks, strict=True)
