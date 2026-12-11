@@ -761,10 +761,10 @@ def main(argv: list[str] | None = None) -> int:
     er.add_argument(
         "--ignition",
         choices=["region", "nearest"],
-        default="region",
-        help="origin start, early first perimeter: 'nearest' lights its burnable cell "
-        "nearest the origin (the rule before PLAN N29); 'region' (default) does too, unless "
-        "another connected burnable region holds more of that perimeter: then its cell there",
+        default="nearest",
+        help="origin start, early first perimeter: 'nearest' (default) lights its burnable "
+        "cell nearest the origin; 'region' (opt-in, PLAN N29) does too, unless another "
+        "connected burnable region holds more of that perimeter: then its cell there",
     )
     er.add_argument("--moisture", choices=sorted(MOISTURE), default="dry")
     er.add_argument("--spinup-hours", type=float, default=240.0, help="fuel conditioning")
@@ -801,10 +801,10 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument(
         "--ignition",
         choices=["region", "nearest"],
-        default="region",
-        help="origin start, early first perimeter: 'nearest' lights its burnable cell "
-        "nearest the origin (the rule before PLAN N29); 'region' (default) does too, unless "
-        "another connected burnable region holds more of that perimeter: then its cell there",
+        default="nearest",
+        help="origin start, early first perimeter: 'nearest' (default) lights its burnable "
+        "cell nearest the origin; 'region' (opt-in, PLAN N29) does too, unless another "
+        "connected burnable region holds more of that perimeter: then its cell there",
     )
     rp.add_argument(
         "--moisture",

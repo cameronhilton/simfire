@@ -77,8 +77,8 @@ class ReplayConfig:
     #: Where ``start="origin"`` lights the fire when its earliest perimeter was mapped within
     #: a day (:func:`ignition_cell`): "region" (the burnable cell nearest the origin, unless
     #: another connected burnable region holds more of that perimeter; then that region's
-    #: cell nearest the origin) or "nearest" (the nearest cell, before PLAN N29).
-    ignition: str = "region"
+    #: cell nearest the origin; opt-in, PLAN N29) or "nearest" (the nearest cell; default).
+    ignition: str = "nearest"
     #: Stop after this many hours from ignition (default: the last perimeter).
     max_hours: float | None = None
     seed: int = 0
@@ -326,7 +326,7 @@ def ignition_cell(
     within: np.ndarray | None = None,
     need: int = 500,
     max_tries: int = 2000,
-    rule: str = "region",
+    rule: str = "nearest",
 ):
     """Where to light a fire reported at (x, y), under the conditions at ``sim``'s clock.
 

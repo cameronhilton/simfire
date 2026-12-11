@@ -24,18 +24,18 @@ fire is lit inside it instead. The replay looks at its burnable cells under the 
 ignition (after the spin-up) and groups them into connected regions, the cells surface fire
 can reach from each other without breaching a road, stream or other non-burnable barrier
 (4-connected; why is in the comment above `replay.burnable_regions`). It takes the burnable
-cell inside the earliest perimeter nearest the origin whose region has at least 500 cells. If
-another region holds more of the earliest perimeter, it moves to that region's cell nearest
-the origin (`--ignition region`, the default since PLAN N29). Otherwise nothing moves.
-`--ignition nearest` keeps the older rule, which never switches regions. A replay that falls
+cell inside the earliest perimeter nearest the origin whose region has at least 500 cells
+(`--ignition nearest`, the default). The opt-in `--ignition region` (PLAN N29) goes one step
+further: if another region holds more of the earliest perimeter, it moves to that region's
+cell nearest the origin; otherwise nothing moves. A replay that falls
 into a pocket beside the real scar can't burn into it (Thompson 2024 did; PLAN "N29
 findings"). The rule only counts perimeter cells per region: where flames breach the
 barriers between regions, or the winning region is much smaller and wins by a few cells, the
 old start can be the better one (PLAN N29 has the held-out record).
 
 The default example is the 2024 Post Fire near Gorman (6,300 ha of grass and shrub, mostly
-wildland), 5 ember seeds. This table predates the region rule (`--ignition nearest`
-reproduces it); the region rule moves Post's ignition and scores lower on it (PLAN N29):
+wildland), 5 ember seeds, default ignition rule (the opt-in region rule moves Post's
+ignition and scores lower on it, PLAN N29):
 
 | Perimeter (UTC) | Hours | Observed ha | Simulated ha, median [range] | Dice, median [range] |
 |---|---|---|---|---|
@@ -71,8 +71,8 @@ measure suppression, which the simulation doesn't have. Perimeters smaller than 
 earlier one are WFIGS placeholder or partial records and are skipped. Fuel shares are the
 LANDFIRE FBFM40 groups inside the final perimeter (GR grass, GS grass-shrub, SH shrub, TU timber
 understory, TL timber litter, NB non-burnable). Results for 5 ember seeds, untuned (Dec 2026),
-with the ignition rule before N29 (`--ignition nearest`; the region rule moves Post, Bridge
-and Pearl Hill, see PLAN "N29 findings"):
+with the default ignition rule (the opt-in region rule moves Post, Bridge and Pearl Hill,
+see PLAN "N29 findings"):
 
 | Fire | Fuels in the scar | Scored (h) | Observed ha | Simulated ha, median [range] | Dice median | Dice last | Runs at edge | What goes wrong |
 |---|---|---|---|---|---|---|---|---|

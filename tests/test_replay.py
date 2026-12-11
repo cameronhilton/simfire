@@ -261,12 +261,12 @@ def test_ignition_moves_to_the_region_holding_the_first_perimeter():
     x, y = replay.ignition_cell(sim, 20, 30, within=within, need=100, rule="region")
     assert (x, y) == (21, 30) and within[y, x] and fuel[y, x] == 102
     # Reported far to the left: still the right-hand region, at its perimeter cell nearest.
-    assert replay.ignition_cell(sim, 2, 25, within=within, need=100) == (21, 25)
+    assert replay.ignition_cell(sim, 2, 25, within=within, need=100, rule="region") == (21, 25)
     # A region smaller than `need` can't take it: the left one (1,200 cells) here.
     within[:] = False
     within[20:41, 2:23] = True  # 18 columns left of the water, 2 right of it
-    assert replay.ignition_cell(sim, 40, 30, within=within, need=100) == (19, 30)
-    assert replay.ignition_cell(sim, 40, 30, within=within, need=2000) == (22, 30)
+    assert replay.ignition_cell(sim, 40, 30, within=within, need=100, rule="region") == (19, 30)
+    assert replay.ignition_cell(sim, 40, 30, within=within, need=2000, rule="region") == (22, 30)
 
 
 def test_ignition_stays_when_the_origin_region_holds_most_of_the_perimeter():
@@ -275,7 +275,7 @@ def test_ignition_stays_when_the_origin_region_holds_most_of_the_perimeter():
     within[20:41, 5:23] = True  # 15 columns left of the water, 2 right of it
     for origin in ((20, 30), (10, 12), (19, 50)):
         old = replay.ignition_cell(sim, *origin, within=within, need=100, rule="nearest")
-        assert replay.ignition_cell(sim, *origin, within=within, need=100) == old
+        assert replay.ignition_cell(sim, *origin, within=within, need=100, rule="region") == old
         assert old[0] < 20
     # Without a perimeter the rules are the same.
     assert replay.ignition_cell(sim, 21, 3, need=100) == (21, 3)
