@@ -12,7 +12,8 @@ uv run simfire replay --fire Post --year 2024 --state CA --seeds 5 --png post.pn
 It fetches (and caches) the incident's perimeters from NIFC's public WFIGS services, LANDFIRE
 fuels from the newest version that predates the fire (LF2023 for a 2024 fire, so the burn scar
 isn't already in the fuel map), and hourly ERA5-based weather at the point of origin from the
-Open-Meteo archive (10 m wind reduced to 20 ft by ÷1.15). Dead fuel moisture is spun up
+Open-Meteo archive (10 m wind reduced to 20 ft by ÷1.15; `--weather-model hrrr` uses NOAA's
+HRRR instead, see [below](#weather-source-era5-or-hrrr)). Dead fuel moisture is spun up
 from 10 days of that weather before ignition. The fire is lit at the reported origin at
 discovery, or with `--start perimeter` from the earliest perimeter. At each
 perimeter time it reports Sørensen-Dice and Jaccard overlap of burned area and both areas.
@@ -135,6 +136,34 @@ The masks come from the run's arrival times, so the replay's own scores are unch
 Medians over seeds; the JSON keeps every run. Like the held-out scores, a held-out
 diagnosis is for the record: don't pick fixes from it. The definitions and thresholds are in
 `python/simfire/diagnose.py`; the fit-set results are in [PLAN](../PLAN.md), "N22 findings".
+`--weather-model` and `--wind-model` (and `--wind-mesh`) take the replay's options, so a set
+can be diagnosed under each weather source and wind model.
+
+### Weather source: ERA5 or HRRR
+
+`--weather-model` (`ReplayConfig.weather_model`) picks where the hourly weather comes from:
+
+- `era5` (the default): the Open-Meteo archive, ERA5/ERA5-Land reanalysis blended with ECMWF
+  IFS, a 9–25 km grid cell.
+- `hrrr`: NOAA's High-Resolution Rapid Refresh (3 km, hourly) from Open-Meteo's Historical
+  Forecast API, stitched from the first hours of each hourly run. No key. It covers the
+  contiguous US from 2018-01-01 on.
+
+```bash
+uv run simfire replay --fire Post --year 2024 --state CA --weather-model hrrr --seeds 5
+uv run simfire diagnose --set fit --weather-model hrrr --wind-model terrain
+```
+
+Both give the same six variables (temperature, RH, 10 m wind speed and direction, cloud
+cover, precipitation), and both get the same ÷1.15 reduction to the 20-ft wind. Each model
+has its own cache entries, so an HRRR fetch never replaces a cached ERA5 response. Weather
+is never mixed between models: if HRRR lacks any hour of the request (before 2018, or outside
+its domain), the fetch fails, names the hours, and suggests `era5`. `replay.run` refuses
+weather from a model other than the config's. A fire directory's `weather.json` is ERA5;
+`export-web --replay DIR --weather-model hrrr` fetches HRRR instead and says so. The viewer
+export records the model in `replay.config.weather_model` and `replay.weather.source.model`.
+Open-Meteo's CC BY 4.0 terms and attribution apply to both sources. HRRR itself is NOAA data
+(see `NOTICE`). Whether HRRR improves skill is in [PLAN](../PLAN.md), N23.
 
 ## Documented suppression lines (BurnMD)
 
