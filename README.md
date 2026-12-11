@@ -115,7 +115,8 @@ uv run simfire run --scenario scenarios/julian --ignite-lonlat=-116.585,33.095 \
     --wind-mph 25 --wind-from 45 --moisture very-dry --hours 8 --out julian.gif
 ```
 
-In the browser:
+In the browser (the picker's gallery already has Julian, the Post Fire and two more replays,
+checked in under `web/gallery/`, so the exports are optional):
 
 ```bash
 tools/build_web.sh                       # needs: rustup target add wasm32-unknown-unknown
@@ -160,7 +161,7 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 
 | Guide | What's in it |
 |---|---|
-| [Browser viewer](docs/guide/viewer.md) | Tools, map layers, 3D, what-if compare, share links, replay mode |
+| [Browser viewer](docs/guide/viewer.md) | Tools, map layers, 3D, what-if compare, share links, replay mode, scenario gallery |
 | [Historical replay](docs/guide/replay.md) | `simfire replay`, the Post Fire example, the held-out set of 10 fires and its untuned scores, the drift suite |
 | [Reinforcement learning](docs/guide/rl.md) | Environments, reward, baselines, PPO training, `rl-bench` results |
 | [GIS outputs and burn probability](docs/guide/outputs.md) | GeoTIFF/GeoJSON outputs and FSPro-style ensembles |
@@ -189,7 +190,7 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 | `web` | Browser viewer (vanilla JS, no build step beyond `tools/build_web.sh`) |
 | `python/simfire` | Python API: scenarios, data clients (LANDFIRE, WFIGS, Open-Meteo), historical replay, rendering, CLI, `rl` environments and training |
 | `tests`, `crates/*/tests` | pytest suite, drift suite, BehavePlus parity tests |
-| `tools` | The gate, web build, fuel-table generator, BehavePlus oracle, viewer smoke test, README media |
+| `tools` | The gate, web build, scenario gallery builder, fuel-table generator, BehavePlus oracle, viewer smoke test, README media |
 | `docs` | Plan, ideas, user guides, reviews |
 
 ## Development

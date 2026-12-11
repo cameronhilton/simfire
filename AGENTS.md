@@ -9,7 +9,7 @@ SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0). It p
 | `crates/simfire-core/` | Rust engine: fuels, Rothermel/Albini surface fire, landscape, minimum-travel-time spread, procedural terrain |
 | `crates/simfire-py/` | PyO3 bindings, built as `simfire._core` |
 | `crates/simfire-wasm/` | C-ABI WebAssembly build of the engine for the browser viewer |
-| `web/` | static browser viewer. `tools/build_web.sh` builds `web/simfire.wasm` (untracked build output); serve with `python3 -m http.server -d web 8765` |
+| `web/` | static browser viewer. `tools/build_web.sh` builds `web/simfire.wasm` (untracked build output); serve with `python3 -m http.server -d web 8765`. `web/gallery/` holds the checked-in scenario gallery (gzip bundles, ~4 MB budget) |
 | `python/simfire/` | Python API, scenarios, units, CLI (`simfire fetch`, `run`, `replay`, `rl-baselines`), viz, `replay.py` (historical fire replay and skill scores), `data/` (LANDFIRE, WFIGS perimeters, Open-Meteo weather, `fire_set.py`: the held-out replay set; never tune on it), `rl/` (Gymnasium/PettingZoo envs, baselines, PPO and behavior cloning) |
 | `tests/` | pytest suite (Python side). `drift_suite.py` and `data/drift_reference.json` pin whole-fire results; `data/replay_post_2024/` is a checked-in replay fixture |
 | `crates/simfire-core/tests/` | Rust integration tests, including BehavePlus parity |
@@ -43,7 +43,7 @@ tools/check.sh --web    # opt-in: also build the viewer and run tools/web_smoke.
 
 ## Engineering rules
 1. **Physics changes need evidence.** Any change to fire behavior (`surface.rs`, `fuel.rs`, spread math in `engine.rs`) keeps `crates/simfire-core/tests/behave_parity.rs` passing against its `behave_reference.csv`. If a change is meant to move results, explain why in the commit and add a test that pins the new behavior. The drift suite (`tests/test_drift.py`) pins whole-fire results, from the engine through the replay pipeline. If a change is meant to move them, regenerate with `uv run python tests/drift_suite.py --update`, and say in the commit what moved and why. Never regenerate just to get green.
-2. **Generated files are generated.** `crates/simfire-core/src/fuel_table.rs` comes from `tools/gen_fuel_table.py`, `behave_reference.csv` comes from `tools/behave_oracle/`, and `tests/data/drift_reference.json` comes from `tests/drift_suite.py --update`. Change the generator and regenerate. Never hand-edit the output.
+2. **Generated files are generated.** `crates/simfire-core/src/fuel_table.rs` comes from `tools/gen_fuel_table.py`, `behave_reference.csv` comes from `tools/behave_oracle/`, `tests/data/drift_reference.json` comes from `tests/drift_suite.py --update`, and `web/gallery/` comes from `tools/build_gallery.py` (manifest: `GALLERY` in `python/simfire/gallery.py`). Change the generator and regenerate. Never hand-edit the output.
 3. **Units:** the engine uses SI (meters, minutes, m/s wind) at its boundaries. Imperial units appear only inside the Rothermel math, with named conversion constants. Python callers convert with `simfire.units` (`mph()`, `kmh()`).
 4. **Determinism:** a run is reproducible from (scenario, seed, actions). Don't add unseeded randomness, wall-clock time or iteration-order dependence (e.g. `HashMap` iteration) to the engine.
 5. **Network stays out of the default suite.** Tests that hit external services carry `@pytest.mark.network`; `tests/conftest.py` blocks connections to other hosts in every unmarked test. Real-data runs use cached scenario bundles.
