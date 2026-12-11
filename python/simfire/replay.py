@@ -124,6 +124,9 @@ class ReplayResult:
     observed: list[np.ndarray] = field(repr=False, default_factory=list)
     #: Simulation minutes at ignition (after spin-up).
     ignition_minutes: float = 0.0
+    #: The moisture model's state at ignition (``Simulation.moisture_state``), if
+    #: :func:`run` was asked to keep it.
+    spinup: dict[str, Any] | None = field(repr=False, default=None)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -273,9 +276,18 @@ def terrain_wind(scenario, mesh_resolution: float):
     return dw
 
 
-def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -> ReplayResult:
+def run(
+    fire,
+    scenario,
+    wx,
+    config: ReplayConfig | None = None,
+    progress=None,
+    *,
+    keep_spinup: bool = False,
+) -> ReplayResult:
     """Replay ``fire`` (:class:`~simfire.data.fires.FireRecord`) on ``scenario`` under hourly
-    weather ``wx`` (:class:`~simfire.data.weather.HourlyWeather`)."""
+    weather ``wx`` (:class:`~simfire.data.weather.HourlyWeather`). With ``keep_spinup`` the
+    result also holds the conditioned moisture state at ignition (``spinup``)."""
     from simfire.data import fires, weather
 
     cfg = config or ReplayConfig()
@@ -342,6 +354,7 @@ def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -
     ign_min = cfg.spinup_hours * 60.0
     say(f"conditioning fuels for {cfg.spinup_hours:g} h of weather before ignition")
     sim.advance(ign_min)
+    spinup = sim.moisture_state() if keep_spinup else None
 
     if cfg.start == "origin":
         x, y = scenario.lonlat_to_cell(*fire.origin)
@@ -378,7 +391,9 @@ def run(fire, scenario, wx, config: ReplayConfig | None = None, progress=None) -
         obs.append(Observation(p.time, hours, **s, sim_at_edge=_touches_edge(burned)))
         observed.append(mask)
         say(f"+{hours:.1f} h: observed {s['obs_ha']:,.0f} ha, sim {s['sim_ha']:,.0f} ha")
-    return ReplayResult(fire.name, fire.irwin_id, t_ign, cell, cfg, obs, sim, observed, ign_min)
+    return ReplayResult(
+        fire.name, fire.irwin_id, t_ign, cell, cfg, obs, sim, observed, ign_min, spinup
+    )
 
 
 def ensemble_table(results: list[ReplayResult]) -> str:
@@ -447,7 +462,9 @@ def overlay(result: ReplayResult, index: int = -1, *, scale: int = 1) -> np.ndar
 # ---- browser viewer ---------------------------------------------------------------------
 
 #: Version of the ``replay`` block that :func:`export_web` adds to a viewer scenario.
-WEB_FORMAT = "simfire-replay/1"
+#: Version 2 added ``spinup``: the dead fuel moisture at ignition, so the viewer needn't
+#: condition the fuels itself. The viewer also reads version 1 (and then spins up).
+WEB_FORMAT = "simfire-replay/2"
 
 
 def load_bundle(directory) -> tuple[Any, Any, Any]:
@@ -504,7 +521,15 @@ def web_block(
     direction from grid north (the source's true-north direction turned by
     ``grid_rotation_deg``, so the viewer passes it to the engine as is) and the rain rate in
     mm/h, the last hour at or before the simulation start at minute 0, then each later hour.
+    The ``spinup`` section has the moisture model's clock at ignition; its per-cell values
+    are written by :func:`export_web`.
     """
+    block, masks, _ = _web_parts(fire, scenario, wx, config, progress=progress)
+    return block, masks
+
+
+def _web_parts(fire, scenario, wx, config, *, progress):
+    """:func:`web_block`, plus the per-cell moisture at ignition, shape (cells, 3)."""
     from simfire.data import fires, weather
 
     cfg = config or ReplayConfig()
@@ -512,7 +537,9 @@ def web_block(
         raise ValueError("the viewer uses the engine's ember rate; leave ember_rate unset")
     if cfg.wind_model != "uniform":
         raise ValueError("the viewer has no terrain wind yet; use wind_model='uniform'")
-    res = run(fire, scenario, wx, cfg, progress=progress)
+    res = run(fire, scenario, wx, cfg, progress=progress, keep_spinup=True)
+    spin = res.spinup
+    assert spin is not None  # replays always run the moisture model
     t_ign = res.ignition_time
     t0 = t_ign - dt.timedelta(hours=cfg.spinup_hours)
     west, south, east, north = scenario.bounds_lonlat()
@@ -604,25 +631,43 @@ def web_block(
         },
         "perimeters": perimeters,
         "masks": None,  # filled in by export_web
+        # The moisture model at ignition, so the viewer can skip the spin-up (it doesn't
+        # depend on spotting, crown fire, acceleration or the seed). Minutes since
+        # sim_start; the per-cell values ("file", filled in by export_web) are row-major
+        # little-endian float32, the 1-h, 10-h and 100-h fractions of each cell in turn.
+        "spinup": {
+            "time": spin["time"],
+            "updated": spin["updated"],
+            "next_update": spin["next_update"],
+            "rain_start": spin["rain_start"],
+            "file": None,
+            "encoding": "float32-le",
+            "cells": int(spin["dead"].shape[0]),
+        },
         # Skill of this run (replay.run, native engine) for the viewer to show alongside.
         "reference": [{**asdict(o), "time": o.time.isoformat()} for o in res.observations],
     }
-    return block, masks
+    return block, masks, spin["dead"]
 
 
 def export_web(fire, scenario, wx, directory, config: ReplayConfig | None = None, *, progress=None):
-    """Write ``scenario`` for the browser viewer with a ``replay`` block (:func:`web_block`)
-    and the rasterized perimeters in ``<name>.replay.bin``: one bit per cell, row-major,
-    least significant bit first (``numpy.packbits(..., bitorder="little")``), each
-    perimeter padded to whole bytes. Returns the path of ``<name>.json``."""
+    """Write ``scenario`` for the browser viewer with a ``replay`` block (:func:`web_block`),
+    the rasterized perimeters in ``<name>.replay.bin`` (one bit per cell, row-major, least
+    significant bit first: ``numpy.packbits(..., bitorder="little")``, each perimeter padded
+    to whole bytes) and the dead fuel moisture at ignition in ``<name>.spinup.bin``
+    (little-endian float32, the engine's own precision, so the viewer resumes exactly).
+    Returns the path of ``<name>.json``."""
     from pathlib import Path
 
-    block, masks = web_block(fire, scenario, wx, config, progress=progress)
+    block, masks, dead = _web_parts(fire, scenario, wx, config, progress=progress)
     packed = [np.packbits(m.ravel(), bitorder="little").tobytes() for m in masks]
     d = Path(directory)
     d.mkdir(parents=True, exist_ok=True)
     name = f"{scenario.name}.replay.bin"
     (d / name).write_bytes(b"".join(packed))
+    spin_name = f"{scenario.name}.spinup.bin"
+    (d / spin_name).write_bytes(np.ascontiguousarray(dead, dtype="<f4").tobytes())
+    block["spinup"]["file"] = spin_name
     block["masks"] = {
         "file": name,
         "encoding": "packbits-little",

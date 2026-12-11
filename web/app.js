@@ -1,5 +1,5 @@
 // SimFire browser viewer: the Rust engine (WebAssembly) on a pan/zoom canvas.
-import { loadEngine, MOISTURE, Renderer, Simulation, TREATMENT } from "./engine.js";
+import { digest, loadEngine, MOISTURE, Renderer, Simulation, TREATMENT } from "./engine.js";
 import { Terrain3D } from "./terrain3d.js";
 
 const $ = (id) => document.getElementById(id);
@@ -55,6 +55,11 @@ const state = {
   ready: null, // resolves once the current reset has a sim (a replay spins up first)
   spinSim: null, // the replay's fuel spin-up in progress: drawn as the bare landscape
   spinFrames: 0, // frames drawn from it (checked by tools/web_smoke.py)
+  // Where the replay's conditioned fuels came from: "bundle" (precomputed at export),
+  // "cache" (IndexedDB, from an earlier spin-up in this browser), "memory" (this page) or
+  // "spin-up" (just computed). Checked by tools/web_smoke.py.
+  spinupSource: null,
+  spinupMs: 0, // time from reset to the ignited replay
   // The run since reset, for its shareable link: the controls at reset and every action
   // since, with its sim time (see "run links" below).
   runStart: null,
@@ -384,7 +389,6 @@ async function loadScenario(key) {
     state[k]?.free();
     state[k] = null;
   }
-  state.replay?.spun?.sim.free();
   state.replay = null;
   state.spinSim = null; // the spin-up loop frees it when it sees the new gen
   state.hover = null;
@@ -398,7 +402,8 @@ async function loadScenario(key) {
     const name = key.slice(7);
     // Names come from index.json and the URL hash: encode them so a name can't change the path.
     const file = `scenarios/${encodeURIComponent(name)}`;
-    const m = await (await fetchOk(`${file}.json`)).json();
+    const text = await (await fetchOk(`${file}.json`)).text();
+    const m = JSON.parse(text);
     const buffer = await (await fetchOk(`${file}.bin`)).arrayBuffer();
     if (gen !== state.gen) return;
     meta = m;
@@ -406,6 +411,9 @@ async function loadScenario(key) {
     if (meta.replay) {
       try {
         replay = await fetchReplay(meta);
+        // Without a precomputed spin-up, the one the viewer runs is cached under a key
+        // of everything it depends on: the bundle and the engine build.
+        if (!replay.spinState) replay.cacheKey = await spinupCacheKey(meta, text, buffer);
       } catch (err) {
         flash(`Replay data not loaded: ${err.message}`);
       }
@@ -791,9 +799,11 @@ function flash(text) {
 // A scenario exported with `simfire export-web --replay` carries a `replay` block (see
 // python/simfire/replay.py, web_block): the observed perimeters (rings in cell coordinates
 // plus rasterized masks in <name>.replay.bin), the hourly weather schedule, the ignition
-// cell and time, and the clock and moisture settings of `simfire replay`. Replay mode
-// conditions dead fuels on the weather before ignition, ignites, and scores the simulated
-// burned area against each perimeter when the simulation reaches its time.
+// cell and time, the clock and moisture settings of `simfire replay`, and (format 2) the
+// dead fuel moisture at ignition in <name>.spinup.bin. Replay mode starts from those fuels
+// (or conditions them on the weather before ignition itself, see startReplay), ignites,
+// and scores the simulated burned area against each perimeter when the simulation reaches
+// its time.
 
 const WEATHER_CONTROLS = ["wind", "dir", "moisture", "temp", "rh", "diurnal", "foliar", "moisture-model", "start-hour", "month"];
 const OBSERVED_RGB = [40, 220, 255];
@@ -814,12 +824,96 @@ function replayActive() {
   return !!state.replay && $("replay-mode").checked;
 }
 
+// simfire-replay/2 adds the fuel moisture at ignition (`spinup`), so no spin-up runs here.
+const REPLAY_FORMATS = ["simfire-replay/1", "simfire-replay/2"];
+
 async function fetchReplay(meta) {
   const block = meta.replay;
-  if (block.format !== "simfire-replay/1") throw new Error(`unknown format ${block.format}`);
+  if (!REPLAY_FORMATS.includes(block.format)) throw new Error(`unknown format ${block.format}`);
   const r = await fetch(`scenarios/${encodeURIComponent(block.masks.file)}`);
   if (!r.ok) throw new Error(`${block.masks.file}: HTTP ${r.status}`);
-  return loadReplay(block, await r.arrayBuffer(), meta.width, meta.height);
+  const replay = loadReplay(block, await r.arrayBuffer(), meta.width, meta.height);
+  const spin = block.spinup;
+  if (spin?.file) {
+    const s = await fetch(`scenarios/${encodeURIComponent(spin.file)}`);
+    if (!s.ok) throw new Error(`${spin.file}: HTTP ${s.status}`);
+    const buffer = await s.arrayBuffer();
+    const cells = meta.width * meta.height;
+    if (spin.encoding !== "float32-le" || spin.cells !== cells || buffer.byteLength !== 12 * cells) {
+      throw new Error(`${spin.file} doesn't match the grid`);
+    }
+    if (Math.abs(spin.time - replay.ignMin) > 1e-6) throw new Error(`${spin.file} isn't at ignition`);
+    const view = new DataView(buffer);
+    const dead = new Float32Array(3 * cells);
+    for (let k = 0; k < dead.length; k++) dead[k] = view.getFloat32(4 * k, true);
+    replay.spinState = {
+      time: spin.time,
+      updated: spin.updated,
+      nextUpdate: spin.next_update,
+      rainStart: spin.rain_start,
+      dead,
+    };
+    replay.spinFrom = "bundle";
+  }
+  return replay;
+}
+
+// ---- spin-up cache (IndexedDB) ----------------------------------------------------------
+//
+// A bundle without a precomputed spin-up (simfire-replay/1) conditions its fuels here,
+// once per bundle per browser: the result (the moisture state only; it doesn't depend on
+// the fire options) is stored under the bundle's name, with a key of everything it
+// depends on, replacing the bundle's older entry.
+
+const SPINUP_DB = "simfire-viewer";
+const SPINUP_STORE = "spinup";
+
+async function spinupCacheKey(meta, text, buffer) {
+  const [json, bin] = await Promise.all([digest(new TextEncoder().encode(text)), digest(buffer)]);
+  return `${meta.name}|${meta.replay.config.spinup_hours}h|${json}|${bin}|${state.engine.build}`;
+}
+
+function spinupDb() {
+  return new Promise((resolve, reject) => {
+    if (!globalThis.indexedDB) return reject(new Error("no IndexedDB"));
+    const req = indexedDB.open(SPINUP_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(SPINUP_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/** The cached moisture state for `key`, or null (missing, stale or no IndexedDB). */
+async function loadCachedSpinup(name, key) {
+  try {
+    const db = await spinupDb();
+    const rec = await new Promise((resolve, reject) => {
+      const req = db.transaction(SPINUP_STORE).objectStore(SPINUP_STORE).get(name);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return rec?.key === key && rec.state?.dead instanceof Float32Array ? rec.state : null;
+  } catch (err) {
+    console.warn(`spin-up cache not read: ${err?.message ?? err}`);
+    return null;
+  }
+}
+
+/** Store a spin-up under the bundle's name, replacing an older one. */
+async function saveCachedSpinup(name, key, spin) {
+  try {
+    const db = await spinupDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SPINUP_STORE, "readwrite");
+      tx.objectStore(SPINUP_STORE).put({ key, state: spin }, name);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch (err) {
+    console.warn(`spin-up cache not written: ${err?.message ?? err}`);
+  }
 }
 
 /** Unpack the perimeter masks (one bit per cell, LSB first) and build outline paths. */
@@ -856,7 +950,11 @@ function loadReplay(block, buffer, width, height) {
     ignMin: block.ignition_minutes,
     scores: new Map(), // perimeter index -> { dice, simHa, obsHa }
     live: null, // overlap with the current perimeter, now
-    spun: null, // { key, sim }: fuels conditioned, not yet ignited
+    // Moisture state at ignition (see Simulation.moistureState): from the bundle, the
+    // IndexedDB cache, or the first spin-up in this page. Independent of the fire options.
+    spinState: null,
+    spinFrom: null, // where spinState came from (see state.spinupSource)
+    cacheKey: null, // IndexedDB key of a spin-up computed here (see spinupCacheKey)
     target: null, // sim minutes to run to (a perimeter's time)
     pendingTarget: null,
     wxRow: -1,
@@ -885,38 +983,59 @@ function describeReplay() {
 
 function replayWeather(row) {
   const [, windMs, windFrom, airTemp, rh, cloud] = row;
-  return { windMs, windFrom, moisture: state.replay.block.moisture, airTemp, foliar: 1, rh, cloud, diurnal: null };
+  // Rain (column 6) was added to simfire-replay/1 after it first shipped.
+  const rain = row[6] ?? 0;
+  return { windMs, windFrom, moisture: state.replay.block.moisture, airTemp, foliar: 1, rh, cloud, diurnal: null, rain };
 }
 
-/** Start the replay: condition fuels once per set of model options, then ignite. */
+/**
+ * Start the replay: build the simulation for the current fire options, bring it to
+ * ignition with the conditioned fuels (from the bundle, the cache, or a spin-up run here
+ * once), then ignite. Fuel conditioning before ignition doesn't depend on the fire
+ * options (spotting, crown fire, acceleration, seed: see try_resume_moisture in
+ * crates/simfire-core/src/engine.rs), so one state serves them all.
+ */
 async function startReplay() {
   const r = state.replay;
   const gen = state.gen;
-  const opts = {
-    spotting: $("spotting").checked,
-    crownFire: $("crown").checked,
-    acceleration: $("accel").checked,
-    seed: +$("seed").value,
-  };
-  const key = JSON.stringify(opts);
-  if (r.spun?.key !== key) {
-    r.spun?.sim.free();
-    r.spun = null;
-    const rows = r.block.weather.rows;
-    const c = r.block.clock;
+  const t0 = performance.now();
+  const rows = r.block.weather.rows;
+  const c = r.block.clock;
+  const build = () => {
     const sim = new Simulation(state.engine, state.land, replayWeather(rows[0]), {
-      ...opts,
+      spotting: $("spotting").checked,
+      crownFire: $("crown").checked,
+      acceleration: $("accel").checked,
+      seed: +$("seed").value,
       moistureModel: true,
       latitude: c.latitude,
       dayOfYear: c.day_of_year,
       startHour: c.start_hour,
     });
     for (const row of rows.slice(1)) sim.scheduleWeather(row[0], replayWeather(row));
+    return sim;
+  };
+  state.spinFrames = 0;
+  if (!r.spinState && r.cacheKey) {
+    const cached = await loadCachedSpinup(state.meta.name, r.cacheKey);
+    if (gen !== state.gen) return;
+    if (cached) Object.assign(r, { spinState: cached, spinFrom: "cache" });
+  }
+  const sim = build();
+  if (r.spinState) {
+    try {
+      sim.resumeMoisture(r.spinState);
+    } catch (err) {
+      sim.free();
+      throw err;
+    }
+    state.spinupSource = r.spinFrom;
+    r.spinFrom = "memory"; // the next reset in this page reuses it
+  } else {
     const busy = $("busy");
     busy.hidden = false;
     // Show the landscape (and the origin markers) while the fuels condition.
     state.spinSim = sim;
-    state.spinFrames = 0;
     refreshLayer();
     while (sim.time < r.ignMin - 1e-6) {
       busy.textContent = `Conditioning fuels on the weather before ignition: ${Math.round(sim.time / 60)} of ${Math.round(r.ignMin / 60)} h`;
@@ -930,10 +1049,13 @@ async function startReplay() {
     }
     busy.hidden = true;
     state.spinSim = null;
-    r.spun = { key, sim };
+    r.spinState = sim.moistureState();
+    r.spinFrom = "memory";
+    state.spinupSource = "spin-up";
+    if (r.cacheKey) saveCachedSpinup(state.meta.name, r.cacheKey, r.spinState);
   }
-  if (gen !== state.gen) return;
-  state.sim = r.spun.sim.clone();
+  state.spinupMs = performance.now() - t0;
+  state.sim = sim;
   if (r.block.config.start === "perimeter") {
     const m = r.masks[0];
     for (let k = 0; k < m.length; k++) {

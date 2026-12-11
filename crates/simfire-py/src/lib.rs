@@ -789,6 +789,53 @@ impl PySimulation {
             self.0.dead_moisture(size_class),
         ))
     }
+    /// The moisture model's state now, or None with the model off: a dict with `time`,
+    /// `updated`, `next_update` (minutes), `rain_start` (minutes or None) and `dead`, a
+    /// float32 array of shape (cells, 3) with the 1-h, 10-h and 100-h moisture per cell
+    /// (row-major). Pass it to `resume_moisture` to continue a fuel spin-up exactly.
+    fn moisture_state<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(s) = self.0.moisture_state() else {
+            return Ok(None);
+        };
+        let d = PyDict::new(py);
+        d.set_item("time", s.time)?;
+        d.set_item("updated", s.updated)?;
+        d.set_item("next_update", s.next_update)?;
+        d.set_item("rain_start", s.rain_start)?;
+        let n = s.dead.len();
+        let flat: Vec<f32> = s.dead.into_iter().flatten().collect();
+        d.set_item("dead", grid(py, n, 3, flat))?;
+        Ok(Some(d))
+    }
+
+    /// Jump a simulation that has not started burning to `time` with a saved moisture
+    /// state (see `moisture_state`): weather scheduled up to then takes effect, and the
+    /// result matches advancing this simulation to `time`, if it was built the same way.
+    #[pyo3(signature = (*, time, updated, next_update, rain_start, dead))]
+    fn resume_moisture(
+        &mut self,
+        time: f64,
+        updated: f64,
+        next_update: f64,
+        rain_start: Option<f64>,
+        dead: PyReadonlyArray2<'_, f32>,
+    ) -> PyResult<()> {
+        if dead.shape()[1] != 3 {
+            return Err(PyValueError::new_err("dead must have shape (cells, 3)"));
+        }
+        let v = owned(&dead);
+        let state = simfire_core::MoistureState {
+            time,
+            updated,
+            next_update,
+            rain_start,
+            dead: v.as_chunks::<3>().0.to_vec(),
+        };
+        self.0
+            .try_resume_moisture(state)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
     /// Treatment per cell: 0 none, 1 handline, 2 wetline, 3 retardant, 4 dozer line.
     #[getter]
     fn treatment<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<u8>> {

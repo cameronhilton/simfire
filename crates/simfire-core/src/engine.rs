@@ -190,6 +190,25 @@ pub enum SimError {
         speed: usize,
         direction: usize,
     },
+    /// A [`MoistureState`] that can't be resumed here (see
+    /// [`Simulation::try_resume_moisture`]).
+    MoistureState(&'static str),
+}
+
+/// The dead fuel moisture model's state at a moment, from
+/// [`Simulation::moisture_state`]: everything the model needs to continue exactly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoistureState {
+    /// Simulation time of the state, minutes.
+    pub time: f64,
+    /// Time the moisture was last brought up to date (at or before `time`).
+    pub updated: f64,
+    /// Time of the next scheduled moisture update (after `time`).
+    pub next_update: f64,
+    /// When the current rain spell began, if it is raining.
+    pub rain_start: Option<f64>,
+    /// 1-h, 10-h and 100-h dead fuel moisture (fractions) per cell, row-major.
+    pub dead: Vec<[f32; 3]>,
 }
 
 impl std::fmt::Display for SimError {
@@ -204,6 +223,7 @@ impl std::fmt::Display for SimError {
                 f,
                 "wind grid has {speed} speeds and {direction} directions, expected {expected} each"
             ),
+            Self::MoistureState(why) => write!(f, "cannot resume the moisture state: {why}"),
         }
     }
 }
@@ -775,6 +795,75 @@ impl Simulation {
         } else {
             self.dead.iter().map(|d| d[class]).collect()
         }
+    }
+
+    /// The moisture model's state at the current time (`None` with the model off), to
+    /// save a fuel spin-up and continue from it later with [`Self::try_resume_moisture`].
+    pub fn moisture_state(&self) -> Option<MoistureState> {
+        (!self.dead.is_empty()).then(|| MoistureState {
+            time: self.now,
+            updated: self.moisture_time,
+            next_update: self.next_moisture,
+            rain_start: self.rain_start,
+            dead: self.dead.clone(),
+        })
+    }
+
+    /// Jump a simulation that has not started burning to `state.time`, with the moisture
+    /// model in `state`: weather changes scheduled at or before that time take effect (the
+    /// last one is the weather now), and the moisture state replaces this one's. For a
+    /// state taken from a simulation built the same way (landscape, weather, schedule and
+    /// [`SimConfig::moisture_step`] and [`SimConfig::clock`]) and advanced to
+    /// `state.time` before any ignition, the result is identical to advancing this one:
+    /// before a fire, only the moisture model changes over time. Fire options (spotting,
+    /// crown fire, acceleration, seed) don't affect the moisture model, so they may differ.
+    ///
+    /// Rejects a simulation with the moisture model off, any burned cell, ember or
+    /// pending treatment expiry; a state of the wrong size, before the current time, or
+    /// whose clock is not finite or not ahead of `state.updated`.
+    pub fn try_resume_moisture(&mut self, state: MoistureState) -> Result<(), SimError> {
+        let bad = |why: &'static str| Err(SimError::MoistureState(why));
+        if self.dead.is_empty() {
+            return bad("the moisture model is off");
+        }
+        if state.dead.len() != self.land.len() {
+            return bad("state has a different number of cells");
+        }
+        if self.burned_cells > 0 || !self.embers.is_empty() || self.next_expiry().is_finite() {
+            return bad("the simulation has started (burned cells, embers or treatments)");
+        }
+        let times = [state.time, state.updated, state.next_update];
+        if times.iter().any(|t| !t.is_finite())
+            || state
+                .rain_start
+                .is_some_and(|t| !t.is_finite() || t > state.time)
+            || state.updated > state.time
+            || state.next_update <= state.time
+        {
+            return bad("state clock is not consistent");
+        }
+        if state.time < self.now {
+            return bad("state is earlier than the simulation");
+        }
+        if state
+            .dead
+            .iter()
+            .flatten()
+            .any(|m| !m.is_finite() || *m < 0.0)
+        {
+            return bad("state has a negative or non-finite moisture");
+        }
+        let due = self.schedule.partition_point(|(t, _)| *t <= state.time);
+        if let Some((_, w)) = self.schedule.drain(..due).next_back() {
+            self.weather = w;
+        }
+        self.now = state.time;
+        self.moisture_time = state.updated;
+        self.next_moisture = state.next_update;
+        self.rain_start = state.rain_start;
+        self.dead = state.dead;
+        self.recompute_all_spread();
+        Ok(())
     }
 
     /// Dead fuel moisture (fraction) of one cell; see [`Self::dead_moisture`].

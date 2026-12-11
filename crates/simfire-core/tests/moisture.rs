@@ -341,3 +341,64 @@ fn sustained_rain_stops_a_fire_that_resumes_after_drying() {
         sim.burned_cells()
     );
 }
+
+/// A ridge sim with a changing, partly rainy schedule, as a replay builds one.
+fn spinup_sim(spotting: bool, seed: u64) -> Simulation {
+    let mut cfg = config(5.0, 200.0);
+    cfg.spotting = spotting;
+    cfg.seed = seed;
+    let mut sim = Simulation::new(ridge(48, 48), weather(3.0), cfg);
+    for h in 1..80 {
+        let mut w = weather(2.0 + (h % 7) as f64);
+        w.diurnal = None;
+        w.air_temperature = 15.0 + (h % 24) as f64;
+        w.relative_humidity = 70.0 - (h % 24) as f64 * 2.0;
+        w.cloud_cover = if h % 11 == 0 { 0.8 } else { 0.1 };
+        w.precipitation = if (30..36).contains(&h) { 1.5 } else { 0.0 };
+        sim.schedule_weather(h as f64 * 60.0 + 7.0, w);
+    }
+    sim
+}
+
+#[test]
+fn a_saved_spin_up_resumes_exactly() {
+    // Spin up in uneven steps, stopping inside the rain and away from any update.
+    let spin = 60.0 * 33.0 + 25.0;
+    let mut a = spinup_sim(false, 0);
+    a.advance(100.0);
+    a.advance(spin - 100.0);
+    let state = a.moisture_state().expect("moisture model on");
+    assert!(state.rain_start.is_some(), "the state should be mid-rain");
+    assert_eq!(state.time, spin);
+    // A fresh sim with other fire options picks it up and matches from there.
+    let mut b = spinup_sim(true, 9);
+    b.try_resume_moisture(state.clone()).unwrap();
+    assert_eq!(b.moisture_state().unwrap(), state);
+    assert_eq!(b.rate_of_spread(), a.rate_of_spread());
+    let mut a2 = spinup_sim(true, 9);
+    a2.advance(spin);
+    // Dry out after the rain, then burn.
+    for s in [&mut a2, &mut b] {
+        s.advance(60.0 * 20.0);
+        assert!(s.ignite(24, 24));
+        s.advance(60.0 * 30.0);
+    }
+    assert!(a2.burned_cells() > 50);
+    assert_eq!(a2.arrival(), b.arrival());
+    assert_eq!(a2.moisture_state(), b.moisture_state());
+    // Once a fire is burning (or with the model off) there is nothing to resume into.
+    let mut later = state.clone();
+    later.time = a2.time() + 1.0;
+    later.updated = later.time;
+    later.next_update = later.time + 60.0;
+    assert!(a2.try_resume_moisture(later).is_err());
+    let mut off = Simulation::new(ridge(48, 48), weather(3.0), SimConfig::default());
+    assert!(off.moisture_state().is_none());
+    assert!(off.try_resume_moisture(state.clone()).is_err());
+    let mut short = state.clone();
+    short.dead.pop();
+    assert!(spinup_sim(false, 0).try_resume_moisture(short).is_err());
+    let mut stale = state;
+    stale.next_update = stale.time;
+    assert!(spinup_sim(false, 0).try_resume_moisture(stale).is_err());
+}

@@ -44,13 +44,21 @@ python3 -m http.server -d web 8765                   # open http://localhost:876
 `--replay` takes a fire directory (`fire.json`, plus optional `landfire.tif` and `weather.json`
 as in `tests/data/replay_post_2024`), a saved fire JSON, or a WFIGS incident name or IRWIN ID,
 and accepts `simfire replay`'s `--start`, `--moisture`, `--spinup-hours` and `--seed`. The
-export runs the replay once and adds a `replay` block to the scenario: the perimeters (outlines
-in cell coordinates and rasterized masks in `<name>.replay.bin`), the hourly weather schedule,
-the ignition cell and time, and the offline scores. Plain scenarios are unchanged. In Replay
-mode the viewer conditions dead fuels on the 10 days of weather before ignition (about 40 s
-for the Post Fire in Chrome, once per set of model options), ignites where and when
-`simfire replay` does, and drives the weather from the schedule (the weather controls show
-the current hour and are locked). The newest perimeter at or before the simulation time is
+export runs the replay once and adds a `replay` block (`simfire-replay/2`) to the scenario: the
+perimeters (outlines in cell coordinates and rasterized masks in `<name>.replay.bin`), the hourly
+weather schedule, the ignition cell and time, the offline scores, and the dead fuel moisture
+conditioned on the 10 days of weather before ignition (`<name>.spinup.bin`, float32, 12 bytes
+per cell: +2.6 MB for the Post Fire). Plain scenarios are unchanged. In Replay mode the viewer
+loads that moisture and ignites at once (about 0.3 s from opening the page to the ignited
+Post Fire in headless Chromium, against about 41 s when the browser had to spin up the fuels
+itself), where and when `simfire replay` does, and drives the weather, rain included, from the
+schedule (the weather controls show the current hour and are locked). The conditioned fuels
+don't depend on the fire options (spotting, crown fire, acceleration, seed), so changing them
+needs no new spin-up. A bundle exported before the spin-up was saved (`simfire-replay/1`)
+still works: the viewer spins up in the page once and keeps the result in the browser's
+IndexedDB, keyed by the bundle's contents and the engine build, so later loads skip it.
+The in-page spin-up matches the exported one to float32 rounding (the WebAssembly build uses
+Rust's own `exp`/`sin`/`cos`), and both reproduce the offline Dice on the Post Fire. The newest perimeter at or before the simulation time is
 outlined in cyan, with cells it holds that the simulation hasn't burned shaded blue (missed)
 and simulated burned cells outside it shaded violet (false alarm); the 3D view shows the same.
 The header shows the UTC date and time. The run stops at each perimeter time to score it:

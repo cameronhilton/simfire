@@ -19,7 +19,7 @@ use simfire_core::{
 /// Version of this C ABI. Bump it whenever an export's signature or meaning changes, and
 /// `ABI_VERSION` in `web/engine.js` with it: the page refuses a `simfire.wasm` built for
 /// another version (a stale build) instead of failing on every frame.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sim_abi_version() -> u32 {
@@ -173,7 +173,7 @@ pub unsafe extern "C" fn fuel_label(number: u32, out: *mut u8, cap: usize) -> us
 // ---- simulations ----------------------------------------------------------------------
 
 /// Number of f64 values in a weather record; see [`make_weather`].
-pub const WEATHER_LEN: usize = 16;
+pub const WEATHER_LEN: usize = 17;
 
 /// `config` options: spotting, crown fire, moisture model are 0/1; the clock places the
 /// sun for the moisture model. `seed` is 32 bits (Python's is 64); a seed below 2^32 gives
@@ -213,7 +213,8 @@ pub unsafe extern "C" fn sim_new(
 /// A weather record is [`WEATHER_LEN`] f64 values: wind speed m/s, wind from degrees,
 /// 5 moisture fractions (1-h, 10-h, 100-h dead, live herb, live woody), air temperature
 /// °C, foliar moisture fraction, relative humidity %, cloud cover fraction, then a daily
-/// cycle flag (0/1) and its temp min, temp max (°C), RH min, RH max (%).
+/// cycle flag (0/1) and its temp min, temp max (°C), RH min, RH max (%), then the rain
+/// rate (mm/h; negative or NaN is no rain).
 unsafe fn make_weather(w: *const f64) -> Weather {
     let w = unsafe { slice(w, WEATHER_LEN) };
     if w.len() != WEATHER_LEN {
@@ -233,8 +234,7 @@ unsafe fn make_weather(w: *const f64) -> Weather {
             rh_min: w[14].clamp(0.0, 100.0),
             rh_max: w[15].clamp(0.0, 100.0),
         }),
-        // Not in the C ABI weather record; rain stays off in the browser viewer.
-        precipitation: 0.0,
+        precipitation: w[16].max(0.0),
         wind_grid: None,
     }
 }
@@ -270,6 +270,71 @@ pub unsafe extern "C" fn sim_schedule_weather(
 ) -> u32 {
     let w = unsafe { make_weather(weather) };
     unsafe { (*sim).try_schedule_weather(at, w) }.is_ok() as u32
+}
+
+/// Values in a moisture clock record: time, last update, next update and rain start
+/// (minutes; rain start NaN when it isn't raining). See [`simfire_core::MoistureState`].
+pub const MOISTURE_CLOCK_LEN: usize = 4;
+
+/// Write the moisture model's clock (a [`MOISTURE_CLOCK_LEN`] record) to `clock` and, if
+/// `dead` is not null, the 1-h, 10-h and 100-h moisture of each cell (`3 * cells` f32,
+/// row-major by cell) to `dead`. Returns 1, or 0 (writing nothing) with the moisture
+/// model off or if `cells` is not the grid's cell count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_moisture_state(
+    sim: *const Simulation,
+    clock: *mut f64,
+    dead: *mut f32,
+    cells: usize,
+) -> u32 {
+    let sim = unsafe { &*sim };
+    let Some(s) = sim.moisture_state() else {
+        return 0;
+    };
+    if cells != s.dead.len() {
+        return 0;
+    }
+    let c = [
+        s.time,
+        s.updated,
+        s.next_update,
+        s.rain_start.unwrap_or(f64::NAN),
+    ];
+    unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), clock, MOISTURE_CLOCK_LEN) };
+    if !dead.is_null() {
+        let out = unsafe { std::slice::from_raw_parts_mut(dead, 3 * cells) };
+        for (o, d) in out.as_chunks_mut::<3>().0.iter_mut().zip(&s.dead) {
+            *o = *d;
+        }
+    }
+    1
+}
+
+/// Jump a simulation that hasn't started burning to a saved moisture state (a clock
+/// record as [`sim_moisture_state`] writes and `3 * cells` f32): see
+/// [`Simulation::try_resume_moisture`]. Returns 1, or 0 (changing nothing) if it is
+/// rejected.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sim_resume_moisture(
+    sim: *mut Simulation,
+    clock: *const f64,
+    dead: *const f32,
+    cells: usize,
+) -> u32 {
+    let c = unsafe { slice(clock, MOISTURE_CLOCK_LEN) };
+    let d = unsafe { slice(dead, 3 * cells) };
+    if c.len() != MOISTURE_CLOCK_LEN || d.len() != 3 * cells {
+        return 0;
+    }
+    let (chunks, _) = d.as_chunks::<3>();
+    let state = simfire_core::MoistureState {
+        time: c[0],
+        updated: c[1],
+        next_update: c[2],
+        rain_start: (!c[3].is_nan()).then_some(c[3]),
+        dead: chunks.to_vec(),
+    };
+    unsafe { (*sim).try_resume_moisture(state) }.is_ok() as u32
 }
 
 #[unsafe(no_mangle)]
@@ -782,7 +847,7 @@ mod tests {
             assert_eq!((landscape_width(land), landscape_height(land)), (64, 48));
             let w: [f64; WEATHER_LEN] = [
                 5.0, 270.0, 0.06, 0.07, 0.08, 0.6, 0.9, 25.0, 1.0, 20.0, 0.0, 1.0, 12.0, 32.0,
-                12.0, 60.0,
+                12.0, 60.0, 0.0,
             ];
             let sim = sim_new(land, w.as_ptr(), 1, 1, 0, 0.115, 1, 37.0, 196.0, 13.0);
             let r = renderer_new(land);
@@ -850,6 +915,59 @@ mod tests {
     }
 
     #[test]
+    fn moisture_state_round_trips() {
+        unsafe {
+            let land = landscape_procedural(16, 16, 1, 600.0);
+            let cells = 16 * 16;
+            let mut w: [f64; WEATHER_LEN] = [
+                5.0, 270.0, 0.06, 0.07, 0.08, 0.6, 0.9, 25.0, 1.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0,
+            ];
+            let mut clock = [0.0; MOISTURE_CLOCK_LEN];
+            let mut dead = vec![0f32; 3 * cells];
+            let off = sim_new(land, w.as_ptr(), 0, 1, 0, 0.115, 0, 37.0, 196.0, 13.0);
+            assert_eq!(
+                sim_moisture_state(off, clock.as_mut_ptr(), dead.as_mut_ptr(), cells),
+                0
+            );
+            let new = || sim_new(land, w.as_ptr(), 0, 1, 0, 0.115, 1, 37.0, 196.0, 13.0);
+            let (a, b) = (new(), new());
+            w[9] = 60.0;
+            w[16] = 2.0; // rain from minute 300
+            for s in [a, b] {
+                assert_eq!(sim_schedule_weather(s, 300.0, w.as_ptr()), 1);
+            }
+            assert_eq!(sim_advance(a, 600.0), 1);
+            assert_eq!(
+                sim_moisture_state(a, clock.as_mut_ptr(), dead.as_mut_ptr(), cells - 1),
+                0
+            );
+            assert_eq!(
+                sim_moisture_state(a, clock.as_mut_ptr(), dead.as_mut_ptr(), cells),
+                1
+            );
+            assert_eq!(clock[0], 600.0);
+            assert_eq!(clock[3], 300.0);
+            assert_eq!(
+                sim_resume_moisture(b, clock.as_ptr(), dead.as_ptr(), cells - 1),
+                0
+            );
+            assert_eq!(
+                sim_resume_moisture(b, clock.as_ptr(), dead.as_ptr(), cells),
+                1
+            );
+            assert_eq!(sim_time(b), 600.0);
+            let (sa, sb) = ((*a).moisture_state(), (*b).moisture_state());
+            assert_eq!(sa, sb);
+            assert_eq!((*a).rate_of_spread(), (*b).rate_of_spread());
+            for s in [off, a, b] {
+                sim_free(s);
+            }
+            landscape_free(land);
+        }
+    }
+
+    #[test]
     fn abi_version_is_exported() {
         assert_eq!(sim_abi_version(), ABI_VERSION);
     }
@@ -870,7 +988,7 @@ mod tests {
             let land = landscape_procedural(16, 16, 1, 600.0);
             let w: [f64; WEATHER_LEN] = [
                 5.0, 270.0, 0.06, 0.07, 0.08, 0.6, 0.9, 25.0, 1.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                0.0,
+                0.0, 0.0,
             ];
             let sim = sim_new(land, w.as_ptr(), 0, 1, 0, 0.115, 1, 37.0, 196.0, 13.0);
             for bad in [f64::INFINITY, f64::NAN, -1.0] {

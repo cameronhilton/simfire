@@ -122,10 +122,55 @@ def test_weather_schedule_is_what_replay_applies(exported):
     assert rows[-1][0] >= max(p["minutes"] for p in block["perimeters"])
 
 
-def test_block_alone_reproduces_offline_scores(exported):
-    """What the viewer does with the block (engine.js / app.js), done with the Python engine."""
+def _spinup(out: Path, block: dict) -> dict:
+    spin = block["spinup"]
+    assert spin["encoding"] == "float32-le"
+    dead = np.frombuffer((out / spin["file"]).read_bytes(), "<f4").reshape(spin["cells"], 3)
+    return {k: spin[k] for k in ("time", "updated", "next_update", "rain_start")} | {"dead": dead}
+
+
+def test_spinup_section_is_the_block_spun_up(exported):
+    """The saved state equals the spin-up the viewer would run from the block, bit for bit."""
     out, path, _, scn, _ = exported
     block = json.loads(path.read_text())["replay"]
+    saved = _spinup(out, block)
+    h, w = scn.landscape.shape
+    assert saved["dead"].shape == (h * w, 3)
+    assert saved["time"] == block["ignition_minutes"]
+    sim = _block_sim(block, scn)
+    sim.advance(block["ignition_minutes"])
+    mine = sim.moisture_state()
+    np.testing.assert_array_equal(mine.pop("dead"), saved.pop("dead"))
+    assert mine == saved
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["spin-up", "saved-state"])
+def test_block_alone_reproduces_offline_scores(exported, resume):
+    """What the viewer does with the block (engine.js / app.js), done with the Python engine:
+    spin the fuels up from the weather rows, or resume the saved state."""
+    out, path, _, scn, _ = exported
+    block = json.loads(path.read_text())["replay"]
+    sim = _block_sim(block, scn)
+    if resume:
+        sim.resume_moisture(**_spinup(out, block))
+        assert sim.time == block["ignition_minutes"]
+    else:
+        sim.advance(block["ignition_minutes"])
+    assert sim.ignite(*block["ignition_cell"])
+    masks = _masks(out, block, scn.landscape.shape)
+    cell_ha = scn.landscape.cell_size**2 / 1e4
+    scored = [(p, m) for p, m in zip(block["perimeters"], masks, strict=True) if p["scored"]]
+    assert len(scored) == len(block["reference"]) >= 1
+    for (p, m), ref in zip(scored, block["reference"], strict=True):
+        assert p["time"] == ref["time"]
+        sim.advance(p["minutes"] - sim.time)
+        s = replay.skill(sim.arrival <= sim.time, m, cell_ha)
+        assert s["dice"] == pytest.approx(ref["dice"], abs=1e-9)
+        assert s["sim_ha"] == pytest.approx(ref["sim_ha"])
+
+
+def _block_sim(block: dict, scn) -> Simulation:
+    """A simulation built from the block's weather rows, as the viewer builds it."""
     c = block["clock"]
     moisture = Moisture(*block["moisture"])
     sim = Simulation(
@@ -153,18 +198,7 @@ def test_block_alone_reproduces_offline_scores(exported):
     sim.set_weather(**wx(rows[0]))
     for row in rows[1:]:
         sim.schedule_weather(row[0], **wx(row))
-    sim.advance(block["ignition_minutes"])
-    assert sim.ignite(*block["ignition_cell"])
-    masks = _masks(out, block, scn.landscape.shape)
-    cell_ha = scn.landscape.cell_size**2 / 1e4
-    scored = [(p, m) for p, m in zip(block["perimeters"], masks, strict=True) if p["scored"]]
-    assert len(scored) == len(block["reference"]) >= 1
-    for (p, m), ref in zip(scored, block["reference"], strict=True):
-        assert p["time"] == ref["time"]
-        sim.advance(p["minutes"] - sim.time)
-        s = replay.skill(sim.arrival <= sim.time, m, cell_ha)
-        assert s["dice"] == pytest.approx(ref["dice"], abs=1e-9)
-        assert s["sim_ha"] == pytest.approx(ref["sim_ha"])
+    return sim
 
 
 def test_plain_export_unchanged_next_to_a_replay(exported, tmp_path):
@@ -187,5 +221,7 @@ def test_cli_export_web_replay(tmp_path, capsys):
     # Starting from the first perimeter: it is not scored, the next one is.
     assert [p["scored"] for p in block["perimeters"]][:2] == [False, True]
     assert (tmp_path / "post-test.replay.bin").exists()
+    h, w = meta["height"], meta["width"]
+    assert (tmp_path / "post-test.spinup.bin").stat().st_size == 12 * h * w
     with pytest.raises(SystemExit):
         main(["export-web", "--out", str(tmp_path)])

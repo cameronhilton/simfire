@@ -11,12 +11,33 @@ export const MOISTURE = {
 export const TREATMENT = { handline: 1, wetline: 2, retardant: 3, dozer: 4 };
 
 /** The C ABI this file speaks: `ABI_VERSION` in crates/simfire-wasm/src/lib.rs. */
-export const ABI_VERSION = 2;
+export const ABI_VERSION = 3;
+
+/**
+ * A hex digest of some bytes (ArrayBuffer or view), for cache keys: SHA-256 where the page
+ * has Web Crypto (https, localhost), else two FNV-1a 32-bit hashes with different seeds.
+ */
+export async function digest(data) {
+  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (globalThis.crypto?.subtle) {
+    const h = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return [...h].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ bytes.length;
+  for (let i = 0; i < bytes.length; i++) {
+    a = Math.imul(a ^ bytes[i], 0x01000193);
+    b = Math.imul(b ^ bytes[i], 0x01000193) ^ (b >>> 13);
+  }
+  return `fnv-${(a >>> 0).toString(16)}-${(b >>> 0).toString(16)}-${bytes.length}`;
+}
 
 export async function loadEngine(url = "simfire.wasm") {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status} (run tools/build_web.sh)`);
-  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+  const wasm = await response.arrayBuffer();
+  const build = await digest(wasm); // keys caches of engine results (see app.js)
+  const { instance } = await WebAssembly.instantiate(wasm, {});
   // A build from before the version export, or from another version, calls the engine
   // with the wrong arguments or expects other results: refuse it with the fix.
   const version = instance.exports.sim_abi_version?.() ?? "none";
@@ -25,12 +46,13 @@ export async function loadEngine(url = "simfire.wasm") {
       `web/simfire.wasm is out of date: run tools/build_web.sh (its ABI is ${version}, this page needs ${ABI_VERSION})`,
     );
   }
-  return new Engine(instance.exports);
+  return new Engine(instance.exports, build);
 }
 
 export class Engine {
-  constructor(exports) {
+  constructor(exports, build = "") {
     this.x = exports;
+    this.build = build;
   }
 
   // Views must be recreated after any call that may grow memory.
@@ -119,7 +141,7 @@ export class Landscape {
 
 /**
  * Weather: { windMph (or windMs, 20-ft wind), windFrom, moisture: [5], airTemp °C, foliar
- * fraction, rh %, cloud fraction, diurnal: null | { tMin, tMax, rhMin, rhMax } }.
+ * fraction, rh %, cloud fraction, diurnal: null | { tMin, tMax, rhMin, rhMax }, rain mm/h }.
  * Packed as the f64 record the C ABI expects (make_weather in crates/simfire-wasm).
  */
 function weatherRecord(w) {
@@ -137,6 +159,7 @@ function weatherRecord(w) {
     d?.tMax ?? 0,
     d?.rhMin ?? 0,
     d?.rhMax ?? 0,
+    w.rain ?? 0,
   ]);
 }
 
@@ -213,6 +236,43 @@ export class Simulation {
     const x = this.engine.x;
     const n = this.landscape.width * this.landscape.height;
     return new Float64Array(x.memory.buffer, x.sim_arrival(this.handle), n);
+  }
+
+  /**
+   * The fuel moisture model's state now, or null with the model off:
+   * { time, updated, nextUpdate, rainStart (null if dry), dead: Float32Array of 3 values
+   * per cell (1-h, 10-h, 100-h), row-major }. Resume it with resumeMoisture.
+   */
+  moistureState() {
+    const e = this.engine;
+    const cells = this.landscape.width * this.landscape.height;
+    const clockBytes = 4 * 8;
+    const deadBytes = 3 * cells * 4;
+    const cp = e.x.alloc(clockBytes);
+    const dp = e.x.alloc(deadBytes);
+    try {
+      if (!e.x.sim_moisture_state(this.handle, cp, dp, cells)) return null;
+      const [time, updated, nextUpdate, rain] = new Float64Array(e.x.memory.buffer, cp, 4);
+      const dead = new Float32Array(e.x.memory.buffer, dp, 3 * cells).slice();
+      return { time, updated, nextUpdate, rainStart: Number.isNaN(rain) ? null : rain, dead };
+    } finally {
+      e.x.dealloc(cp, clockBytes);
+      e.x.dealloc(dp, deadBytes);
+    }
+  }
+
+  /**
+   * Jump a simulation that hasn't started burning to a saved moisture state (as
+   * moistureState returns, or a replay bundle's spinup section): weather scheduled up to
+   * its time takes effect. Throws if the engine rejects it.
+   */
+  resumeMoisture({ time, updated, nextUpdate, rainStart, dead }) {
+    const e = this.engine;
+    const cells = this.landscape.width * this.landscape.height;
+    if (dead.length !== 3 * cells) throw new Error(`moisture state has ${dead.length / 3} cells, the grid ${cells}`);
+    const clock = new Float64Array([time, updated, nextUpdate, rainStart ?? NaN]);
+    const ok = e.withBuffer(clock, (cp) => e.withBuffer(dead, (dp) => e.x.sim_resume_moisture(this.handle, cp, dp, cells)));
+    if (!ok) throw new Error("the engine rejected the saved fuel moisture state");
   }
 
   ignite(x, y) {

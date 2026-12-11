@@ -21,7 +21,9 @@ pub mod surface;
 pub mod wind;
 
 pub use crown::{Canopy, CrownFire, FireType};
-pub use engine::{BurnState, CrownState, SimConfig, SimError, Simulation, Treatment, Weather};
+pub use engine::{
+    BurnState, CrownState, MoistureState, SimConfig, SimError, Simulation, Treatment, Weather,
+};
 pub use fuel::{FuelCatalog, FuelModel, Moisture};
 pub use landscape::{Landscape, LandscapeError};
 pub use moisture::{Clock, DiurnalCycle};

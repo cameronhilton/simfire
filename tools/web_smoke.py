@@ -17,9 +17,13 @@ replay fixture, offline), serves it on a free local port and drives it in headle
   (half-cell, string or huge line points, an unknown tool or control, a huge run time, a
   cell off the grid, an oversize payload, a decompression bomb) show an error instead of
   hanging, and the page stays usable; a hashchange
-  switches scenario; the replay draws the landscape while its fuels spin up; the burned
-  area downloads as GeoJSON polygons; a stale or mismatched `simfire.wasm` (ABI version)
-  shows the rebuild message;
+  switches scenario; the burned area downloads as GeoJSON polygons; a stale or mismatched
+  `simfire.wasm` (ABI version) shows the rebuild message;
+* replay spin-up (N19): a `simfire-replay/2` bundle ignites from its precomputed fuel
+  moisture with no spin-up; a `simfire-replay/1` copy of it spins up in the page (drawing
+  the landscape meanwhile), to the same state bit for bit, and a second load of it in the
+  same browser takes the state from IndexedDB; both reproduce `simfire replay`'s Dice
+  ("Ref") exactly;
 * nothing logs a console error or throws, apart from the 404s the test asks for.
 
 Needs Python Playwright with Chromium. It is not a project dependency; run it with uv:
@@ -52,6 +56,8 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 FIXTURE = ROOT / "tests" / "data" / "replay_post_2024"
 PROC = "smoke-procedural"  # exported procedural bundle with an ignition
+REPLAY = "post-2024"  # the replay fixture, exported with its precomputed spin-up
+LEGACY = "post-2024-v1"  # the same as a simfire-replay/1 bundle: the viewer spins up
 MISSING = "does-not-exist"
 ODD_NAME = "a b#c?d"  # never exported: only checks how the viewer builds its URLs
 
@@ -67,6 +73,17 @@ def export_scenarios(out: Path) -> None:
     rc = cli(["export-web", "--replay", str(FIXTURE), "--max-hours", "24", "--out", str(out)])
     if rc != 0:
         raise SystemExit(f"export-web --replay failed ({rc})")
+    # A copy as the first replay format wrote it: no spinup section.
+    meta = json.loads((out / f"{REPLAY}.json").read_text())
+    del meta["replay"]["spinup"]
+    meta["replay"]["format"] = "simfire-replay/1"
+    meta["name"] = LEGACY
+    (out / f"{LEGACY}.json").write_text(json.dumps(meta))
+    shutil.copy(out / f"{REPLAY}.bin", out / f"{LEGACY}.bin")
+    index = json.loads((out / "index.json").read_text())
+    entry = next(e for e in index if e["name"] == REPLAY)
+    index.append({**entry, "name": LEGACY})
+    (out / "index.json").write_text(json.dumps(index))
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -227,6 +244,40 @@ def refuses_link(browser, base: str, payload: str, watch) -> tuple[bool, str]:
         page.close(run_before_unload=False)
 
 
+def replay_dice(page) -> list[tuple[float, float]]:
+    """Run the replay to its last perimeter scored at export; (viewer Dice, Ref) of each."""
+    page.evaluate(
+        """() => { const r = simfire.replay;
+          const last = Math.max(...r.times.filter((_, i) => r.reference[i]));
+          r.target = last; }"""
+    )
+    page.wait_for_function("simfire.replay.target === null", timeout=120000, polling=100)
+    return page.evaluate(
+        """() => { const r = simfire.replay;
+          return r.reference.flatMap((ref, i) =>
+            ref ? [[r.scores.get(i)?.dice ?? null, ref.dice]] : []); }"""
+    )
+
+
+def same_dice(pairs) -> bool:
+    return bool(pairs) and all(d is not None and d == ref for d, ref in pairs)
+
+
+def wait_replay(page, name: str, timeout: int = 120000) -> dict:
+    """Wait until `name`'s replay has ignited; how it got its fuels and how long it took."""
+    page.wait_for_function(
+        "n => window.simfire?.sim && simfire.replay && simfire.meta?.name === n"
+        " && simfire.timeOffset > 0",
+        arg=name,
+        timeout=timeout,
+        polling=50,
+    )
+    return page.evaluate(
+        "() => ({source: simfire.spinupSource, frames: simfire.spinFrames,"
+        " ms: Math.round(simfire.spinupMs)})"
+    )
+
+
 def loop_alive(page) -> bool:
     """The app's render loop clears `dirty`; a dead loop leaves it set."""
     page.evaluate("() => { simfire.dirty = true; }")
@@ -258,7 +309,9 @@ def run_checks(url: str, headed: bool) -> bool:
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=not headed)
-        page = browser.new_page(accept_downloads=True)
+        # One context for the main page and a later one that shares its IndexedDB.
+        context = browser.new_context(accept_downloads=True)
+        page = context.new_page()
         watch(page)
         page.on("request", lambda r: requests.append(r.url))
 
@@ -266,8 +319,8 @@ def run_checks(url: str, headed: bool) -> bool:
         page.wait_for_function("window.simfire && window.simfire.sim", timeout=60000)
         opts = page.eval_on_selector_all("#scenario option", "os => os.map(o => o.value)")
         check("page loads with exported scenarios", f"bundle:{PROC}" in opts, len(opts))
-        replay = next((o for o in opts if o.startswith("bundle:post")), None)
-        check("replay bundle listed", replay is not None)
+        replay = f"bundle:{REPLAY}" if f"bundle:{REPLAY}" in opts else None
+        check("replay bundles listed", replay and f"bundle:{LEGACY}" in opts)
 
         # The sim runs: the bundle's suggested ignition, then Play.
         pick(page, f"bundle:{PROC}")
@@ -458,8 +511,9 @@ def run_checks(url: str, headed: bool) -> bool:
                 race,
             )
 
-            # Reset while a bundle loads must not stop the render loop.
-            pick(page, replay)
+            # Reset while a bundle loads must not stop the render loop. The legacy bundle
+            # (no precomputed spin-up) conditions its fuels in the page.
+            pick(page, f"bundle:{LEGACY}")
             page.evaluate("() => document.querySelector('#reset')?.click()")
             # While the fuels condition, the landscape is on the canvas (not blank).
             page.wait_for_function(
@@ -472,12 +526,62 @@ def run_checks(url: str, headed: bool) -> bool:
             )
             busy = page.text_content("#busy") or ""
             check(
-                "landscape drawn during the fuel spin-up",
+                "landscape drawn during the fuel spin-up (legacy bundle)",
                 pixel[:3] != [11, 12, 13] and "Conditioning" in busy,
                 f"center pixel {pixel[:3]}; {busy.strip()[:60]}",
             )
-            page.wait_for_function("window.simfire.sim && window.simfire.replay", timeout=120000)
+            spun = wait_replay(page, LEGACY)
             check("render loop survives Reset during a load", loop_alive(page))
+            dice = replay_dice(page)
+            check(
+                "legacy bundle: spin-up in the page; Dice equals Ref exactly",
+                spun["source"] == "spin-up" and same_dice(dice),
+                f"{spun}; dice/ref {dice}",
+            )
+            # The page's spin-up is the exported state up to float rounding: the wasm build
+            # uses Rust's own libm (exp, sin, cos), not the native one, so a few values
+            # differ in the last bit of a float32.
+            same = page.evaluate(
+                """async f => {
+                  const b = new Float32Array(await (await fetch('scenarios/' + f)).arrayBuffer());
+                  const a = simfire.replay.spinState.dead;
+                  let diff = 0, maxRel = 0;
+                  for (let k = 0; k < b.length; k++) {
+                    if (a[k] === b[k]) continue;
+                    diff++;
+                    maxRel = Math.max(maxRel, Math.abs(a[k] - b[k]) / Math.abs(b[k]));
+                  }
+                  return { values: b.length, diff, maxRel, n: a.length === b.length }; }""",
+                f"{REPLAY}.spinup.bin",
+            )
+            check(
+                "in-page spin-up equals the exported spinup.bin to float32 rounding",
+                same["n"] and same["maxRel"] <= 4e-7,
+                same,
+            )
+            # A second load of the legacy bundle in this browser reads IndexedDB.
+            again = context.new_page()
+            watch(again)
+            again.goto(f"{url.split('#')[0]}#{LEGACY}")
+            cached = wait_replay(again, LEGACY)
+            check(
+                "legacy bundle, second load: spin-up from IndexedDB, none run",
+                cached["source"] == "cache" and cached["frames"] == 0,
+                cached,
+            )
+            again.close()
+
+            # The current bundle ignites from its precomputed state: no spin-up.
+            pick(page, replay)
+            pre = wait_replay(page, REPLAY)
+            dice = replay_dice(page)
+            check(
+                "precomputed bundle: no spin-up; Dice equals Ref exactly",
+                pre["source"] == "bundle" and pre["frames"] == 0 and same_dice(dice),
+                f"{pre}; dice/ref {dice}",
+            )
+            page.click("#reset")
+            page.wait_for_function("simfire.sim && simfire.sim.time === simfire.timeOffset")
 
             # Georeferenced: true north and the burned area as GeoJSON.
             north = page.text_content("#north-label")

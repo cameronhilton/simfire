@@ -145,6 +145,16 @@ class Simulation:
     def apply_treatment(self, cells: list[tuple[int, int]], kind: str) -> None: ...
     def copy(self) -> Simulation: ...
     def dead_moisture(self, size_class: int = 0) -> npt.NDArray[np.float32]: ...
+    def moisture_state(self) -> dict[str, Any] | None: ...
+    def resume_moisture(
+        self,
+        *,
+        time: float,
+        updated: float,
+        next_update: float,
+        rain_start: float | None,
+        dead: npt.NDArray[np.float32],
+    ) -> None: ...
     landscape: Landscape
     time: float
     burned_cells: int
