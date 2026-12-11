@@ -513,10 +513,11 @@ def full_table(title: str, full: dict[str, Any]) -> str:
         f"## {title}: " + " / ".join(names),
         "",
         "Dice all = median over every scored perimeter; free = median over the free phase; "
-        "area = free-phase ratio at its last perimeter; dir = median abs. free-interval "
-        "error; FIRMS dir = median abs. overpass-window error; FIRMS late = simulated minus "
-        "first detection inside the scar (h, median); sim-only = share of reached cells "
-        "VIIRS never saw.",
+        "area = free-phase ratio at its last perimeter; dir = median abs. direction error "
+        "over every interval not held, also after the free phase (as `simfire diagnose`), "
+        "so it can differ from the fit tables' free-phase direction; FIRMS dir = median abs. "
+        "overpass-window error; FIRMS late = simulated minus first detection inside the scar "
+        "(h, median); sim-only = share of the scar cells the run reached that VIIRS never saw.",
         "",
         "| Fire | Dice all | Free Dice | Free area ratio | Dir (°) | Held excess (×) | "
         "FIRMS dir (°) | FIRMS late (h) | Sim-only |",
