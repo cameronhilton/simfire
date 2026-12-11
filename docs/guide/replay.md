@@ -87,6 +87,37 @@ its data, plus procedural scenarios with fixed seeds) in `tests/data/drift_refer
 and `tests/test_drift.py` fails with a diff if they move. After an intended change:
 `uv run python tests/drift_suite.py --update`, with the reason in the commit.
 
+### Where the error comes from
+
+`simfire diagnose` replays every scored fire of a set (fires, LANDFIRE and weather from the
+cache, like the replay) and splits each one's error into parts, per scored perimeter:
+
+```bash
+HTTPS_PROXY=http://127.0.0.1:9 uv run simfire diagnose --set fit --seeds 3 \
+    --json ~/.cache/simfire/n22/fit.json --md ~/.cache/simfire/n22/fit.md
+```
+
+- **Direction:** the bearing from the ignition cell to the centroid of observed growth
+  (the cells burned since the previous scored perimeter, or since ignition) against that of
+  simulated growth, and the mean wind over the interval (speed-weighted direction it blew
+  toward, mean 20-ft speed) from the replay's weather.
+- **Rate:** simulated/observed area, cumulative and for the growth alone, and the growth's
+  Dice before and after the best rotation of the simulated growth about the ignition cell
+  (±90° in 5° steps). A big gain from rotation means the size is right and the direction
+  wrong.
+- **Timing:** the hour the simulation first covers each observed area, against the
+  perimeter's hour.
+- **Held:** intervals where the observed area grew less than 5%, and how much the
+  simulation grew in them (overshoot after the real fire stopped).
+- **Fuel and ignition:** the share of the observed scar on LANDFIRE non-burnable cells
+  (agriculture separately), the distance from the reported origin to the cell the replay
+  ignited, and the size of the burnable region connected to it.
+
+The masks come from the run's arrival times, so the replay's own scores are unchanged.
+Medians over seeds; the JSON keeps every run. Like the held-out scores, a held-out
+diagnosis is for the record: don't pick fixes from it. The definitions and thresholds are in
+`python/simfire/diagnose.py`; the fit-set results are in [PLAN](../PLAN.md), "N22 findings".
+
 ## Documented suppression lines (BurnMD)
 
 For 2018–2021 fires in MITRE's BurnMD (read from a local extract, see
