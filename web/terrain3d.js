@@ -153,11 +153,25 @@ export class Terrain3D {
     this.needsDraw = false;
   }
 
-  /** Frame the whole landscape from the south. */
-  resetCamera() {
+  /** The starting camera: the whole landscape from the south (grid north up). */
+  homeCamera() {
     const { W, D, hMax } = this;
-    this.cam = { target: [W / 2, (hMax * this.exaggeration) / 2, D / 2], yaw: 0, pitch: 0.75, dist: 1.25 * Math.max(W, D) };
+    return { target: [W / 2, (hMax * this.exaggeration) / 2, D / 2], yaw: 0, pitch: 0.75, dist: 1.25 * Math.max(W, D) };
+  }
+
+  /** Back to the starting camera. */
+  resetCamera() {
+    this.cam = this.homeCamera();
     this.needsDraw = true;
+  }
+
+  /**
+   * Where grid north points on screen, in radians clockwise from up: the camera looks
+   * along (-sin yaw, -cos yaw) in (x east, z south), so grid north (0, -1) is `yaw`
+   * clockwise from the view direction.
+   */
+  gridNorth() {
+    return this.cam?.yaw ?? 0;
   }
 
   #setLandscape(land) {

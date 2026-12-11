@@ -21,6 +21,8 @@ within a fraction of a degree of true north; `simfire run --wind-from` takes tru
 The Map panel switches the base layer (fuel, elevation, slope, canopy, live spread rate, fuel
 moisture) and draws arrival-time contours over the burned area.
 "3D terrain" (or `t`) drapes the live map over a WebGL2 terrain mesh you can orbit, with 1–3× vertical exaggeration; click to ignite there, and draw lines in 2D.
+In 3D a compass turns with the camera (true north from the bundle's corners, "grid N" on procedural
+landscapes), and "Reset view" (or `0`, `Home`) returns to the starting view from the south.
 Procedural landscapes work without any exported data.
 The "View time" slider shows the map at any earlier time from the arrival times, without
 rerunning; drag it back to the right end, or press Play, to return to now. "Copy link" puts

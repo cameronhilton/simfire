@@ -70,6 +70,8 @@ const state = {
   scrubT: null, // time the map shows when scrubbed back (null: live)
   shownBurned: 0, // burned cells in the last frame drawn
   north: null, // true north, radians clockwise from screen up (null: no georeference)
+  compass3dKey: "", // what the 3D compass shows (redrawn when it changes)
+  compass3dAngle: 0, // its north, radians clockwise from screen up
 };
 
 // ---- controls ---------------------------------------------------------------------------
@@ -250,6 +252,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "s") $("snapshot").click();
   else if (e.key === "b") $("restore").click();
   else if (e.key === "t") $("view3d").click();
+  else if ((e.key === "0" || e.key === "Home") && state.view3d) $("reset-view").click();
   else if (e.key === "n" && replayActive()) $("replay-next").click();
   else if (e.key === "c" && !$("compare").disabled) {
     $("compare").checked = !$("compare").checked;
@@ -712,12 +715,35 @@ function set3D(on) {
   for (const b of document.querySelectorAll(".tools button")) b.disabled = on && b.dataset.tool !== "ignite";
   $("map3d").hidden = !on;
   $("exag-row").hidden = !on;
+  $("info3d").hidden = !on;
+  state.compass3dKey = "";
   $("tools-hint").textContent = on ? HINT_3D : HINT_2D;
   state.hover = null;
   updateHover();
   updateMapInfo();
   state.dirty = true; // upload the current frame, or recompose the 2D view
 }
+$("reset-view").onclick = () => {
+  state.terrain?.resetCamera();
+  $("reset-view").blur();
+};
+
+/**
+ * Turn the 3D compass with the camera: true north (from the bundle's corners, as the 2D
+ * arrow) or grid north on a landscape without a georeference.
+ */
+function updateCompass3d() {
+  const grid = state.north === null;
+  const angle = state.terrain.gridNorth() + (grid ? 0 : state.north);
+  const key = `${angle}|${grid}`;
+  if (key === state.compass3dKey) return;
+  state.compass3dKey = key;
+  state.compass3dAngle = angle; // checked by tools/web_smoke.py
+  $("compass3d-arrow").style.transform = `rotate(${angle}rad)`;
+  $("compass3d-label").textContent = grid ? "grid N" : "N";
+  $("compass3d").title = grid ? "Grid north: this landscape has no georeference" : "True north";
+}
+
 $("view3d").onchange = () => {
   set3D($("view3d").checked);
   $("view3d").blur(); // keep the keyboard shortcuts live
@@ -1895,7 +1921,10 @@ function step(now) {
     } else if (state.playing) advance(dt * +$("speed").value);
     if (state.dirty) render();
     else if (state.viewDirty && !state.view3d) compose();
-    if (state.view3d) state.terrain.frame();
+    if (state.view3d) {
+      state.terrain.frame();
+      updateCompass3d();
+    }
     state.dirty = state.viewDirty = false;
   } else if (state.spinSim && state.renderer) {
     // A replay spinning up: the bare landscape, drawn once (and on layer changes).
@@ -1906,7 +1935,10 @@ function step(now) {
       state.spinFrames++;
     }
     if (!state.view3d && (state.dirty || state.viewDirty)) compose();
-    if (state.view3d) state.terrain.frame();
+    if (state.view3d) {
+      state.terrain.frame();
+      updateCompass3d();
+    }
     state.dirty = state.viewDirty = false;
   }
 }

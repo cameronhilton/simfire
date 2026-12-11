@@ -473,6 +473,33 @@ button.link {
   pointer-events: none;
 }
 
+#info3d {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgb(27 29 32 / 0.85);
+  font-size: 12px;
+}
+
+#compass3d {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 34px;
+}
+
+#compass3d-label {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 #north {
   display: flex;
   flex-direction: column;

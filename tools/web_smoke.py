@@ -27,6 +27,9 @@ replay fixture, offline), serves it on a free local port and drives it in headle
 * attribution (N19): the footer credits MITRE SimFire and the data sources and says the
   fork is not affiliated with MITRE; the About panel opens with the MITRE credits, release
   case number, data licenses and the not-a-forecast disclaimer, and closes;
+* 3D view (N19): a compass turns with the camera (grid north on a procedural map, true
+  north on a georeferenced one), and Reset view (button, `0`) restores the starting
+  camera; the 2D view keeps its own north arrow;
 * nothing logs a console error or throws, apart from the 404s the test asks for.
 
 Needs Python Playwright with Chromium. It is not a project dependency; run it with uv:
@@ -279,6 +282,28 @@ def wait_replay(page, name: str, timeout: int = 120000) -> dict:
         "() => ({source: simfire.spinupSource, frames: simfire.spinFrames,"
         " ms: Math.round(simfire.spinupMs)})"
     )
+
+
+def compass_3d(page) -> dict:
+    return page.evaluate(
+        """() => ({ shown: !document.querySelector('#info3d').hidden,
+          label: document.querySelector('#compass3d-label').textContent,
+          angle: simfire.compass3dAngle, yaw: simfire.terrain.cam.yaw, north: simfire.north,
+          transform: document.querySelector('#compass3d-arrow').style.transform,
+          home: JSON.stringify(simfire.terrain.cam)
+            === JSON.stringify(simfire.terrain.homeCamera()) })"""
+    )
+
+
+def orbit_3d(page) -> None:
+    """Drag on the 3D view to turn the camera."""
+    box = page.locator("#map3d").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 160, y + 20, steps=8)
+    page.mouse.up()
+    page.wait_for_timeout(200)
 
 
 def loop_alive(page) -> bool:
@@ -539,6 +564,53 @@ def run_checks(url: str, headed: bool) -> bool:
             page.evaluate("() => document.querySelector('#geojson').disabled"),
         )
 
+        # 3D view on a procedural map: grid-north compass that turns with the camera,
+        # and Reset view by key and button.
+        page.click("#view3d")
+        page.wait_for_function("simfire.view3d && simfire.terrain?.cam", timeout=10000)
+        page.wait_for_timeout(200)
+        start = compass_3d(page)
+        orbit_3d(page)
+        turned = compass_3d(page)
+        page.keyboard.press("0")
+        page.wait_for_timeout(200)
+        by_key = compass_3d(page)
+        orbit_3d(page)
+        page.click("#reset-view")
+        page.wait_for_timeout(200)
+        by_button = compass_3d(page)
+        check(
+            "3D compass (grid N) turns with the camera",
+            start["shown"]
+            and start["label"] == "grid N"
+            and start["angle"] == 0
+            and turned["yaw"] != 0
+            and abs(turned["angle"] - turned["yaw"]) < 1e-12
+            and f"rotate({turned['angle']}rad)" == turned["transform"],
+            f"yaw {turned['yaw']:.3f} -> compass {turned['transform']}",
+        )
+        check(
+            "3D Reset view (key 0 and button) restores the starting camera",
+            start["home"]
+            and not turned["home"]
+            and by_key["home"]
+            and by_key["angle"] == 0
+            and by_button["home"],
+            {"turned": turned["home"], "key": by_key["home"], "button": by_button["home"]},
+        )
+        page.click("#view3d")
+        page.wait_for_timeout(200)
+        flat = page.evaluate(
+            "() => ({info3d: document.querySelector('#info3d').hidden,"
+            " mapinfo: !document.querySelector('#mapinfo').hidden,"
+            " north: document.querySelector('#north-label').textContent})"
+        )
+        check(
+            "back in 2D: 3D compass hidden, 2D north arrow shown",
+            flat == {"info3d": True, "mapinfo": True, "north": "grid N"},
+            flat,
+        )
+
         if replay:
             # Pick the replay bundle, then another before it loads: the latter wins.
             pick(page, replay)
@@ -626,6 +698,18 @@ def run_checks(url: str, headed: bool) -> bool:
             # Georeferenced: true north and the burned area as GeoJSON.
             north = page.text_content("#north-label")
             check("north arrow on a georeferenced map", north == "N", north)
+            page.click("#view3d")
+            page.wait_for_function("simfire.view3d && simfire.terrain?.cam", timeout=10000)
+            orbit_3d(page)
+            geo = compass_3d(page)
+            page.click("#view3d")
+            check(
+                "3D compass shows true north on a georeferenced map",
+                geo["label"] == "N"
+                and geo["north"] not in (None, 0)
+                and abs(geo["angle"] - (geo["yaw"] + geo["north"])) < 1e-12,
+                f"yaw {geo['yaw']:.3f} + north {geo['north']:.5f} -> {geo['angle']:.5f}",
+            )
             page.click("#step")
             page.click("#step")
             area = page.evaluate("() => simfire.sim.stats().areaHa")
