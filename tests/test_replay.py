@@ -313,6 +313,24 @@ def test_replay_fixture_end_to_end(tmp_path):
     assert ((img == (40, 220, 255)).all(axis=-1)).any()  # perimeter outline drawn
 
 
+def test_run_applies_the_configured_ignition_rule():
+    # The Post fixture's origin falls outside its first perimeter. The default (nearest)
+    # rule lights a 3,062-cell region holding 7% of it; the opt-in region rule moves to the
+    # 4,808-cell region holding 21% (PLAN N29).
+    scn = Scenario.from_geotiff(POST / "landfire.tif")
+    fire = fires.FireRecord.load(POST / "fire.json")
+    wx = weather.HourlyWeather.from_open_meteo(json.loads((POST / "weather.json").read_text()))
+    cells = {}
+    for rule in ("nearest", "region"):
+        cfg = replay.ReplayConfig(spinup_hours=48, max_hours=6, ignition=rule)
+        res = replay.run(fire, scn, wx, cfg)
+        cells[rule] = (res.ignition_cell, int(res.ignition_region.sum()))
+    assert cells == {"nearest": ((101, 99), 3062), "region": ((78, 138), 4808)}
+    assert replay.ReplayConfig().ignition == "nearest"
+    with pytest.raises(ValueError, match="ignition"):
+        replay.run(fire, scn, wx, replay.ReplayConfig(spinup_hours=48, ignition="farthest"))
+
+
 def _post_run(treatments=()):
     scn = Scenario.from_geotiff(POST / "landfire.tif")
     fire = fires.FireRecord.load(POST / "fire.json")

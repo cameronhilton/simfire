@@ -16,8 +16,9 @@ A replay:
 The simulation has no suppression, so it is expected to overshoot once crews contain the
 real fire. Nothing here is fitted to the observations, with one exception: with
 ``start="origin"``, an ignition point that falls outside the first perimeter (mapped within 24 h)
-is moved inside it, into the burnable region holding most of it (``ReplayConfig.ignition``),
-and that perimeter is also the first one scored.
+is moved inside it (by default to its burnable cell nearest the origin; the opt-in
+``ReplayConfig.ignition="region"`` picks the burnable region holding most of it), and that
+perimeter is also the first one scored.
 
 Skill scores, per observation time, over cells: Sørensen-Dice ``2|S∩O| / (|S|+|O|)`` and
 Jaccard ``|S∩O| / |S∪O|`` (1 = perfect, 0 = no overlap). With ``start="perimeter"`` the seed
@@ -491,8 +492,8 @@ def run(
         x0, y0 = min(max(x, 0), w - 1), min(max(y, 0), h - 1)
         # The reported origin is often approximate (a dispatch location), but the fire
         # started inside its own scar: if the earliest perimeter was mapped within a day,
-        # ignite inside it, near the reported origin, in the burnable region holding most
-        # of it (cfg.ignition).
+        # ignite inside it, near the reported origin (cfg.ignition: by default the nearest
+        # burnable cell; "region" picks the burnable region holding most of it).
         early = fire.perimeters[0].time - fire.discovery <= dt.timedelta(hours=24)
         first = masks[0] if early else None
         x, y = ignition_cell(sim, x0, y0, within=first, rule=cfg.ignition)
