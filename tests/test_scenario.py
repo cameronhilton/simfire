@@ -214,6 +214,7 @@ def test_viewer_url_encodes_scenario_names():
     import re
 
     app = (Path(__file__).parents[1] / "web" / "app.js").read_text()
-    interpolated = re.findall(r"`scenarios/\$\{([^}]*)\}", app)
-    assert interpolated, "app.js no longer fetches scenarios/<name>: update this test"
+    # Bundle files (local exports and the gallery) are fetched as `${source.dir}/<file>`.
+    interpolated = re.findall(r"`(?:scenarios|gallery|\$\{source\.dir\})/\$\{([^}]*)\}", app)
+    assert interpolated, "app.js no longer fetches <dir>/<name>: update this test"
     assert all(expr.startswith("encodeURIComponent(") for expr in interpolated), interpolated

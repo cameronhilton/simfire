@@ -321,26 +321,72 @@ compass.addEventListener("pointermove", (e) => {
 
 // ---- scenarios --------------------------------------------------------------------------
 
+// Bundle sources: local exports (`simfire export-web`, untracked) and the checked-in gallery
+// (`tools/build_gallery.py`), whose files are gzip-compressed. Keys are `<source>:<name>`.
+const SOURCES = {
+  bundle: { dir: "scenarios", gz: false },
+  gallery: { dir: "gallery", gz: true },
+};
+
+/** The source and bundle name of a scenario key, or null for a procedural one. */
+function bundleOf(key) {
+  const i = key.indexOf(":");
+  const source = SOURCES[key.slice(0, i)];
+  return source ? { ...source, name: key.slice(i + 1) } : null;
+}
+
+async function listBundles(dir) {
+  try {
+    const r = await fetch(`${dir}/index.json`);
+    return r.ok ? await r.json() : [];
+  } catch {
+    return []; // none here
+  }
+}
+
 async function scenarioOptions() {
   const select = $("scenario");
-  const add = (value, label) => select.add(new Option(label, value));
-  try {
-    const r = await fetch("scenarios/index.json");
-    if (r.ok) {
-      for (const s of await r.json()) {
-        add(`bundle:${s.name}`, `${s.name} (${s.width}×${s.height})${s.replay ? ", historical replay" : ""}`);
-      }
+  const group = (label) => select.appendChild(Object.assign(document.createElement("optgroup"), { label }));
+  const [gallery, local] = await Promise.all([listBundles("gallery"), listBundles("scenarios")]);
+  if (local.length) {
+    const g = group("Exported (web/scenarios)");
+    for (const s of local) {
+      const text = `${s.name} (${s.width}×${s.height})${s.replay ? ", historical replay" : ""}`;
+      g.appendChild(new Option(text, `bundle:${s.name}`));
     }
-  } catch {
-    // No exported scenarios: procedural only.
   }
-  for (const p of PROCEDURAL) add(p.key, p.label);
+  if (gallery.length) {
+    const g = group("Gallery");
+    for (const s of gallery) {
+      const o = new Option(`${s.label} (${s.width}×${s.height})`, `gallery:${s.name}`);
+      o.title = s.about ?? "";
+      g.appendChild(o);
+    }
+  }
+  const g = group("Procedural");
+  for (const p of PROCEDURAL) g.appendChild(new Option(p.label, p.key));
   select.onchange = () => {
-    // Keep the address shareable (#<bundle name> or #proc:<seed>) without a hashchange.
+    // Keep the address shareable without a hashchange: #<export name>, #gallery:<name>
+    // (a gallery bundle may share a local export's name) or #proc:<seed>.
     const key = select.value;
     history.replaceState(null, "", `#${key.startsWith("bundle:") ? encodeURIComponent(key.slice(7)) : key}`);
     openScenario(key);
   };
+}
+
+/**
+ * The bytes of a bundle file. Gallery files are `<file>.gz`: a server that sends them with
+ * `Content-Encoding: gzip` hands over plain bytes, one that doesn't (python -m http.server)
+ * the gzip stream, which is inflated here (gzip magic 1f 8b).
+ */
+async function bundleBytes(source, file) {
+  const url = `${source.dir}/${encodeURIComponent(file)}${source.gz ? ".gz" : ""}`;
+  const bytes = new Uint8Array(await (await fetchOk(url)).arrayBuffer());
+  if (!source.gz || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes.buffer;
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("this browser can't open gallery bundles (no DecompressionStream); export the scenario instead");
+  }
+  return (await pipeBytes(bytes, new DecompressionStream("gzip"))).buffer;
 }
 
 function openScenario(key) {
@@ -350,10 +396,13 @@ function openScenario(key) {
   );
 }
 
-/** The scenario option a URL fragment names (a bundle name or a procedural key), or null. */
+/**
+ * The scenario option a URL fragment names, or null: a bundle name (a local export first,
+ * then the gallery), a key (`gallery:<name>`, `proc:<seed>`).
+ */
 function scenarioForHash(name) {
   const options = [...$("scenario").options].map((o) => o.value);
-  return [`bundle:${name}`, name].find((k) => options.includes(k)) ?? null;
+  return [`bundle:${name}`, `gallery:${name}`, name].find((k) => options.includes(k)) ?? null;
 }
 
 /**
@@ -408,19 +457,19 @@ async function loadScenario(key) {
   let meta;
   let land;
   let replay = null;
-  if (key.startsWith("bundle:")) {
-    const name = key.slice(7);
-    // Names come from index.json and the URL hash: encode them so a name can't change the path.
-    const file = `scenarios/${encodeURIComponent(name)}`;
-    const text = await (await fetchOk(`${file}.json`)).text();
+  const source = bundleOf(key);
+  if (source) {
+    // Names come from index.json and the URL hash: bundleBytes encodes them so a name
+    // can't change the path.
+    const text = new TextDecoder().decode(await bundleBytes(source, `${source.name}.json`));
     const m = JSON.parse(text);
-    const buffer = await (await fetchOk(`${file}.bin`)).arrayBuffer();
+    const buffer = await bundleBytes(source, `${source.name}.bin`);
     if (gen !== state.gen) return;
     meta = m;
     land = engine.bundleLandscape(meta, buffer);
     if (meta.replay) {
       try {
-        replay = await fetchReplay(meta);
+        replay = await fetchReplay(meta, source);
         // Without a precomputed spin-up, the one the viewer runs is cached under a key
         // of everything it depends on: the bundle and the engine build.
         if (!replay.spinState) replay.cacheKey = await spinupCacheKey(meta, text, buffer);
@@ -447,6 +496,9 @@ async function loadScenario(key) {
   $("geojson").disabled = !meta.corners;
   $("replay-panel").hidden = !state.replay;
   if (state.replay) describeReplay();
+  // Gallery bundles say where they are and which data they use.
+  $("scenario-about").textContent = meta.about ?? "";
+  $("scenario-about").hidden = !meta.about;
   resetSimulation();
   fitView();
 }
@@ -860,25 +912,17 @@ function replayActive() {
 // simfire-replay/2 adds the fuel moisture at ignition (`spinup`), so no spin-up runs here.
 const REPLAY_FORMATS = ["simfire-replay/1", "simfire-replay/2"];
 
-async function fetchReplay(meta) {
+async function fetchReplay(meta, source) {
   const block = meta.replay;
   if (!REPLAY_FORMATS.includes(block.format)) throw new Error(`unknown format ${block.format}`);
-  const r = await fetch(`scenarios/${encodeURIComponent(block.masks.file)}`);
-  if (!r.ok) throw new Error(`${block.masks.file}: HTTP ${r.status}`);
-  const replay = loadReplay(block, await r.arrayBuffer(), meta.width, meta.height);
+  const masks = await bundleBytes(source, block.masks.file);
+  const replay = loadReplay(block, masks, meta.width, meta.height);
   const spin = block.spinup;
   if (spin?.file) {
-    const s = await fetch(`scenarios/${encodeURIComponent(spin.file)}`);
-    if (!s.ok) throw new Error(`${spin.file}: HTTP ${s.status}`);
-    const buffer = await s.arrayBuffer();
     const cells = meta.width * meta.height;
-    if (spin.encoding !== "float32-le" || spin.cells !== cells || buffer.byteLength !== 12 * cells) {
-      throw new Error(`${spin.file} doesn't match the grid`);
-    }
+    if (spin.cells !== cells) throw new Error(`${spin.file} doesn't match the grid`);
     if (Math.abs(spin.time - replay.ignMin) > 1e-6) throw new Error(`${spin.file} isn't at ignition`);
-    const view = new DataView(buffer);
-    const dead = new Float32Array(3 * cells);
-    for (let k = 0; k < dead.length; k++) dead[k] = view.getFloat32(4 * k, true);
+    const dead = decodeSpinup(spin, await bundleBytes(source, spin.file), cells);
     replay.spinState = {
       time: spin.time,
       updated: spin.updated,
@@ -889,6 +933,49 @@ async function fetchReplay(meta) {
     replay.spinFrom = "bundle";
   }
   return replay;
+}
+
+/**
+ * The dead fuel moisture at ignition, 3 float32 per cell (1-h, 10-h, 100-h), from a
+ * `spinup.bin` in either encoding (simfire.replay.encode_spinup): "float32-le", or
+ * "float32-palette" (the gallery's): `palette` distinct triples stored one class at a time
+ * as differenced uint32 bit patterns in 4 byte planes, then each cell's index in 4 byte
+ * planes. Both decode bit for bit.
+ */
+function decodeSpinup(spin, buffer, cells) {
+  const bytes = new Uint8Array(buffer);
+  const dead = new Float32Array(3 * cells);
+  if (spin.encoding === "float32-le") {
+    if (bytes.length !== 12 * cells) throw new Error(`${spin.file} doesn't match the grid`);
+    const view = new DataView(buffer);
+    for (let k = 0; k < dead.length; k++) dead[k] = view.getFloat32(4 * k, true);
+    return dead;
+  }
+  const n = spin.palette;
+  if (spin.encoding !== "float32-palette" || !(n > 0) || bytes.length !== 12 * n + 4 * cells) {
+    throw new Error(`${spin.file} doesn't match the grid`);
+  }
+  // Value i of `len` uint32 values stored as 4 byte planes from offset `at`.
+  const u32 = (at, len, i) =>
+    (bytes[at + i] |
+      (bytes[at + len + i] << 8) |
+      (bytes[at + 2 * len + i] << 16) |
+      (bytes[at + 3 * len + i] << 24)) >>>
+    0;
+  // The palette's bit patterns, class-major; a Float32Array over the same buffer reads
+  // them as floats (both views use the platform's byte order).
+  const bits = new Uint32Array(3 * n);
+  const palette = new Float32Array(bits.buffer);
+  for (let c = 0; c < 3; c++) {
+    let v = 0;
+    for (let i = 0; i < n; i++) bits[c * n + i] = v = (v + u32(4 * n * c, n, i)) >>> 0;
+  }
+  for (let k = 0; k < cells; k++) {
+    const j = u32(12 * n, cells, k);
+    if (j >= n) throw new Error(`${spin.file}: index outside the palette`);
+    for (let c = 0; c < 3; c++) dead[3 * k + c] = palette[c * n + j];
+  }
+  return dead;
 }
 
 // ---- spin-up cache (IndexedDB) ----------------------------------------------------------
@@ -1583,7 +1670,7 @@ function rebuildingNotice() {
 
 /** Reset to the run's scenario and controls, then replay its actions at their times. */
 async function applyRun(run) {
-  if (!scenarioForHash(run.s)) throw new Error(`scenario ${run.s.replace(/^bundle:/, "")} is not available here`);
+  if (!scenarioForHash(run.s)) throw new Error(`scenario ${run.s.replace(/^(bundle|gallery):/, "")} is not available here`);
   setPlaying(false);
   for (const [id, v] of Object.entries(run.c)) setControl(id, v);
   syncOutputs();

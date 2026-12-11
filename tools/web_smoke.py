@@ -30,6 +30,11 @@ replay fixture, offline), serves it on a free local port and drives it in headle
 * 3D view (N19): a compass turns with the camera (grid north on a procedural map, true
   north on a georeferenced one), and Reset view (button, `0`) restores the starting
   camera; the 2D view keeps its own north arrow;
+* scenario gallery (N18): every bundle in `web/gallery/index.json` is listed and loads from
+  its gzip files (replays ignite from the palette-encoded spin-up, no spin-up run) with its
+  `about` line shown; the smallest replay's Dice equals its stored Ref exactly; `#julian`
+  opens the gallery's Julian, `#post-2024` the local export of that name and
+  `#gallery:post-2024` the gallery's;
 * nothing logs a console error or throws, apart from the 404s the test asks for.
 
 Needs Python Playwright with Chromium. It is not a project dependency; run it with uv:
@@ -751,6 +756,66 @@ def run_checks(url: str, headed: bool) -> bool:
                 f"{want['areaHa']:.2f} ha, actions {want['actions']}"
                 + ("" if same_run(got, want) else f"; rebuilt {got}"),
             )
+
+        # The scenario gallery (N18): every checked-in bundle loads from its .gz files.
+        gallery = page.evaluate("async () => (await fetch('gallery/index.json')).json()")
+        opts = page.eval_on_selector_all("#scenario option", "os => os.map(o => o.value)")
+        check(
+            "gallery bundles listed",
+            gallery and all(f"gallery:{e['name']}" in opts for e in gallery),
+            [e["name"] for e in gallery],
+        )
+        for e in gallery:
+            name = e["name"]
+            pick(page, f"gallery:{name}")
+            if e["replay"]:
+                got = wait_replay(page, name)
+                ok = got["source"] == "bundle" and got["frames"] == 0
+            else:
+                page.wait_for_function(
+                    "n => window.simfire?.sim && simfire.meta?.name === n", arg=name, timeout=30000
+                )
+                got, ok = "", True
+            shown = page.evaluate(
+                "() => ({about: document.querySelector('#scenario-about').hidden ? null"
+                " : document.querySelector('#scenario-about').textContent,"
+                " error: !document.querySelector('#error').hidden,"
+                " size: [simfire.land.width, simfire.land.height]})"
+            )
+            check(
+                f"gallery {name}: loads from .gz"
+                + (", ignites from its palette spin-up" if e["replay"] else ""),
+                ok
+                and not shown["error"]
+                and shown["about"] == e["about"]
+                and shown["size"] == [e["width"], e["height"]]
+                and max(shown["size"]) <= 600,
+                f"{shown['size'][0]}x{shown['size'][1]}, {e['bytes']:,} bytes"
+                + (f"; {got}" if got else ""),
+            )
+        gz = [r for r in requests if "/gallery/" in r and r.endswith(".gz")]
+        check("gallery files fetched compressed", gz, len(gz))
+        # The smallest replay bundle: the viewer's Dice equals the stored Ref exactly.
+        small = min((e for e in gallery if e["replay"]), key=lambda e: e["width"] * e["height"])
+        pick(page, f"gallery:{small['name']}")
+        wait_replay(page, small["name"])
+        dice = replay_dice(page)
+        check(
+            f"gallery {small['name']}: Dice equals Ref exactly",
+            same_dice(dice),
+            f"dice/ref {dice}",
+        )
+        # URL fragments: a bare name prefers a local export, #gallery:<name> the gallery.
+        for frag in ("julian", REPLAY, f"gallery:{REPLAY}"):
+            want = next(k for k in (f"bundle:{frag}", f"gallery:{frag}", frag) if k in opts)
+            page.evaluate("f => { location.hash = '#' + f; }", frag)
+            page.wait_for_function(
+                "([k, n]) => document.querySelector('#scenario').value === k"
+                " && simfire.meta?.name === n && simfire.sim",
+                arg=[want, want.split(":", 1)[1]],
+                timeout=30000,
+            )
+            check(f"#{frag} opens {want}", True)
 
         # A missing bundle shows an HTTP error, and a later valid pick still works.
         pick(page, f"bundle:{MISSING}")
