@@ -274,6 +274,46 @@ hourly arrival time:
 The fit-set results and what they say are in [PLAN](../PLAN.md), "N28 findings". The FIRMS
 acknowledgment is in `NOTICE` and `ACKNOWLEDGMENTS.md`.
 
+### Calibration knobs and `simfire refit`
+
+`ReplayConfig` has a few global knobs, all opt-in. Their defaults are the untuned model, and
+none is a CLI flag of `simfire replay`: they exist for calibration.
+
+| Field | What it does |
+|---|---|
+| `wind_factor` | Multiplier on the 20-ft wind (and so on the midflame, crown-fire and spotting winds) |
+| `ros_factor` | Multiplier on the surface spread rate per fuel group, e.g. `{"GR": 0.7, "SH": 1.4}`. Groups are Scott & Burgan's (`replay.FUEL_GROUPS`: GR, GS, SH, TU, TL, SB, with Anderson's 13 in their own family); groups left out keep 1. The engine applies it to the Rothermel rate, not inside it (`Simulation(ros_adjustment=...)`, by fuel model number), so intensity and flame length follow the adjusted rate and crown rates don't change. The viewer export refuses it |
+| `ember_rate` | Embers per MW of fireline intensity per m of front (None: the engine's) |
+| `rh_offset` | Percentage points added to relative humidity (a stand-in for a dead-moisture offset) |
+
+`python -m simfire.calibrate` is the first round (PLAN N2: ember rate, wind, RH on all
+perimeters). `simfire refit` is the second (PLAN N27). It fits on the fit set only, and
+scores the free phase only (the perimeters before the observed fire was first held), so
+overshoot after containment is never fitted:
+
+```bash
+HTTPS_PROXY=http://127.0.0.1:9 uv run simfire refit --workers 12   # all stages, cached data only
+uv run simfire refit --stage fit      # just the searches and leave-one-fire-out
+```
+
+- **Objective:** mean over fit fires of the free-phase Dice (3 ember seeds by default).
+  Rate (free-phase area ratio, geometric mean) and direction (growth-centroid bearing error
+  over free intervals) are reported, not fitted.
+- **Searched:** the weather source (`era5`, `hrrr`) as a condition; `wind_factor`; a
+  spread multiplier for every fuel (`ros_all`); in the `group` model also one each for GR,
+  GS, SH and timber (TU and TL together); and `ember_rate`. Coordinate search over the grids
+  in `simfire.refit.GRID`, one value per knob for every fire.
+- **Overfitting check:** leave one fire out. Each fit fire is scored with the knobs, weather
+  and model chosen on the other five. Read that number, not the in-sample one.
+- **Then:** `--stage diagnose` replays the fit set to 120 h untuned (ERA5, HRRR) and with
+  the selected knobs, with the FIRMS comparison (direction per overpass window, timing,
+  cells only the simulation reached; FIRMS is a diagnostic, not a target).
+  `--stage holdout` scores the held-out set once, untuned against selected, for the record.
+
+Output goes to `~/.cache/simfire/n27/` (`--out`): `report.md`, `report.json` and `runs/`,
+one file per finished replay so an interrupted run resumes. Clear `runs/` after any engine
+change. The results are in [PLAN](../PLAN.md), "N27 findings". No knob default has changed.
+
 ## Documented suppression lines (BurnMD)
 
 For 2018–2021 fires in MITRE's BurnMD (read from a local extract, see
