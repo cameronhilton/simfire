@@ -232,8 +232,15 @@ for (const b of document.querySelectorAll(".tools button")) {
   b.onclick = () => selectTool(b.dataset.tool);
 }
 
+// ---- about -----------------------------------------------------------------------------
+// Credits, data sources and limitations: static HTML in index.html (#about).
+
+for (const id of ["about-open", "about-footer"]) {
+  $(id).addEventListener("click", () => $("about").showModal());
+}
+
 document.addEventListener("keydown", (e) => {
-  if (e.target.matches("input, select")) return;
+  if (e.target.matches("input, select") || $("about").open) return;
   const tools = ["ignite", "dozer", "handline", "wetline", "retardant"];
   if (e.key === " ") {
     e.preventDefault();

@@ -20,6 +20,7 @@
         <span id="stat-compare" hidden title="Compared with the snapshot run without the actions taken since"><b id="stat-saved">0</b> ha saved, <b id="stat-extra">0</b> ha more</span>
         <span id="stat-out" hidden>out</span>
       </div>
+      <button id="about-open" title="Credits, data sources, license and limitations">About</button>
     </header>
 
     <main>
@@ -225,6 +226,62 @@
         <div id="error" hidden></div>
       </div>
     </main>
+
+    <footer id="credits">
+      Fork of <a href="https://github.com/mitrefireline/simfire" target="_blank" rel="noopener">MITRE SimFire</a>
+      · not affiliated with MITRE · Data: LANDFIRE, NIFC, Open-Meteo ·
+      <button id="about-footer" class="link">About</button>
+    </footer>
+
+    <dialog id="about" aria-labelledby="about-title">
+      <form method="dialog" class="about-close"><button aria-label="Close">Close</button></form>
+      <h2 id="about-title">About SimFire v3</h2>
+      <p>
+        SimFire v3 is an independent fork and ground-up rewrite of
+        <a href="https://github.com/mitrefireline/simfire" target="_blank" rel="noopener">SimFire</a>, which was
+        created at The MITRE Corporation as part of the
+        <a href="https://github.com/mitrefireline" target="_blank" rel="noopener">MITRE Fireline</a> project by
+        Michael Doyle, Michael Threet, Marissa Dotter, Chris Kempis, Alex Tapley, Tim Welsh,
+        Dhanuj Gandikota, Lauren Schambach and Aidan Fennelly. This fork is independent. It is not
+        affiliated with, sponsored by or endorsed by The MITRE Corporation.
+      </p>
+      <p class="legal">
+        SimFire: Copyright 2023 The MITRE Corporation. All Rights Reserved.
+        Approved for Public Release; Distribution Unlimited. Public Release Case Number 22-3261.
+        Licensed under the Apache License, Version 2.0. SimFire v3: Copyright 2026 Cameron Hilton
+        and the SimFire v3 contributors, Apache-2.0.
+      </p>
+      <h3>Physics</h3>
+      <p>
+        The surface fire, crown fire and spotting models are ports of the public-domain USFS Missoula
+        Fire Sciences Laboratory <a href="https://github.com/firelab/behave" target="_blank" rel="noopener">behave</a>
+        library (the BehavePlus engine), which also generates the fuel table. The fire science behind
+        them is cited in
+        <a href="https://github.com/cameronhilton/simfire/blob/v3/ACKNOWLEDGMENTS.md" target="_blank" rel="noopener">ACKNOWLEDGMENTS.md</a>.
+      </p>
+      <h3>Data</h3>
+      <ul>
+        <li>Fuels, canopy and terrain: <a href="https://landfire.gov/" target="_blank" rel="noopener">LANDFIRE</a>
+          (U.S. Department of the Interior and USDA Forest Service).</li>
+        <li>Fire perimeters (replay mode): National Interagency Fire Center (NIFC)
+          <a href="https://data-nifc.opendata.arcgis.com/" target="_blank" rel="noopener">WFIGS</a>.</li>
+        <li>Historical weather (replay mode):
+          <a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a>
+          (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>),
+          from Copernicus ERA5 and ECMWF IFS.</li>
+      </ul>
+      <h3>Limitations</h3>
+      <p class="disclaimer">
+        A research and education tool, not an operational fire forecast. Do not use it for decisions
+        that affect life or property. No suppression is modeled: real fires are fought, and the
+        simulated ones are not.
+      </p>
+      <p>
+        <a href="https://github.com/cameronhilton/simfire#credits-and-license" target="_blank" rel="noopener">Source and credits</a> ·
+        <a href="https://github.com/cameronhilton/simfire/blob/v3/LICENSE" target="_blank" rel="noopener">LICENSE</a> ·
+        <a href="https://github.com/cameronhilton/simfire/blob/v3/NOTICE" target="_blank" rel="noopener">NOTICE</a>
+      </p>
+    </dialog>
     <script type="module" src="app.js"></script>
   </body>
 </html>

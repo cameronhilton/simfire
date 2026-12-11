@@ -24,6 +24,9 @@ replay fixture, offline), serves it on a free local port and drives it in headle
   the landscape meanwhile), to the same state bit for bit, and a second load of it in the
   same browser takes the state from IndexedDB; both reproduce `simfire replay`'s Dice
   ("Ref") exactly;
+* attribution (N19): the footer credits MITRE SimFire and the data sources and says the
+  fork is not affiliated with MITRE; the About panel opens with the MITRE credits, release
+  case number, data licenses and the not-a-forecast disclaimer, and closes;
 * nothing logs a console error or throws, apart from the 404s the test asks for.
 
 Needs Python Playwright with Chromium. It is not a project dependency; run it with uv:
@@ -321,6 +324,43 @@ def run_checks(url: str, headed: bool) -> bool:
         check("page loads with exported scenarios", f"bundle:{PROC}" in opts, len(opts))
         replay = f"bundle:{REPLAY}" if f"bundle:{REPLAY}" in opts else None
         check("replay bundles listed", replay and f"bundle:{LEGACY}" in opts)
+
+        # Attribution: an always-visible footer line, and the About panel.
+        foot = page.locator("#credits")
+        foot_text = " ".join((foot.text_content() or "").split())
+        check(
+            "footer credits MITRE SimFire and the data, not affiliated",
+            foot.is_visible()
+            and (foot.bounding_box() or {}).get("height", 0) > 0
+            and all(
+                t in foot_text
+                for t in ("MITRE SimFire", "not affiliated with MITRE", "LANDFIRE", "Open-Meteo")
+            ),
+            foot_text,
+        )
+        page.click("#about-open")
+        page.wait_for_function("document.querySelector('#about').open", timeout=5000)
+        about = " ".join((page.text_content("#about") or "").split())
+        wanted = (
+            "MITRE",
+            "not affiliated with",
+            "Michael Doyle",
+            "Public Release Case Number 22-3261",
+            "Apache",
+            "behave",
+            "LANDFIRE",
+            "WFIGS",
+            "Open-Meteo.com",
+            "CC BY 4.0",
+            "not an operational fire forecast",
+            "No suppression is modeled",
+            "LICENSE",
+            "NOTICE",
+        )
+        missing = [t for t in wanted if t not in about]
+        page.click("#about .about-close button")
+        page.wait_for_function("!document.querySelector('#about').open", timeout=5000)
+        check("About panel has the credits and disclaimer, and closes", not missing, missing)
 
         # The sim runs: the bundle's suggested ignition, then Play.
         pick(page, f"bundle:{PROC}")

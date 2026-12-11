@@ -31,6 +31,10 @@ page. "GeoJSON" downloads the burned area at the time shown as polygons in lon/l
 scenario exported with a georeference. The map has a scale bar and a north arrow (grid north
 on procedural landscapes). If `web/simfire.wasm` was built from older engine code than the
 page expects, the page says to rerun `tools/build_web.sh`.
+A footer line and the "About" panel credit the original MITRE SimFire and its authors, the
+`behave` physics and the data sources (LANDFIRE, NIFC WFIGS, Open-Meteo), state that this
+fork is not affiliated with MITRE, and say that the viewer is a research and education tool,
+not an operational forecast, with no suppression modeled.
 
 A historical fire can be replayed in the viewer next to its mapped perimeters (see
 [Historical replay](replay.md)):
