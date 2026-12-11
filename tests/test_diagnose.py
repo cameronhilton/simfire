@@ -132,9 +132,9 @@ def test_fuel_fractions_and_region():
     assert f["nb"] == pytest.approx(5 / 16) and f["agriculture"] == pytest.approx(4 / 16)
     burnable = ~np.isin(fuel, list(diagnose.NB_CODES))
     burnable[2:, 1] = False  # a road cuts off column 0 below row 1
-    assert diagnose.region(burnable, 3, 3).sum() == 11 - 2 - 2
-    assert diagnose.region(burnable, 0, 3).sum() == 2
-    assert not diagnose.region(burnable, 0, 0).any()
+    assert replay.burnable_region(burnable, 3, 3).sum() == 11 - 2 - 2
+    assert replay.burnable_region(burnable, 0, 3).sum() == 2
+    assert not replay.burnable_region(burnable, 0, 0).any()
 
 
 def test_mean_wind_is_speed_weighted_toward():

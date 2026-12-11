@@ -24,9 +24,10 @@ simulated and observed *growth* over the interval since the previous scored peri
 Per fire it also reports the observed scar's (last scored perimeter's) share of LANDFIRE
 non-burnable cells (FBFM40 91-99, with agriculture, 93, on its own), the distance from the
 reported origin to the cell the replay ignited, and the 4-connected burnable region of that
-cell (burnable as the replay's ignition rule sees it, at the end of the run): its size and
-how much of the first and last observed perimeters lie in it. Surface fire can't leave
-that region; only embers can.
+cell (burnable as the replay's ignition rule saw it, at ignition:
+:func:`simfire.replay.burnable_region`): its size and how much of the first and last
+observed perimeters lie in it. Surface fire can't leave that region without breaching a
+barrier; embers can.
 
 The simulated masks come from the run's arrival-time grid (a cell burned by hour *h* has
 arrival at or before it), so the replay itself is untouched. After scoring, the simulation
@@ -136,24 +137,6 @@ def best_rotation(
         if d > best + 1e-12:
             best, best_angle = d, float(a)
     return best, best_angle
-
-
-def region(burnable: np.ndarray, x: int, y: int) -> np.ndarray:
-    """The 4-connected burnable region holding (x, y), as a mask (empty if (x, y) can't
-    burn). Surface fire can't leave it; only embers can."""
-    seen = np.zeros_like(burnable, dtype=bool)
-    if not burnable[y, x]:
-        return seen
-    h, w = burnable.shape
-    seen[y, x] = True
-    todo = [(x, y)]
-    while todo:
-        cx, cy = todo.pop()
-        for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
-            if 0 <= nx < w and 0 <= ny < h and not seen[ny, nx] and burnable[ny, nx]:
-                seen[ny, nx] = True
-                todo.append((nx, ny))
-    return seen
 
 
 # ---- weather -----------------------------------------------------------------------------
@@ -318,8 +301,8 @@ def diagnose_run(fire, scenario, wx, result, *, extend_hours: float = EXTEND_HOU
     final = result.observed[-1]
     ignition: dict[str, Any] = {"cell": [x, y], "fuel": int(land.fuel[y, x])}
     if result.config.start == "origin" and fire.origin is not None:
-        # Burnable as the replay's ignition rule sees it (replay.ignition_cell).
-        reg = region(sim.rate_of_spread > 0, x, y)
+        # Burnable as the replay's ignition rule saw it, at ignition (replay.ignition_cell).
+        reg = result.ignition_region
         first = result.observed[0]
         ignition.update(
             region_ha=float(reg.sum() * cell_ha),
@@ -486,15 +469,17 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
 # ---- fire sets ---------------------------------------------------------------------------
 
 
-def _run_one(task: tuple[str, str, int, float]) -> dict[str, Any]:
+def _run_one(task: tuple[str, str, int, float, str | None]) -> dict[str, Any]:
     """Replay one fire of a set with one ember seed and diagnose it (in a worker process)."""
-    set_name, key, seed, max_hours = task
+    set_name, key, seed, max_hours, ignition = task
     import dataclasses
 
     from simfire import calibrate, replay
 
     f, rec, scn, wx = calibrate._load(key, set_name)
     cfg = dataclasses.replace(calibrate._config(f, {}, seed), max_hours=max_hours)
+    if ignition is not None:
+        cfg = dataclasses.replace(cfg, ignition=ignition)
     res = replay.run(rec, scn, wx, cfg)
     out = diagnose_run(rec, scn, wx, res)
     out["grid"] = list(scn.landscape.shape)
@@ -586,9 +571,11 @@ def run_set(
     seeds: int = 3,
     max_hours: float | None = None,
     workers: int = 1,
+    ignition: str | None = None,
     progress=None,
 ) -> dict[str, dict[str, Any]]:
-    """Diagnose every scored fire of a set (or ``keys``) over ember seeds ``0 .. seeds-1``.
+    """Diagnose every scored fire of a set (or ``keys``) over ember seeds ``0 .. seeds-1``,
+    with the replay's default ignition rule or ``ignition`` (``ReplayConfig.ignition``).
 
     Reads fires, LANDFIRE and weather through the cache like :mod:`simfire.calibrate`. A fire
     whose data can't be loaded is reported with an ``error`` and skipped."""
@@ -614,7 +601,7 @@ def run_set(
                 say(f"{f.key}: skipped, {out[f.key]['error']}")
                 continue
             futures[f.key] = [
-                pool.submit(_run_one, (set_name, f.key, s, hours)) for s in range(seeds)
+                pool.submit(_run_one, (set_name, f.key, s, hours, ignition)) for s in range(seeds)
             ]
         for key, fs in futures.items():
             t0 = time.perf_counter()
@@ -654,6 +641,11 @@ def add_arguments(ap) -> None:
     ap.add_argument("--seeds", type=int, default=3, help="ember seeds per fire")
     ap.add_argument("--max-hours", type=float, help="score perimeters up to this hour (120)")
     ap.add_argument("--workers", type=int, default=min(3, os.cpu_count() or 1))
+    ap.add_argument(
+        "--ignition",
+        choices=["region", "nearest"],
+        help="ignition rule for origin starts (default: the replay's, ReplayConfig.ignition)",
+    )
     ap.add_argument("--json", help="write every number here")
     ap.add_argument("--md", help="write the markdown report here")
 
@@ -672,6 +664,7 @@ def run(args) -> int:
         seeds=args.seeds,
         max_hours=args.max_hours,
         workers=args.workers,
+        ignition=args.ignition,
         progress=say,
     )
     md = markdown(args.set, fires, args.seeds)

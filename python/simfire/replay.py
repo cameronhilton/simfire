@@ -16,7 +16,8 @@ A replay:
 The simulation has no suppression, so it is expected to overshoot once crews contain the
 real fire. Nothing here is fitted to the observations, with one exception: with
 ``start="origin"``, an ignition point that falls outside the first perimeter (mapped within 24 h)
-is moved inside it, and that perimeter is also the first one scored.
+is moved inside it, into the burnable region holding most of it (``ReplayConfig.ignition``),
+and that perimeter is also the first one scored.
 
 Skill scores, per observation time, over cells: Sørensen-Dice ``2|S∩O| / (|S|+|O|)`` and
 Jaccard ``|S∩O| / |S∪O|`` (1 = perfect, 0 = no overlap). With ``start="perimeter"`` the seed
@@ -73,6 +74,11 @@ class ReplayConfig:
     #: "origin": ignite the point of origin at discovery. "perimeter": burn the earliest
     #: perimeter at its mapped time and score the later ones.
     start: str = "origin"
+    #: Where ``start="origin"`` lights the fire when its earliest perimeter was mapped within
+    #: a day (:func:`ignition_cell`): "region" (the burnable cell nearest the origin, unless
+    #: another connected burnable region holds more of that perimeter; then that region's
+    #: cell nearest the origin) or "nearest" (the nearest cell, before PLAN N29).
+    ignition: str = "region"
     #: Stop after this many hours from ignition (default: the last perimeter).
     max_hours: float | None = None
     seed: int = 0
@@ -160,6 +166,9 @@ class ReplayResult:
     spinup: dict[str, Any] | None = field(repr=False, default=None)
     #: The scheduled treatments of the run (``run(treatments=...)``), in time order.
     treatments: list[AppliedTreatment] = field(default_factory=list)
+    #: ``start="origin"``: the ignition cell's 4-connected burnable region at ignition
+    #: (:func:`burnable_region`), the cells surface fire can reach without a breach.
+    ignition_region: np.ndarray | None = field(repr=False, default=None)
 
     def summary(self) -> dict[str, Any]:
         out = {
@@ -242,11 +251,17 @@ def _solar_hour(t: dt.datetime, lon: float) -> tuple[float, float]:
     return float(local.timetuple().tm_yday), hour
 
 
-def _reaches(burnable: np.ndarray, x: int, y: int, need: int) -> bool:
-    """Whether the 4-connected burnable region around (x, y) has at least ``need`` cells.
+# Fire's reach for the ignition rules: 4-connected burnable cells (rate of spread > 0 under
+# the conditions at ignition). Without breaching a barrier, that is exactly what surface fire
+# can reach: in `Simulation::travel` (crates/simfire-core/src/engine.rs) a diagonal or longer
+# step between burnable cells is open without a breach only when the cells it passes
+# through are themselves open, so it adds no cell a 4-connected path doesn't, while
+# squeezing past two non-burnable corners needs a breach (flames long enough for the
+# barrier's width). Breaches and embers can carry fire further; the rules don't count on them.
 
-    4-connected because the engine does not let fire slip diagonally between road cells.
-    """
+
+def _reaches(burnable: np.ndarray, x: int, y: int, need: int) -> bool:
+    """Whether the 4-connected burnable region around (x, y) has at least ``need`` cells."""
     h, w = burnable.shape
     seen = {(x, y)}
     todo = [(x, y)]
@@ -259,6 +274,50 @@ def _reaches(burnable: np.ndarray, x: int, y: int, need: int) -> bool:
     return len(seen) >= need
 
 
+def burnable_regions(burnable: np.ndarray, seeds: np.ndarray | None = None) -> np.ndarray:
+    """Label the 4-connected regions of ``burnable`` (``int32``, 1, 2, ... in raster order of
+    their first seed cell; 0 = not burnable or not labeled). With a mask ``seeds`` only the
+    regions holding one of its cells are labeled."""
+    h, w = burnable.shape
+    b = np.ascontiguousarray(burnable, dtype=bool).ravel()
+    labels = np.zeros(h * w, np.int32)
+    starts = b if seeds is None else b & np.asarray(seeds, dtype=bool).ravel()
+    n = 0
+    for start in np.flatnonzero(starts):
+        if labels[start]:
+            continue
+        n += 1
+        labels[start] = n
+        front = np.array([start])
+        while front.size:
+            col = front % w
+            nb = np.concatenate(
+                (
+                    front[front >= w] - w,
+                    front[front < (h - 1) * w] + w,
+                    front[col > 0] - 1,
+                    front[col < w - 1] + 1,
+                )
+            )
+            nb = nb[b[nb] & (labels[nb] == 0)]
+            nb = np.unique(nb)
+            labels[nb] = n
+            front = nb
+    return labels.reshape(h, w)
+
+
+def burnable_region(burnable: np.ndarray, x: int, y: int) -> np.ndarray:
+    """The 4-connected burnable region holding (x, y), as a mask (empty if (x, y) can't
+    burn). Surface fire can't leave it without breaching a barrier; embers can."""
+    seeds = np.zeros(burnable.shape, bool)
+    seeds[y, x] = True
+    return burnable_regions(burnable, seeds) > 0
+
+
+#: Ignition rules for a reported origin (``ReplayConfig.ignition``, :func:`ignition_cell`).
+IGNITION_RULES = ("region", "nearest")
+
+
 def ignition_cell(
     sim: Simulation,
     x: int,
@@ -267,15 +326,26 @@ def ignition_cell(
     within: np.ndarray | None = None,
     need: int = 500,
     max_tries: int = 2000,
+    rule: str = "region",
 ):
-    """The burnable cell nearest (x, y) that connects to at least ``need`` burnable cells,
-    preferring cells inside the mask ``within`` (e.g. the earliest observed perimeter).
+    """Where to light a fire reported at (x, y), under the conditions at ``sim``'s clock.
 
-    Reported origins often sit on a road or in a town (unburnable in LANDFIRE). The nearest
-    burnable cell can then be a pocket enclosed by roads that the fire can't leave, which
-    is why a connected region is required, or lie across a freeway from where the fire
-    actually burned, which is what ``within`` resolves.
+    ``rule="nearest"``: the burnable cell nearest (x, y) that connects to at least ``need``
+    burnable cells, preferring cells inside the mask ``within`` (e.g. the earliest observed
+    perimeter). Reported origins often sit on a road or in a town (unburnable in LANDFIRE).
+    The nearest burnable cell can then be a pocket enclosed by roads that the fire can't
+    leave, which is why a connected region is required, or lie across a freeway from where
+    the fire actually burned, which is what ``within`` resolves.
+
+    ``rule="region"`` (needs ``within``; otherwise the same as ``"nearest"``): the cell
+    ``"nearest"`` picks, unless its connected burnable region holds less of ``within`` than
+    another region of at least ``need`` cells does. Then the ignition moves to the region
+    holding the most of ``within``, at its cell inside ``within`` nearest (x, y). The nearest
+    connected cell can sit in a pocket beside the scar that surface fire can't leave toward
+    it (Thompson 2024, PLAN N22/N29). Ties keep the nearest rule's region.
     """
+    if rule not in IGNITION_RULES:
+        raise ValueError(f"ignition rule must be one of {IGNITION_RULES}, got {rule!r}")
     burnable = sim.rate_of_spread > 0
     candidates = burnable if within is None else burnable & within
     if not candidates.any():
@@ -286,8 +356,23 @@ def ignition_cell(
     order = np.argsort((xs - x) ** 2 + (ys - y) ** 2, kind="stable")[:max_tries]
     for k in order:
         if _reaches(burnable, int(xs[k]), int(ys[k]), need):
-            return int(xs[k]), int(ys[k])
-    raise ValueError(f"no burnable region of {need} cells near ({x}, {y})")
+            cell = int(xs[k]), int(ys[k])
+            break
+    else:
+        raise ValueError(f"no burnable region of {need} cells near ({x}, {y})")
+    if rule == "nearest" or within is None or not (burnable & within).any():
+        return cell
+    labels = burnable_regions(burnable, within)
+    size = np.bincount(labels.ravel())
+    held = np.bincount(labels[within], minlength=len(size))
+    held[0] = 0
+    held[size < need] = 0
+    best = int(np.argmax(held))
+    if held[labels[cell[1], cell[0]]] >= held[best]:
+        return cell
+    ys, xs = np.nonzero(within & (labels == best))
+    k = int(np.argmin((xs - x) ** 2 + (ys - y) ** 2))
+    return int(xs[k]), int(ys[k])
 
 
 _TERRAIN_WIND: list[tuple[Any, float, Any]] = []
@@ -336,6 +421,8 @@ def run(
     say = progress or (lambda msg: None)
     if cfg.start not in ("origin", "perimeter"):
         raise ValueError(f"start must be 'origin' or 'perimeter', got {cfg.start!r}")
+    if cfg.ignition not in IGNITION_RULES:
+        raise ValueError(f"ignition must be one of {IGNITION_RULES}, got {cfg.ignition!r}")
     kept, partial = complete_perimeters(fire.perimeters)
     for p in partial:
         say(f"skipping the {p.time:%Y-%m-%d %H:%M} perimeter ({p.hectares:,.0f} ha): partial")
@@ -404,17 +491,25 @@ def run(
         x0, y0 = min(max(x, 0), w - 1), min(max(y, 0), h - 1)
         # The reported origin is often approximate (a dispatch location), but the fire
         # started inside its own scar: if the earliest perimeter was mapped within a day,
-        # ignite at its burnable cell nearest the reported origin.
+        # ignite inside it, near the reported origin, in the burnable region holding most
+        # of it (cfg.ignition).
         early = fire.perimeters[0].time - fire.discovery <= dt.timedelta(hours=24)
-        x, y = ignition_cell(sim, x0, y0, within=masks[0] if early else None)
+        first = masks[0] if early else None
+        x, y = ignition_cell(sim, x0, y0, within=first, rule=cfg.ignition)
+        burnable = sim.rate_of_spread > 0
+        ignition_region = burnable_region(burnable, x, y)
         if (x, y) != (x0, y0):
             fuel = scenario.landscape.fuel[y0, x0]
             dist = scenario.landscape.cell_size * float(np.hypot(x - x0, y - y0))
             say(f"reported origin {(x0, y0)} (fuel {fuel}) moved {dist:.0f} m to {(x, y)}")
+        if first is not None:
+            share = (ignition_region & first).sum() / max(int(first.sum()), 1)
+            say(f"the ignition cell's burnable region holds {share:.0%} of the first perimeter")
         if not sim.ignite(x, y):
             raise RuntimeError(f"ignition at {(x, y)} failed")
         cell = (x, y)
     else:
+        ignition_region = None
         ys, xs = np.nonzero(first_mask)
         lit = sum(sim.ignite(int(cx), int(cy)) for cx, cy in zip(xs, ys, strict=True))
         if not lit:
@@ -459,7 +554,18 @@ def run(
         n = sum(a.applied for a in applied)
         say(f"applied {n} of {len(applied)} scheduled treatments (the rest fall after scoring)")
     return ReplayResult(
-        fire.name, fire.irwin_id, t_ign, cell, cfg, obs, sim, observed, ign_min, spinup, applied
+        fire.name,
+        fire.irwin_id,
+        t_ign,
+        cell,
+        cfg,
+        obs,
+        sim,
+        observed,
+        ign_min,
+        spinup,
+        applied,
+        ignition_region,
     )
 
 

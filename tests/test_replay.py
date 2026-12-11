@@ -241,6 +241,60 @@ def test_ignition_avoids_enclosed_pockets():
     assert within[y, x]
 
 
+def _split_landscape():
+    """Grass split by a one-cell water column at x = 20; the left and right halves are
+    separate burnable regions (1,200 and 2,340 cells)."""
+    fuel = np.full((60, 60), 102, np.uint8)
+    fuel[:, 20] = 98
+    land = Landscape(fuel, np.zeros((60, 60), np.float32), 30.0)
+    return fuel, Simulation(land)
+
+
+def test_ignition_moves_to_the_region_holding_the_first_perimeter():
+    fuel, sim = _split_landscape()
+    within = np.zeros((60, 60), bool)
+    within[20:41, 15:41] = True  # 5 columns left of the water, 20 right of it
+    # Reported on the water: (19, 30) and (21, 30) are equally near, and the nearest rule
+    # takes the first in raster order, in the small share of the perimeter.
+    near = replay.ignition_cell(sim, 20, 30, within=within, need=100, rule="nearest")
+    assert near == (19, 30)
+    x, y = replay.ignition_cell(sim, 20, 30, within=within, need=100, rule="region")
+    assert (x, y) == (21, 30) and within[y, x] and fuel[y, x] == 102
+    # Reported far to the left: still the right-hand region, at its perimeter cell nearest.
+    assert replay.ignition_cell(sim, 2, 25, within=within, need=100) == (21, 25)
+    # A region smaller than `need` can't take it: the left one (1,200 cells) here.
+    within[:] = False
+    within[20:41, 2:23] = True  # 18 columns left of the water, 2 right of it
+    assert replay.ignition_cell(sim, 40, 30, within=within, need=100) == (19, 30)
+    assert replay.ignition_cell(sim, 40, 30, within=within, need=2000) == (22, 30)
+
+
+def test_ignition_stays_when_the_origin_region_holds_most_of_the_perimeter():
+    fuel, sim = _split_landscape()
+    within = np.zeros((60, 60), bool)
+    within[20:41, 5:23] = True  # 15 columns left of the water, 2 right of it
+    for origin in ((20, 30), (10, 12), (19, 50)):
+        old = replay.ignition_cell(sim, *origin, within=within, need=100, rule="nearest")
+        assert replay.ignition_cell(sim, *origin, within=within, need=100) == old
+        assert old[0] < 20
+    # Without a perimeter the rules are the same.
+    assert replay.ignition_cell(sim, 21, 3, need=100) == (21, 3)
+    with pytest.raises(ValueError, match="ignition rule"):
+        replay.ignition_cell(sim, 21, 3, rule="farthest")
+
+
+def test_burnable_regions_are_4_connected():
+    burnable = np.zeros((5, 5), bool)
+    burnable[0, 0] = burnable[1, 1] = True  # touching only at a corner
+    burnable[3:, 3:] = True
+    labels = replay.burnable_regions(burnable)
+    assert labels[0, 0] != labels[1, 1] and len(set(labels[burnable])) == 3
+    assert (labels[3:, 3:] == labels[3, 3]).all() and not labels[~burnable].any()
+    seeds = np.zeros((5, 5), bool)
+    seeds[4, 4] = True
+    assert (replay.burnable_regions(burnable, seeds) > 0).sum() == 4
+
+
 def test_replay_fixture_end_to_end(tmp_path):
     scn = Scenario.from_geotiff(POST / "landfire.tif")
     fire = fires.FireRecord.load(POST / "fire.json")

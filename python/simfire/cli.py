@@ -265,6 +265,7 @@ def _export_web_replay(args: argparse.Namespace) -> int:
         moisture=args.moisture,
         spinup_hours=args.spinup_hours,
         start=args.start,
+        ignition=args.ignition,
         max_hours=args.max_hours,
         seed=args.seed,
         spotting=not args.no_spotting,
@@ -353,6 +354,7 @@ def _replay(args: argparse.Namespace) -> int:
         moisture=args.moisture,
         spinup_hours=args.spinup_hours,
         start=args.start,
+        ignition=args.ignition,
         max_hours=args.max_hours,
         seed=args.seed,
         spotting=not args.no_spotting,
@@ -421,6 +423,7 @@ def _replay_set(args: argparse.Namespace) -> int:
             moisture=args.moisture,
             spinup_hours=args.spinup_hours,
             start=f.start,
+            ignition=args.ignition,
             max_hours=args.max_hours or fire_set.SET_MAX_HOURS,
             spotting=not args.no_spotting,
             crown_fire=not args.no_crown_fire,
@@ -755,6 +758,14 @@ def main(argv: list[str] | None = None) -> int:
     er.add_argument("--state", default="CA", help="state of origin (to pick by name)")
     er.add_argument("--pad-km", type=float, default=3.0, help="minimum margin around the fire")
     er.add_argument("--start", choices=["origin", "perimeter"], default="origin")
+    er.add_argument(
+        "--ignition",
+        choices=["region", "nearest"],
+        default="region",
+        help="origin start, early first perimeter: 'nearest' lights its burnable cell "
+        "nearest the origin (the rule before PLAN N29); 'region' (default) does too, unless "
+        "another connected burnable region holds more of that perimeter: then its cell there",
+    )
     er.add_argument("--moisture", choices=sorted(MOISTURE), default="dry")
     er.add_argument("--spinup-hours", type=float, default=240.0, help="fuel conditioning")
     er.add_argument("--max-hours", type=float, help="score perimeters up to this many hours")
@@ -786,6 +797,14 @@ def main(argv: list[str] | None = None) -> int:
         choices=["origin", "perimeter"],
         default="origin",
         help="ignite the point of origin, or burn the earliest perimeter",
+    )
+    rp.add_argument(
+        "--ignition",
+        choices=["region", "nearest"],
+        default="region",
+        help="origin start, early first perimeter: 'nearest' lights its burnable cell "
+        "nearest the origin (the rule before PLAN N29); 'region' (default) does too, unless "
+        "another connected burnable region holds more of that perimeter: then its cell there",
     )
     rp.add_argument(
         "--moisture",
