@@ -440,11 +440,58 @@ def fetch(
     return rec
 
 
+#: IRWIN incident records (one point per incident, all years), for incidents whose
+#: perimeters come from elsewhere (e.g. BurnMD for 2018-2021 fires, which WFIGS lacks).
+LOCATIONS = f"{ARCGIS}/WFIGS_Incident_Locations/FeatureServer/0"
+
+
+def incident(irwin_id: str, *, cache_dir: str | Path | None = None) -> dict[str, Any]:
+    """An incident's IRWIN record from WFIGS Incident Locations, cached: ``name``,
+    ``irwin_id``, ``state``, ``discovery`` (UTC), ``origin`` ((lon, lat) of the initial
+    location, or None) and ``containment`` (UTC or None)."""
+    irwin = canonical_irwin(irwin_id)
+    path = (Path(cache_dir) if cache_dir else default_cache_dir()) / "incidents" / f"{irwin}.json"
+    if path.exists():
+        a = json.loads(path.read_text())
+    else:
+        with http_client(timeout=60) as c:
+            data = _query(
+                c,
+                LOCATIONS,
+                {
+                    "where": f"IrwinID = {_sql_str('{' + irwin + '}')}",
+                    "outFields": "IncidentName,FireDiscoveryDateTime,InitialLatitude,"
+                    "InitialLongitude,POOState,ContainmentDateTime",
+                    "returnGeometry": "false",
+                },
+            )
+        feats = data.get("features", [])
+        if not feats:
+            raise FireDataError(f"WFIGS has no incident record for {irwin}")
+        a = feats[0]["attributes"]
+        atomic_write(path, json.dumps(a))
+    discovery = _utc(a.get("FireDiscoveryDateTime"))
+    if discovery is None:
+        raise FireDataError(f"incident {irwin} has no discovery time")
+    lat, lon = a.get("InitialLatitude"), a.get("InitialLongitude")
+    return {
+        "name": a.get("IncidentName") or irwin,
+        "irwin_id": irwin,
+        "state": a.get("POOState"),
+        "discovery": discovery,
+        "origin": (float(lon), float(lat)) if lat is not None and lon is not None else None,
+        "containment": _utc(a.get("ContainmentDateTime")),
+    }
+
+
 # ---- rasterizing ------------------------------------------------------------------------
 
 
-def rasterize(geometry: dict[str, Any], scenario) -> np.ndarray:
-    """Boolean mask of the scenario cells whose centers fall inside a WGS84 GeoJSON geometry."""
+def rasterize(geometry: dict[str, Any], scenario, *, all_touched: bool = False) -> np.ndarray:
+    """Boolean mask of the scenario cells whose centers fall inside a WGS84 GeoJSON geometry.
+
+    With ``all_touched`` every cell the geometry touches is set: use it for lines, which
+    otherwise miss most cells (a line has no area to contain a cell center)."""
     from rasterio.features import rasterize as _rasterize
     from rasterio.transform import Affine
     from rasterio.warp import transform_geom
@@ -459,6 +506,7 @@ def rasterize(geometry: dict[str, Any], scenario) -> np.ndarray:
         transform=Affine(*scenario.transform),
         fill=0,
         dtype="uint8",
+        all_touched=all_touched,
     )
     return out.astype(bool)
 
