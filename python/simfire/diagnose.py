@@ -637,11 +637,10 @@ def markdown(
     set_name: str, fires: dict[str, dict[str, Any]], seeds: int, options: dict | None = None
 ) -> str:
     opts = {**OPTIONS, **(options or {})}
-    cond = (
-        f"{opts['weather_model']} weather, {opts['wind_model']} wind, {opts['ignition']} ignition"
-    )
+    cond = f"{opts['weather_model']} weather, {opts['wind_model']} wind"
     if opts["wind_model"] == "terrain":
         cond += f" ({opts['wind_mesh']:g} m mesh)"
+    cond += f", {opts['ignition']} ignition"
     parts = [
         f"## {set_name} set: error breakdown, {seeds} seeds, {cond}, untuned\n",
         "Directions are degrees clockwise from true north; errors are simulated minus observed. "

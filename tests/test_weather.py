@@ -102,7 +102,10 @@ def test_diagnose_options_reach_the_report(capsys):
 
     md = diagnose.markdown("fit", {}, 3, {"weather_model": "hrrr", "wind_model": "terrain"})
     assert "hrrr weather, terrain wind (120 m mesh)" in md
-    assert "era5 weather, uniform wind, untuned" in diagnose.markdown("fit", {}, 3)
+    assert "era5 weather, uniform wind, nearest ignition, untuned" in diagnose.markdown(
+        "fit", {}, 3
+    )
+    assert "region ignition" in diagnose.markdown("fit", {}, 3, {"ignition": "region"})
     with pytest.raises(SystemExit, match="--wind-mesh"):
         diagnose.main(["--wind-mesh", "60"])
 
