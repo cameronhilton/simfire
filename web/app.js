@@ -374,14 +374,14 @@ async function scenarioOptions() {
   };
 }
 
+// A gallery file is at most 600² cells; anything inflating past this is not one.
+const MAX_GALLERY_FILE_BYTES = 64 * 1024 * 1024;
+
 /**
  * The bytes of a bundle file. Gallery files are `<file>.gz`: a server that sends them with
  * `Content-Encoding: gzip` hands over plain bytes, one that doesn't (python -m http.server)
  * the gzip stream, which is inflated here (gzip magic 1f 8b).
  */
-// A gallery file is at most 600² cells; anything inflating past this is not one.
-const MAX_GALLERY_FILE_BYTES = 64 * 1024 * 1024;
-
 async function bundleBytes(source, file) {
   const url = `${source.dir}/${encodeURIComponent(file)}${source.gz ? ".gz" : ""}`;
   const bytes = new Uint8Array(await (await fetchOk(url)).arrayBuffer());
