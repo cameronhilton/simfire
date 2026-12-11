@@ -103,12 +103,13 @@ HTTPS_PROXY=http://127.0.0.1:9 uv run simfire diagnose --set fit --seeds 3 \
   toward, mean 20-ft speed) from the replay's weather.
 - **Rate:** simulated/observed area, cumulative and for the growth alone, and the growth's
   Dice before and after the best rotation of the simulated growth about the ignition cell
-  (±90° in 5° steps). A big gain from rotation means the size is right and the direction
+  (full circle, 5° steps). A big gain from rotation means the size is right and the direction
   wrong.
 - **Timing:** the hour the simulation first covers each observed area, against the
   perimeter's hour.
-- **Held:** intervals where the observed area grew less than 5%, and how much the
-  simulation grew in them (overshoot after the real fire stopped).
+- **Held:** intervals where the observed area grew less than 5%, how much the simulation
+  grew in them, and how much of that lies beyond the observed area (overshoot after the
+  real fire stopped, not a trailing run catching up).
 - **Fuel and ignition:** the share of the observed scar on LANDFIRE non-burnable cells
   (agriculture separately), the distance from the reported origin to the cell the replay
   ignited, and the size of the burnable region connected to it.

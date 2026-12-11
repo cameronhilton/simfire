@@ -355,6 +355,47 @@ def _median(values) -> float | None:
     return float(np.median(v)) if v else None
 
 
+#: Interval values that are angles: their median over seeds is taken around the circle.
+ANGLES = ("obs_bearing", "sim_bearing", "wind_toward", "direction_error", "best_rotation")
+#: Interval values where None means "not within the horizon", i.e. later than any number.
+NEVER_IS_LATE = ("timing_error_hours",)
+
+
+def circular_median(values, *, signed: bool = False) -> float | None:
+    """The sample that minimizes the summed angular distance to the others (degrees), so
+    +179 and -179 have a median near 180, not 0. ``signed`` reports it in (-180, 180]."""
+    v = [float(x) for x in values if x is not None]
+    if not v:
+        return None
+
+    def dist(a: float, b: float) -> float:
+        d = abs(a - b) % 360.0
+        return min(d, 360.0 - d)
+
+    best = min(v, key=lambda a: (sum(dist(a, b) for b in v), a))
+    best %= 360.0
+    return best - 360.0 if signed and best > 180.0 else best
+
+
+def _late_median(values) -> float | None:
+    """Median where None (never reached within the horizon) ranks after every number; None
+    if the median itself is "never"."""
+    if not values:
+        return None
+    m = sorted(values, key=lambda x: (x is None, x if x is not None else 0.0))
+    mid = m[(len(m) - 1) // 2 : len(m) // 2 + 1]
+    if any(x is None for x in mid):
+        return None
+    return float(np.mean(mid))
+
+
+def _held_excess_ha(row: dict[str, Any], obs_max: float) -> float:
+    """Simulated area added in a held interval beyond the larger of where the run started
+    the interval and the largest observed area so far: overshoot, not catching up."""
+    start = row["sim_ha"] - row["sim_growth_ha"]
+    return max(0.0, row["sim_ha"] - max(start, obs_max))
+
+
 def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     """One fire over its seeds: per interval the median of each number over seeds, and the
     per-fire components (free-burning means not held)."""
@@ -366,12 +407,32 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
             if isinstance(v, bool) or not isinstance(v, int | float) and v is not None:
                 agg[k] = v
             else:
-                agg[k] = _median([r["intervals"][i][k] for r in runs])
+                vals = [r["intervals"][i][k] for r in runs]
+                if k in ANGLES:
+                    agg[k] = circular_median(vals, signed=k in ("direction_error", "best_rotation"))
+                elif k in NEVER_IS_LATE:
+                    agg[k] = _late_median(vals)
+                else:
+                    agg[k] = _median(vals)
         agg["sim_at_edge"] = sum(r["intervals"][i]["sim_at_edge"] for r in runs)
         per.append(agg)
     free = [r for r in per if not r["held"]]
     held = [r for r in per if r["held"]]
     final_obs = per[-1]["obs_ha"]
+
+    def held_excess(run: dict[str, Any]) -> float:
+        total, obs_max = 0.0, 0.0
+        for row in run["intervals"]:
+            if row["held"]:
+                total += _held_excess_ha(row, obs_max)
+            obs_max = max(obs_max, row["obs_ha"])
+        return total
+
+    excess = _median([held_excess(r) for r in runs]) or 0.0
+    # Both held totals are medians over seeds of each seed's total, so excess <= growth.
+    held_growth = _median(
+        [sum(row["sim_growth_ha"] for row in r["intervals"] if row["held"]) for r in runs]
+    )
     g_obs = sum(r["obs_growth_ha"] for r in free)
     g_sim = sum(r["sim_growth_ha"] for r in free)
     from simfire.calibrate import growth_phase
@@ -408,11 +469,13 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "free_rotated_growth_dice_median": _median([r["rotated_growth_dice"] for r in free]),
         "dice_median": _median([r["dice"] for r in per]),
         "held_intervals": len(held),
-        "held_sim_growth_ha": sum(r["sim_growth_ha"] for r in held),
+        "held_sim_growth_ha": held_growth or 0.0,
         "held_obs_growth_ha": sum(r["obs_growth_ha"] for r in held),
-        "held_overshoot_ratio": sum(r["sim_growth_ha"] for r in held) / final_obs
-        if final_obs
-        else None,
+        # Simulated growth in held intervals counts both overshoot and the run catching up
+        # with a fire it trailed; the excess counts only area beyond the observed fire.
+        "held_overshoot_ratio": (held_growth or 0.0) / final_obs if final_obs else None,
+        "held_excess_ha": excess,
+        "held_excess_ratio": excess / final_obs if final_obs else None,
         "final_area_ratio": per[-1]["area_ratio"],
         "fuel": first["fuel"],
         "ignition": first["ignition"],  # the same in every seed
@@ -447,7 +510,7 @@ def report_table(fires: dict[str, dict[str, Any]]) -> str:
     rows = [
         "| Fire | Dir. error, first / free median (°) | Wind toward vs obs. growth, first (°) "
         "| Growth area ratio (growth phase) | Free growth ratio | Growth Dice raw → rotated "
-        "(free median) | Held overshoot (sim ha in held intervals / final obs.) "
+        "(free median) | Held: sim growth / beyond obs. area (ha; × final obs.) "
         "| NB in scar (agri.) | Ignition offset (m) | First perimeter in ignition region "
         "| Timing, first perimeter (h) |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
@@ -469,8 +532,8 @@ def report_table(fires: dict[str, dict[str, Any]]) -> str:
             f"| {_fmt(s['growth_area_ratio'], '.2f')} | {_fmt(s['free_growth_ratio'], '.2f')} "
             f"| {_fmt(s['free_growth_dice_median'], '.2f')} → "
             f"{_fmt(s['free_rotated_growth_dice_median'], '.2f')} "
-            f"| {s['held_intervals']} int., {s['held_sim_growth_ha']:,.0f} ha / "
-            f"{_fmt(s['held_overshoot_ratio'], '.2f')}× "
+            f"| {s['held_intervals']} int., {s['held_sim_growth_ha']:,.0f} / "
+            f"{s['held_excess_ha']:,.0f} ha ({_fmt(s['held_excess_ratio'], '.2f')}×) "
             f"| {s['fuel']['nb']:.0%} ({s['fuel']['agriculture']:.0%}) "
             f"| {_fmt(ign.get('offset_m'), ',.0f', 'n/a (perimeter start)')} "
             f"| {_fmt(ign.get('first_perimeter_in_region'), '.0%', 'n/a')} "
@@ -536,6 +599,9 @@ def run_set(
     hours = max_hours or fire_set.SET_MAX_HOURS
     entries = [f for f in fire_set.get(set_name) if f.scored]
     if keys:
+        unknown = sorted(set(keys) - {f.key for f in entries})
+        if unknown:
+            raise ValueError(f"no scored fire {', '.join(unknown)} in set {set_name!r}")
         entries = [f for f in entries if f.key in keys]
     out: dict[str, dict[str, Any]] = {}
     with ProcessPoolExecutor(max_workers=workers) as pool:

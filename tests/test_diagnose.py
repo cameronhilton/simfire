@@ -177,3 +177,24 @@ def test_diagnose_post_fixture():
     assert ign["offset_m"] >= 0 and ign["region_ha"] > 0
     assert 0 < ign["first_perimeter_in_region"] <= 1
     assert 0 <= d["fuel"]["nb"] < 1
+
+
+def test_seed_medians_go_around_the_circle_and_never_is_late():
+    assert diagnose.circular_median([179.0, -179.0], signed=True) in (179.0, -179.0)
+    assert diagnose.circular_median([164.0, -143.0, 136.0], signed=True) == 164.0
+    assert diagnose.circular_median([350.0, 10.0, 20.0]) == 10.0
+    assert diagnose.circular_median([None]) is None
+    # Two of three seeds never reach the observed area: the median is "never".
+    assert diagnose._late_median([None, None, 40.0]) is None
+    assert diagnose._late_median([None, 2.0, 40.0]) == 40.0
+
+
+def test_held_excess_counts_overshoot_not_catching_up():
+    # A run trailing the fire (1,000 ha observed) that grows 300 ha in a held interval
+    # catches up: no excess. One already ahead adds its whole growth.
+    trailing = {"sim_ha": 900.0, "sim_growth_ha": 300.0}
+    assert diagnose._held_excess_ha(trailing, 1000.0) == 0.0
+    crossing = {"sim_ha": 1200.0, "sim_growth_ha": 400.0}
+    assert diagnose._held_excess_ha(crossing, 1000.0) == 200.0
+    ahead = {"sim_ha": 2000.0, "sim_growth_ha": 500.0}
+    assert diagnose._held_excess_ha(ahead, 1000.0) == 500.0
