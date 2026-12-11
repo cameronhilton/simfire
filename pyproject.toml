@@ -19,7 +19,8 @@ classifiers = [
 dependencies = ["numpy>=2.0"]
 
 [project.optional-dependencies]
-data = ["rasterio>=1.4", "pyproj>=3.7", "httpx>=0.28"]
+# pyshp reads the BurnMD shapefiles (simfire.data.burnmd).
+data = ["rasterio>=1.4", "pyproj>=3.7", "httpx>=0.28", "pyshp>=2.3"]
 viz = ["matplotlib>=3.9", "pillow>=11"]
 rl = ["gymnasium>=1.0", "pettingzoo>=1.24", "scipy>=1.14"]
 # PPO training (simfire.rl.ppo); not in "all" because torch is large.

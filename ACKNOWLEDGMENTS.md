@@ -125,6 +125,13 @@ The source files cite the exact equations they implement. The main works are:
   Department of the Interior and the U.S. Department of Agriculture Forest Service.
 - **Fire perimeters:** National Interagency Fire Center (NIFC), Wildland Fire Interagency
   Geospatial Services (WFIGS).
+- **Fires with suppression lines (optional reader):** BurnMD, the Burn Mitigation Dataset by
+  The MITRE Corporation ([mitrefireline/burnmd](https://github.com/mitrefireline/burnmd),
+  Apache-2.0, © 2023 MITRE, Public Release Case Number 23-0837), built from NIFC's 2018–2021
+  operational incident data. `python/simfire/data/burnmd.py` reads a local copy; none of the
+  data is in this repository. Please cite Dotter, M., Schambach, L., Smith, S. and Welsh, T.
+  (2023). *BurnMD: A Fire Projection and Mitigation Modeling Dataset.* Tackling Climate Change
+  with Machine Learning workshop at ICLR 2023.
 - **Historical weather:** [Weather data by Open-Meteo.com](https://open-meteo.com/), licensed
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), built on Copernicus ERA5 and
   ECMWF IFS.
@@ -133,6 +140,6 @@ The source files cite the exact equations they implement. The main works are:
 
 SimFire v3 is built with Rust, [rayon](https://github.com/rayon-rs/rayon),
 [PyO3](https://pyo3.rs/) and [maturin](https://www.maturin.rs/), NumPy, SciPy,
-[rasterio](https://rasterio.readthedocs.io/)/GDAL, pyproj, httpx, Matplotlib, Pillow,
+[rasterio](https://rasterio.readthedocs.io/)/GDAL, pyproj, httpx, pyshp, Matplotlib, Pillow,
 Gymnasium, PettingZoo, PyTorch and TensorBoard. Their licenses are listed in each package's
 metadata (`Cargo.lock`, `uv.lock`).

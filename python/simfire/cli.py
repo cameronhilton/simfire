@@ -1,4 +1,5 @@
-"""Command line interface: ``simfire fetch``, ``run``, ``replay``, ``export-web``, RL tools."""
+"""Command line interface: ``simfire fetch``, ``run``, ``replay``, ``export-web``, ``burnmd``,
+RL tools."""
 
 from __future__ import annotations
 
@@ -552,6 +553,51 @@ def _rl_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def _burnmd(args: argparse.Namespace) -> int:
+    import json
+
+    from simfire.data import burnmd
+
+    if args.fire:
+        if not (args.state and args.year):
+            raise SystemExit("--fire needs --state and --year")
+        fire = burnmd.load_fire(args.state, args.year, args.fire, root=args.root)
+        print(f"{fire.key}  IRWIN {', '.join(fire.irwin_ids) or '-'}")
+        print(f"start {fire.start}  origin {fire.origin}  contained {fire.contained}")
+        print(f"{len(fire.perimeters)} perimeters:")
+        for p in fire.perimeters:
+            print(f"  {p.time}  {p.acres:10.0f} ac  {p.map_method}")
+        mit = fire.mitigations
+        timed = sum(bool(ln.vertex_times) for ln in mit)
+        print(
+            f"{len(fire.lines)} lines, {len(mit)} mitigations ({timed} with vertex time estimates):"
+        )
+        for ln in mit:
+            km = f"{ln.length_m / 1000:6.2f} km" if ln.length_m else "      ? km"
+            print(f"  {ln.time}  {km}  {ln.kind:9s}  {ln.category}")
+        if args.geojson:
+            Path(args.geojson).write_text(json.dumps(burnmd.to_geojson(fire)))
+            print(f"wrote {args.geojson}")
+        return 0
+    if args.geojson:
+        raise SystemExit("--geojson needs --fire")
+    fires = [
+        f
+        for f in burnmd.list_fires(args.root, args.state, args.year)
+        if f.n_perimeter_times >= args.min_perimeters
+    ]
+    head = f"{'state':12s} {'year':4s} {'fire':24s} {'perimeters':>10s} {'mitig.':>6s}"
+    print(f"{head} {'timed':>5s}  start / IRWIN")
+    for f in fires:
+        print(
+            f"{f.state:12s} {f.year:4d} {f.name[:24]:24s} {f.n_perimeter_times:10d} "
+            f"{f.n_mitigation_lines:6d} {f.n_timed_lines:5d}  {f.start or '-'}  "
+            f"{(f.irwin_ids or ('-',))[0]}"
+        )
+    print(f"{len(fires)} fires")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="simfire", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -736,6 +782,17 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--png", help="write a PNG of the last perimeter over the simulation")
     rp.add_argument("--scale", type=int, default=1)
     rp.set_defaults(func=_replay)
+
+    bm = sub.add_parser(
+        "burnmd", help="list fires in a local BurnMD extract, or show one (read-only)"
+    )
+    bm.add_argument("--root", help="extracted BurnMD directory (default: the simfire cache)")
+    bm.add_argument("--state", help="state folder name, e.g. California")
+    bm.add_argument("--year", type=int)
+    bm.add_argument("--min-perimeters", type=int, default=0, help="distinct perimeter times")
+    bm.add_argument("--fire", help="show this fire (needs --state and --year)")
+    bm.add_argument("--geojson", help="with --fire: write perimeters and lines here")
+    bm.set_defaults(func=_burnmd)
 
     b = sub.add_parser("rl-baselines", help="score the baseline policies on the RL task")
     b.add_argument("--size", type=int, default=64)
