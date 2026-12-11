@@ -565,11 +565,19 @@ def run(
     progress=None,
     *,
     keep_spinup: bool = False,
+    spinup: dict[str, Any] | None = None,
     treatments: Sequence[ScheduledTreatment] = (),
 ) -> ReplayResult:
     """Replay ``fire`` (:class:`~simfire.data.fires.FireRecord`) on ``scenario`` under hourly
     weather ``wx`` (:class:`~simfire.data.weather.HourlyWeather`). With ``keep_spinup`` the
     result also holds the conditioned moisture state at ignition (``spinup``).
+
+    ``spinup`` skips the fuel conditioning: the simulation jumps to ignition with that
+    moisture state (``Simulation.resume_moisture``), which gives exactly the run that
+    conditioning would have. It must be the ``spinup`` of a run of the same fire, scenario
+    and weather with the same ``moisture``, ``spinup_hours``, ``start`` and ``rh_offset``.
+    The other knobs (wind, spread, embers, seed) don't reach the moisture model before
+    ignition, so they may differ. Only the ignition time is checked.
 
     ``treatments`` (e.g. documented suppression lines, :func:`simfire.data.burnmd.schedule`)
     are applied as the clock reaches each one's time; one timed before ignition is applied
@@ -648,8 +656,15 @@ def run(
         downscale=downscale,
     )
     ign_min = cfg.spinup_hours * 60.0
-    say(f"conditioning fuels for {cfg.spinup_hours:g} h of weather before ignition")
-    sim.advance(ign_min)
+    if spinup is None:
+        say(f"conditioning fuels for {cfg.spinup_hours:g} h of weather before ignition")
+        sim.advance(ign_min)
+    else:
+        if spinup["time"] != ign_min:
+            raise ValueError(
+                f"spinup is at minute {spinup['time']:g}, but this run ignites at {ign_min:g}"
+            )
+        sim.resume_moisture(**spinup)
     spinup = sim.moisture_state() if keep_spinup else None
 
     if cfg.start == "origin":

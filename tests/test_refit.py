@@ -94,6 +94,21 @@ def test_replay_ros_factor_reaches_the_engine():
         replay.web_block(fire, scn, wx, dataclasses.replace(cfg, ros_factor=every))
 
 
+def test_a_resumed_spinup_gives_the_same_run_under_other_knobs():
+    fire, scn, wx = _post()
+    cfg = replay.ReplayConfig(spinup_hours=48, max_hours=8)
+    first = replay.run(fire, scn, wx, cfg, keep_spinup=True)
+    tuned = dataclasses.replace(
+        cfg, seed=3, wind_factor=0.7, ember_rate=0.01, ros_factor={"GS": 1.4, "SH": 0.7}
+    )
+    plain = replay.run(fire, scn, wx, tuned)
+    resumed = replay.run(fire, scn, wx, tuned, spinup=first.spinup)
+    assert resumed.sim.arrival.tobytes() == plain.sim.arrival.tobytes()
+    assert [o.dice for o in resumed.observations] == [o.dice for o in plain.observations]
+    with pytest.raises(ValueError, match="spinup"):
+        replay.run(fire, scn, wx, dataclasses.replace(tuned, spinup_hours=24), spinup=first.spinup)
+
+
 def test_replay_options_compose_rate_knobs():
     assert refit.replay_options(refit.START) == {
         "wind_factor": 1.0,

@@ -144,6 +144,12 @@ def replay_options(knobs: dict[str, float]) -> dict[str, Any]:
 # ---- runs ---------------------------------------------------------------------------------
 
 
+#: Fuel spin-ups per (set, fire, weather model) in this worker process. None of the knobs
+#: searched here reaches the moisture model before ignition, so every run of a fire under
+#: one weather source resumes the same state (``replay.run(spinup=...)``, exact).
+_SPINUP: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+
 def _free_run(task: tuple[str, str, str, int, str]) -> dict[str, Any]:
     """One free-phase replay in a worker process: (set, fire key, weather model, seed, replay
     options as JSON). Per scored perimeter: hours, Dice, simulated and observed area, and the
@@ -159,7 +165,10 @@ def _free_run(task: tuple[str, str, str, int, str]) -> dict[str, Any]:
         score_until="held",
         **json.loads(options),
     )
-    res = replay.run(rec, scn, wx, cfg)
+    state = _SPINUP.get((set_name, key, weather_model))
+    res = replay.run(rec, scn, wx, cfg, keep_spinup=state is None, spinup=state)
+    if state is None:
+        _SPINUP[set_name, key, weather_model] = res.spinup
     land = scn.landscape
     rows = diagnose.intervals(
         res.observed,
