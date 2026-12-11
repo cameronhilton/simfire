@@ -62,7 +62,11 @@ TREATMENT_KIND: dict[str, str] = {
     "Air Tanker Foam": "wetline",
 }
 
-_TS = re.compile(r"\d{4}[/-]\d\d[/-]\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?")
+# Year first (2020/09/06, 2020/7/13) or US month first (06/18/2021), optional time of day.
+_TS_YMD = re.compile(
+    r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[ T](\d{1,2}):(\d\d):(\d\d)(?:\.(\d+))?)?"
+)
+_TS_MDY = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})(?:[ T](\d{1,2}):(\d\d):(\d\d)(?:\.(\d+))?)?")
 
 
 @dataclass(frozen=True)
@@ -139,21 +143,32 @@ def default_root() -> Path:
 
 
 def parse_time(value: object) -> datetime | None:
-    """A BurnMD date string (``2020/09/06 20:00:00.000``, ``2020-09-06``…) or None."""
+    """A BurnMD date string or None. Year-first with one- or two-digit month and day
+    (``2020/09/06 20:00:00.000``, ``2020/7/13 16:40:59.000``, ``2020-09-06``) and US
+    month-first (``06/18/2021 18:45:00.000``) are read; impossible dates (month and day
+    swapped, ``2020/17/12``) are None."""
     if isinstance(value, datetime):
         t = value
     elif isinstance(value, date):
         t = datetime(value.year, value.month, value.day)
     else:
-        m = _TS.search(str(value or ""))
-        if not m:
+        text = str(value or "")
+        if m := _TS_YMD.search(text):
+            y, mo, d, hh, mi, ss, frac = m.groups()
+        elif m := _TS_MDY.search(text):
+            mo, d, y, hh, mi, ss, frac = m.groups()
+        else:
             return None
-        s = m.group(0).replace("-", "/")
-        fmt = (
-            "%Y/%m/%d %H:%M:%S.%f" if "." in s else "%Y/%m/%d %H:%M:%S" if ":" in s else "%Y/%m/%d"
-        )
         try:
-            t = datetime.strptime(s, fmt)
+            t = datetime(
+                int(y),
+                int(mo),
+                int(d),
+                int(hh or 0),
+                int(mi or 0),
+                int(ss or 0),
+                int((frac or "0")[:6].ljust(6, "0")),
+            )
         except ValueError:
             return None
     return None if t.year < 1900 else t
@@ -226,7 +241,12 @@ def _reader(path: Path):
 def _is_mercator(path: Path, reader) -> bool:
     prj = path.with_suffix(".prj")
     if prj.exists():
-        return "mercator" in prj.read_text(errors="replace").lower()
+        text = prj.read_text(errors="replace").lower()
+        if "auxiliary_sphere" in text or "pseudo" in text or "3857" in text:
+            return True
+        if "projcs" in text:
+            raise ValueError(f"{prj}: unsupported projected CRS (only WGS84 and Web Mercator)")
+        return False
     return any(abs(c) > 360 for c in reader.bbox)
 
 

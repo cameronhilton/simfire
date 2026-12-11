@@ -291,6 +291,23 @@ def test_parsers():
     assert burnmd.parse_time("2018-07-27") == datetime(2018, 7, 27)
     assert burnmd.parse_time("1899/12/29 18:35:46.493384") is None
     assert burnmd.parse_time("") is None
+    # Formats in the real extract that a two-digit-only pattern dropped (review of a2c52d5).
+    assert burnmd.parse_time("2020/7/13 16:40:59.000") == datetime(2020, 7, 13, 16, 40, 59)
+    assert burnmd.parse_time("06/18/2021 18:45:00.000") == datetime(2021, 6, 18, 18, 45)
+    assert burnmd.parse_time("2020/17/12") is None  # month and day swapped: impossible
+
+
+def test_projected_prj_other_than_web_mercator_is_refused(tmp_path):
+    utm = (
+        'PROJCS["NAD_1983_UTM_Zone_11N",GEOGCS["GCS_North_American_1983"],'
+        'PROJECTION["Transverse_Mercator"]]'
+    )
+    shp = tmp_path / "x.shp"
+    shp.with_suffix(".prj").write_text(utm)
+    with pytest.raises(ValueError, match="unsupported projected CRS"):
+        burnmd._is_mercator(shp, None)
+    shp.with_suffix(".prj").write_text('PROJCS["WGS_1984_Web_Mercator_Auxiliary_Sphere"]')
+    assert burnmd._is_mercator(shp, None)
     assert burnmd.parse_origin("33.965, -111.1131") == (-111.1131, 33.965)
     assert burnmd.parse_origin("-120.143473, 39.702438") == (-120.143473, 39.702438)
     assert burnmd.parse_origin("()") is None
