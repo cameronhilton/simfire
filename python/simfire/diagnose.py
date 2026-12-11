@@ -764,11 +764,14 @@ def run_set(
     wind_mesh: float = 120.0,
     ignition: str = "nearest",
     firms: bool = False,
+    knobs: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Diagnose every scored fire of a set (or ``keys``) over ember seeds ``0 .. seeds-1``,
     with the replay's ``weather_model``, ``wind_model``, ``wind_mesh`` and ``ignition``
     (:class:`simfire.replay.ReplayConfig`). With ``firms`` each run is also compared with
     the fire's cached FIRMS detections (``firms`` per fire, :func:`summarize_firms`).
+    ``knobs`` are further :class:`~simfire.replay.ReplayConfig` fields for every run (the
+    calibration knobs, e.g. ``wind_factor`` or ``ros_factor``; :mod:`simfire.refit`).
 
     Reads fires, LANDFIRE and weather through the cache like :mod:`simfire.calibrate`. A fire
     whose data can't be loaded is reported with an ``error`` and skipped."""
@@ -783,6 +786,9 @@ def run_set(
         "wind_mesh": wind_mesh,
         "ignition": ignition,
     }
+    if clash := sorted(set(knobs or {}) & {*options, "max_hours", "seed", "start"}):
+        raise ValueError(f"knobs can't set {clash}")
+    options.update(knobs or {})
     entries = [f for f in fire_set.get(set_name) if f.scored]
     if keys:
         unknown = sorted(set(keys) - {f.key for f in entries})

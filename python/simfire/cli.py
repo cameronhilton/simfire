@@ -950,6 +950,16 @@ def main(argv: list[str] | None = None) -> int:
     diagnose.add_arguments(dg)
     dg.set_defaults(func=diagnose.run)
 
+    from simfire import refit
+
+    rf = sub.add_parser(
+        "refit",
+        help="refit global replay knobs on the fit set's free phase, with leave-one-fire-out "
+        "(PLAN N27)",
+    )
+    refit.add_arguments(rf)
+    rf.set_defaults(func=refit.run)
+
     b = sub.add_parser("rl-baselines", help="score the baseline policies on the RL task")
     b.add_argument("--size", type=int, default=64)
     b.add_argument("--resource", choices=["crew", "dozer"], default="dozer")

@@ -131,6 +131,38 @@ def held_excess(
 #: ``ReplayConfig.score_until`` values: score every perimeter, or stop after the free phase.
 SCORE_UNTIL = ("end", "held")
 
+#: Fuel model numbers per fuel group, for ``ReplayConfig.ros_factor`` (PLAN N27). Scott &
+#: Burgan (2005) groups by number: grass (GR, 101-109), grass-shrub (GS, 121-124), shrub
+#: (SH, 141-149), timber-understory (TU, 161-165), timber litter (TL, 181-189) and slash-
+#: blowdown (SB, 201-204). Anderson's 13 join the group of their own family: grass 1-3 (GR),
+#: shrub 4-7 (SH), timber litter 8-10 (TL), slash 11-13 (SB). Non-burnable models have none.
+FUEL_GROUPS: dict[str, tuple[int, ...]] = {
+    "GR": (1, 2, 3, *range(101, 110)),
+    "GS": tuple(range(121, 125)),
+    "SH": (4, 5, 6, 7, *range(141, 150)),
+    "TU": tuple(range(161, 166)),
+    "TL": (8, 9, 10, *range(181, 190)),
+    "SB": (11, 12, 13, *range(201, 205)),
+}
+
+
+def ros_adjustment(ros_factor: dict[str, float] | None) -> dict[int, float] | None:
+    """The engine's ``Simulation(ros_adjustment=...)`` (multiplier by fuel model number) for
+    ``ReplayConfig.ros_factor`` (multiplier by :data:`FUEL_GROUPS` name). Groups left out,
+    and a factor of exactly 1, add nothing; None or all ones gives None (the plain model)."""
+    if not ros_factor:
+        return None
+    if unknown := sorted(set(ros_factor) - set(FUEL_GROUPS)):
+        raise ValueError(f"ros_factor: unknown fuel groups {unknown}; expected {list(FUEL_GROUPS)}")
+    out: dict[int, float] = {}
+    for group, f in ros_factor.items():
+        f = float(f)
+        if not (np.isfinite(f) and f > 0):
+            raise ValueError(f"ros_factor[{group!r}] must be finite and > 0, got {f}")
+        if f != 1.0:
+            out.update(dict.fromkeys(FUEL_GROUPS[group], f))
+    return out or None
+
 
 @dataclass
 class ReplayConfig:
@@ -158,6 +190,10 @@ class ReplayConfig:
     #: Multiplier on the 20-ft wind (so on the midflame wind through each cell's wind
     #: adjustment factor, and on the crown-fire and spotting winds too).
     wind_factor: float = 1.0
+    #: Multiplier on the surface spread rate per fuel group (:data:`FUEL_GROUPS` name to
+    #: factor, e.g. ``{"GR": 0.7, "SH": 1.4}``; groups left out keep 1). Applied by the engine
+    #: to the Rothermel rate, not inside it (:func:`ros_adjustment`). None: the plain model.
+    ros_factor: dict[str, float] | None = None
     #: Percentage points added to relative humidity, which moves the dead fuel moisture the
     #: moisture model computes (about 0.12-0.16 points of moisture per point of RH in the
     #: 10-50% range): a stand-in for a dead-moisture offset the engine doesn't have.
@@ -586,6 +622,7 @@ def run(
         crown_fire=cfg.crown_fire,
         seed=cfg.seed,
         **({} if cfg.ember_rate is None else {"ember_rate": cfg.ember_rate}),
+        **({} if (adj := ros_adjustment(cfg.ros_factor)) is None else {"ros_adjustment": adj}),
     )
     downscale = None
     if cfg.wind_model == "terrain":
@@ -888,6 +925,8 @@ def _web_parts(fire, scenario, wx, config, *, progress):
     cfg = config or ReplayConfig()
     if cfg.ember_rate is not None:
         raise ValueError("the viewer uses the engine's ember rate; leave ember_rate unset")
+    if ros_adjustment(cfg.ros_factor) is not None:
+        raise ValueError("the viewer has no rate-of-spread adjustment; leave ros_factor unset")
     if cfg.wind_model != "uniform":
         raise ValueError("the viewer has no terrain wind yet; use wind_model='uniform'")
     res = run(fire, scenario, wx, cfg, progress=progress, keep_spinup=True)
