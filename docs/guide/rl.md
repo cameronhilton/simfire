@@ -59,15 +59,14 @@ Baselines on the 40 held-out test seeds (2026-12-10):
 | 3 crews, 64² | 0.8, 98% | 15.6 [13.1, 18.9], 2% | 15.6, 2% |
 | 1 dozer, 96² | 1.1, 80% | 73.0 [46.5, 107.3], 0% | 73.0, 0% |
 
-These checkpoints were trained before the spread fixes of PLAN §10 N8 (spread after changing conditions; long stencil moves through barriers) and the N7 burnover check, and re-scored on the current engine without retraining. Each policy is **one training run**, so its CIs cover only episode noise (N11: pool several seeds before quoting a policy). The residual policy was trained on the 1-dozer, 64² track only. Each cell is the IQM of ha saved [95% CI], normalized score in parentheses, and the burnover rate:
+The ResNet policy below is **three training runs** (seeds 0, 1 and 2) on the current engine, pooled by `rl-bench`, so its CIs cover run-to-run variance as well as episode noise (N11). It was trained on the 1-dozer, 64² track only. Each cell is the IQM of ha saved [95% CI], the normalized score [95% CI], and the burnover rate. "vs DA" is the IQM minus direct attack's, with a CI paired by episode:
 
-| Track | Direct attack | Old CNN, DAgger + PPO | ResNet, DAgger only | ResNet, DAgger + PPO |
+| Track | Direct attack | ResNet, DAgger only (3 runs) | ResNet, DAgger + PPO (3 runs) | vs DA [paired 95% CI] |
 |---|---|---|---|---|
-| 1 dozer, 64² (trained) | 71.6 [50.0, 94.8] (1.00), 0% | 55.1 (0.76), 2% | 23.7 (0.32), 2% | **71.1** [48.5, 91.6] (0.99), 8% |
-| 3 crews, 64² | 15.6 [13.1, 18.9] (1.00), 2% | 11.3 (0.71), 30% | 7.9 (0.48), 25% | **15.9** [13.8, 18.4] (1.02), 5% |
-| 1 dozer, 96² (larger map) | 73.0 [46.5, 107.3] (1.00), 0% | 51.8 (0.71), 5% | 27.9 (0.37), 2% | **73.2** [56.0, 92.6] (1.00), 0% |
+| 1 dozer, 64² (trained) | 71.6 [50.0, 94.8], 0% | 28.7 [17.5, 44.8], 0.39 [0.25, 0.56], 1% | **75.2** [55.0, 93.3], **1.05** [0.82, 1.35], 2% | +3.6 [−14.3, +19.4] |
+| 3 crews, 64² | 15.6 [13.1, 18.9], 2% | 8.9 [6.1, 12.0], 0.55 [0.38, 0.73], 25% | **14.4** [11.9, 17.6], **0.91** [0.72, 1.14], 8% | −1.3 [−4.6, +1.9] |
+| 1 dozer, 96² (larger map) | 73.0 [46.5, 107.3], 0% | 30.6 [18.9, 45.6], 0.41 [0.24, 0.64], 1% | **79.0** [60.9, 100.5], **1.08** [0.75, 1.58], 1% | +6.0 [−24.8, +29.1] |
 
-The ResNet policy matches direct attack within its CIs on all three tracks, but burns over more often than the planner it was cloned from; a retrain on the current engine is pending (N5, N11).
+The pooled policy matches direct attack on all three tracks: every paired CI contains zero, and the normalized score's lower bound is 0.72 or more. It burns over more often than the planner it was cloned from on crews (8% against 2%). The runs differ: normalized scores by seed are 1.17, 1.08 and 0.90 on the trained track, 0.99, 0.96 and 0.79 with crews (seed 2 burns over in 18% of crew episodes and is the only run whose paired CI against direct attack excludes zero, −3.1 [−6.4, −0.2]), and 1.04, 1.10 and 1.12 on the larger map. The earlier single run (trained before the N7 and N8 fixes, re-scored on the current engine) scored 0.99, 1.02 and 1.00, inside the pooled CIs. The older three-layer CNN (DAgger + PPO, one run, pre-N7/N8) scored 0.76, 0.71 and 0.71.
 
-Both PPO runs were 1M steps from their DAgger start (lr 1e-4, entropy 0.003). The ResNet run
-trains at about 700 steps/s on an M4 Pro, versus 370 for the old network.
+Recipe: `simfire rl-train --seed K --lr 1e-4 --entropy 0.003` (defaults otherwise: BC + 4 DAgger rounds from direct attack on 250 demo episodes, then 1M PPO steps with 16 envs and KL early stopping; `rl-bench` scores the `.best.pt` validation checkpoint). Alone on an M4 Pro the ResNet trains at about 650 steps/s, versus 370 for the old network; a run (imitation plus PPO) takes about 45 minutes. The three runs here shared the machine with each other and other jobs and took 49 to 70 minutes each.

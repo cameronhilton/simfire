@@ -210,8 +210,9 @@ the gate, engineering rules, generated files, git and approvals). `CLAUDE.md` po
 
 ## Roadmap
 
-Next up: PPO retraining on the current engine with pooled seeds, calibration on a separate set
-of fires (the held-out set stays untouched), VIIRS arrival times and HRRR weather for replay.
+Next up: RL that generalizes across tracks and beats its direct-attack teacher (pooled PPO
+now only matches it), calibration on a separate set of fires (the held-out set stays
+untouched), VIIRS arrival times and HRRR weather for replay.
 See [docs/PLAN.md §10](docs/PLAN.md).
 
 ## Credits and license
