@@ -34,6 +34,7 @@ const state = {
   playing: false,
   tool: "ignite",
   view: { scale: 1, ox: 0, oy: 0 },
+  viewTouched: false, // the user panned or zoomed since the last fit
   stroke: null, // cells of the line being drawn
   pan: null,
   hover: null,
@@ -489,10 +490,12 @@ function resize() {
   canvas.height = Math.round(h * dpr);
   state.viewDirty = true;
 }
+// Refit whenever the canvas changes size until the user pans or zooms. The canvas starts at
+// the HTML default of 300x150, so a scenario that loads before the first layout would
+// otherwise stay fitted to that (a tiny map on a cold load).
 new ResizeObserver(() => {
-  const first = canvas.width === 0;
   resize();
-  if (first && state.land) fitView();
+  if (state.land && !state.viewTouched) fitView();
 }).observe(canvas);
 
 function fitView() {
@@ -500,6 +503,7 @@ function fitView() {
   const { width: w, height: h } = state.land;
   const scale = Math.min(cw / w, ch / h) * 0.96;
   state.view = { scale, ox: (cw - w * scale) / 2, oy: (ch - h * scale) / 2 };
+  state.viewTouched = false;
   state.viewDirty = true;
 }
 
@@ -530,6 +534,7 @@ canvas.addEventListener("wheel", (e) => {
   const rect = canvas.getBoundingClientRect();
   const [px, py] = [(e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr];
   const v = state.view;
+  state.viewTouched = true;
   // Normalize line/page deltas to pixels; trackpad pinch arrives as ctrl+wheel with
   // small deltas, so it gets a steeper rate.
   const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? canvas.clientHeight : 1);
@@ -579,6 +584,7 @@ canvas.addEventListener("pointermove", (e) => {
     const dpr = window.devicePixelRatio || 1;
     state.view.ox = state.pan.ox + (e.clientX - state.pan.x) * dpr;
     state.view.oy = state.pan.oy + (e.clientY - state.pan.y) * dpr;
+    state.viewTouched = true;
     state.viewDirty = true;
     return;
   }

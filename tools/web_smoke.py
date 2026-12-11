@@ -231,6 +231,37 @@ def run_checks(url: str, headed: bool) -> bool:
             f"{stats['time']:.0f} min, {stats['areaHa']:.1f} ha, shown {shown} ha",
         )
 
+        # The map fills the view on load and refits when the view changes size, until the
+        # user zooms (the canvas starts at the HTML default 300x150; a scenario that loaded
+        # before the first layout used to stay fitted to that).
+        fill = """() => {
+            const c = document.querySelector('#map'), v = simfire.view, l = simfire.land;
+            return Math.max(l.width * v.scale / c.width, l.height * v.scale / c.height);
+        }"""
+        loaded = page.evaluate(fill)
+        page.set_viewport_size({"width": 900, "height": 700})
+        page.wait_for_timeout(300)
+        resized = page.evaluate(fill)
+        box = page.locator("#map").bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.wheel(0, -300)
+        page.wait_for_timeout(100)
+        zoomed = page.evaluate("() => simfire.view.scale")
+        page.set_viewport_size({"width": 1280, "height": 720})
+        page.wait_for_timeout(300)
+        kept = page.evaluate("() => simfire.view.scale")
+        check(
+            "map fills the view on load and on resize; a user zoom survives a resize",
+            0.9 < loaded < 1.0 and 0.9 < resized < 1.0 and abs(kept - zoomed) < 1e-9,
+            f"fill {loaded:.3f} loaded, {resized:.3f} resized; zoom {zoomed:.3f} -> {kept:.3f}",
+        )
+        # Back to a fitted view for the checks below, which draw at screen positions.
+        page.evaluate("() => { simfire.viewTouched = false; }")
+        page.set_viewport_size({"width": 1279, "height": 720})
+        page.wait_for_timeout(200)
+        page.set_viewport_size({"width": 1280, "height": 720})
+        page.wait_for_timeout(300)
+
         # Scale bar and north arrow: a procedural bundle has no georeference (grid north).
         bar = page.evaluate(
             "() => ({shown: !document.querySelector('#mapinfo').hidden,"
