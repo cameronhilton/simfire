@@ -86,3 +86,37 @@ outcome only for Post, Borel and Bridge, so most of the differences come from th
 its data, plus procedural scenarios with fixed seeds) in `tests/data/drift_reference.json`,
 and `tests/test_drift.py` fails with a diff if they move. After an intended change:
 `uv run python tests/drift_suite.py --update`, with the reason in the commit.
+
+## Documented suppression lines (BurnMD)
+
+For 2018–2021 fires in MITRE's BurnMD (read from a local extract, see
+`simfire.data.burnmd`), a replay can apply the dozer, hand, retardant and foam lines crews
+mapped, as engine treatments:
+
+```bash
+uv run simfire replay --burnmd Nevada/2020/Poodle --perimeters burnmd --mitigations mapped --seeds 5
+```
+
+- `--burnmd STATE/YEAR/NAME` picks the incident. `--perimeters burnmd` scores against
+  BurnMD's perimeters (WFIGS has none before 2021), with the discovery time and origin taken
+  from the incident's IRWIN record. `--perimeters wfigs` (the default) uses WFIGS.
+- `--mitigations mapped` applies each line when the simulation clock reaches its mapped
+  time (`LineDateTi`), never earlier. Cells the simulated fire already burned are left
+  alone. Line widths are the engine's global ones (`SimConfig` in
+  `crates/simfire-core/src/engine.rs`), not the line's. Kinds follow
+  `burnmd.TREATMENT_KIND`; burnouts, contained edges and roads are left out and counted.
+- `--mitigations estimated` uses MITRE's back-calculated per-vertex build times instead.
+  These are estimates, not observations, and most are cut off, so use it only as a
+  labelled sensitivity run.
+- BurnMD times are UTC: its perimeter times match WFIGS's to the second.
+
+Default is off; without `--mitigations` the replay is unchanged. In Python:
+`replay.run(..., treatments=burnmd.schedule(fire)[0])`, and `result.treatments` reports
+per line how many of its cells were already burned when it went in.
+
+Beware the leakage: completed lines are mapped late and often trace the final perimeter,
+so a line can only stop a simulation that is not already past it, and any skill it adds
+after the real fire stopped mostly measures the line's position, not the model. On Poodle
+2020 every line was mapped 70 h or more after discovery, when the untreated simulation had
+already burned 99.6% of the line cells, so skill was identical with and without lines
+(details: [PLAN](../PLAN.md), "N20 BurnMD findings", item 6).
