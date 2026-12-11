@@ -90,42 +90,6 @@
         </section>
 
         <section>
-          <h2>Map</h2>
-          <label>Layer
-            <select id="layer">
-              <option value="0" selected>Fuel and terrain</option>
-              <option value="1">Elevation</option>
-              <option value="2">Slope</option>
-              <option value="3">Canopy cover</option>
-              <option value="4">Spread rate (now)</option>
-              <option value="5">1-h fuel moisture (now)</option>
-            </select>
-          </label>
-          <label>Arrival contours
-            <select id="contours">
-              <option value="0" selected>off</option>
-              <option value="30">every 30 min</option>
-              <option value="60">every hour</option>
-              <option value="180">every 3 hours</option>
-            </select>
-          </label>
-          <label class="check" title="Drape the map over the terrain (t)">
-            <input id="view3d" type="checkbox" /> 3D terrain
-          </label>
-          <label id="exag-row" hidden>Vertical exaggeration <output id="exag-out">1.5×</output>
-            <input id="exag" type="range" min="1" max="3" step="0.1" value="1.5" />
-          </label>
-        </section>
-
-        <section>
-          <h2>Share</h2>
-          <div class="row">
-            <button id="copy-link" title="Copy a link that rebuilds this run: scenario, weather, model options, seed and every ignition, line and weather change with its time">Copy link</button>
-            <button id="geojson" title="Download the burned area at the time shown as GeoJSON (needs a georeferenced scenario)">GeoJSON</button>
-          </div>
-        </section>
-
-        <section>
           <h2>Weather</h2>
           <div class="wind">
             <canvas id="compass" width="112" height="112" aria-label="Wind direction"></canvas>
@@ -161,6 +125,34 @@
         </section>
 
         <section>
+          <h2>Map</h2>
+          <label>Layer
+            <select id="layer">
+              <option value="0" selected>Fuel and terrain</option>
+              <option value="1">Elevation</option>
+              <option value="2">Slope</option>
+              <option value="3">Canopy cover</option>
+              <option value="4">Spread rate (now)</option>
+              <option value="5">1-h fuel moisture (now)</option>
+            </select>
+          </label>
+          <label>Arrival contours
+            <select id="contours">
+              <option value="0" selected>off</option>
+              <option value="30">every 30 min</option>
+              <option value="60">every hour</option>
+              <option value="180">every 3 hours</option>
+            </select>
+          </label>
+          <label class="check" title="Drape the map over the terrain (t)">
+            <input id="view3d" type="checkbox" /> 3D terrain
+          </label>
+          <label id="exag-row" hidden>Vertical exaggeration <output id="exag-out">1.5×</output>
+            <input id="exag" type="range" min="1" max="3" step="0.1" value="1.5" />
+          </label>
+        </section>
+
+        <section>
           <h2>Model <small>(applies on reset)</small></h2>
           <label class="check"><input id="spotting" type="checkbox" checked /> Ember spotting</label>
           <label class="check"><input id="crown" type="checkbox" checked /> Crown fire</label>
@@ -184,6 +176,14 @@
             </label>
           </div>
           <label>Seed <input id="seed" type="number" min="0" value="0" /></label>
+        </section>
+
+        <section>
+          <h2>Share</h2>
+          <div class="row">
+            <button id="copy-link" title="Copy a link that rebuilds this run: scenario, weather, model options, seed and every ignition, line and weather change with its time">Copy link</button>
+            <button id="geojson" title="Download the burned area at the time shown as GeoJSON (needs a georeferenced scenario)">GeoJSON</button>
+          </div>
         </section>
       </aside>
 
