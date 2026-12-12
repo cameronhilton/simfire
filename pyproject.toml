@@ -43,6 +43,9 @@ manifest-path = "crates/simfire-py/Cargo.toml"
 python-source = "python"
 module-name = "simfire._core"
 features = ["pyo3/extension-module"]
+# Test-only reference data (BehavePlus and WindNinja parity tables, the moisture pin) stays
+# out of the sdist; the Rust tests run from a git checkout.
+exclude = [{ path = "crates/*/tests/data/**", format = "sdist" }]
 
 [tool.ruff]
 line-length = 100
