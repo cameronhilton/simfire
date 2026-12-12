@@ -280,7 +280,17 @@
         <li>Historical weather (replay mode):
           <a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a>
           (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>),
-          from Copernicus ERA5 and ECMWF IFS.</li>
+          <!-- One of these shows, by the loaded replay's weather model (app.js, weatherCredit). -->
+          <span data-weather-credit="all">from Copernicus ERA5 and ECMWF IFS (the default) and, for
+            replays run with the optional HRRR weather model, from NOAA NCEP's High-Resolution Rapid
+            Refresh (HRRR), a U.S. Government work
+            (<a href="https://www.weather.gov/disclaimer" target="_blank" rel="noopener">NOAA disclaimer</a>),
+            served through Open-Meteo's Historical Forecast API.</span>
+          <span data-weather-credit="era5" hidden>from Copernicus ERA5 and ECMWF IFS.</span>
+          <span data-weather-credit="hrrr" hidden>from NOAA NCEP's High-Resolution Rapid Refresh
+            (HRRR, 3 km), a U.S. Government work
+            (<a href="https://www.weather.gov/disclaimer" target="_blank" rel="noopener">NOAA disclaimer</a>),
+            served through Open-Meteo's Historical Forecast API.</span></li>
       </ul>
       <h3>Limitations</h3>
       <p class="disclaimer">

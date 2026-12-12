@@ -499,6 +499,7 @@ async function loadScenario(key) {
   $("geojson").disabled = !meta.corners;
   $("replay-panel").hidden = !state.replay;
   if (state.replay) describeReplay();
+  weatherCredit(meta.replay);
   // Gallery bundles say where they are and which data they use.
   $("scenario-about").textContent = meta.about ?? "";
   $("scenario-about").hidden = !meta.about;
@@ -1087,6 +1088,18 @@ function loadReplay(block, buffer, width, height) {
     wxRow: -1,
     tableKey: "",
   };
+}
+
+/**
+ * Show the About dialog's weather credit for the loaded scenario: its replay's weather model
+ * ("era5" or "hrrr"; bundles from before the model was recorded are ERA5), or every model's
+ * credit when the scenario has no replay or names a model the dialog has no credit for.
+ */
+function weatherCredit(block) {
+  const model = block ? (block.weather?.source?.model ?? block.config?.weather_model ?? "era5") : "all";
+  const spans = [...document.querySelectorAll("[data-weather-credit]")];
+  const shown = spans.some((el) => el.dataset.weatherCredit === model) ? model : "all";
+  for (const el of spans) el.hidden = el.dataset.weatherCredit !== shown;
 }
 
 function describeReplay() {

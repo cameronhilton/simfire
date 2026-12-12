@@ -26,7 +26,9 @@ replay fixture, offline), serves it on a free local port and drives it in headle
   ("Ref") exactly;
 * attribution (N19): the footer credits MITRE SimFire and the data sources and says the
   fork is not affiliated with MITRE; the About panel opens with the MITRE credits, release
-  case number, data licenses and the not-a-forecast disclaimer, and closes;
+  case number, data licenses and the not-a-forecast disclaimer, and closes; its weather
+  credit follows the loaded scenario's weather model (ERA5, HRRR, or both without a
+  replay), and a bundle that predates the model field gets ERA5's;
 * 3D view (N19): a compass turns with the camera (grid north on a procedural map, true
   north on a georeferenced one), and Reset view (button, `0`) restores the starting
   camera; the 2D view keeps its own north arrow;
@@ -69,6 +71,7 @@ FIXTURE = ROOT / "tests" / "data" / "replay_post_2024"
 PROC = "smoke-procedural"  # exported procedural bundle with an ignition
 REPLAY = "post-2024"  # the replay fixture, exported with its precomputed spin-up
 LEGACY = "post-2024-v1"  # the same as a simfire-replay/1 bundle: the viewer spins up
+HRRR = "post-2024-hrrr"  # the replay bundle relabelled as run on HRRR weather
 MISSING = "does-not-exist"
 ODD_NAME = "a b#c?d"  # never exported: only checks how the viewer builds its URLs
 
@@ -84,16 +87,28 @@ def export_scenarios(out: Path) -> None:
     rc = cli(["export-web", "--replay", str(FIXTURE), "--max-hours", "24", "--out", str(out)])
     if rc != 0:
         raise SystemExit(f"export-web --replay failed ({rc})")
-    # A copy as the first replay format wrote it: no spinup section.
+    # A copy as the first replay format wrote it: no spinup section, and no weather model
+    # (recorded since; the viewer credits ERA5 without one).
     meta = json.loads((out / f"{REPLAY}.json").read_text())
+    if meta["replay"]["weather"]["source"].get("model") != "era5":
+        raise SystemExit(f"{REPLAY}: export-web --replay didn't record the ERA5 weather model")
+    hrrr = json.loads(json.dumps(meta))
     del meta["replay"]["spinup"]
+    del meta["replay"]["config"]["weather_model"]
+    del meta["replay"]["weather"]["source"]["model"]
     meta["replay"]["format"] = "simfire-replay/1"
     meta["name"] = LEGACY
     (out / f"{LEGACY}.json").write_text(json.dumps(meta))
     shutil.copy(out / f"{REPLAY}.bin", out / f"{LEGACY}.bin")
+    # The same bundle labelled as run on HRRR weather, for the About panel's credit only.
+    hrrr["replay"]["config"]["weather_model"] = "hrrr"
+    hrrr["replay"]["weather"]["source"]["model"] = "hrrr"
+    hrrr["name"] = HRRR
+    (out / f"{HRRR}.json").write_text(json.dumps(hrrr))
+    shutil.copy(out / f"{REPLAY}.bin", out / f"{HRRR}.bin")
     index = json.loads((out / "index.json").read_text())
     entry = next(e for e in index if e["name"] == REPLAY)
-    index.append({**entry, "name": LEGACY})
+    index += [{**entry, "name": LEGACY}, {**entry, "name": HRRR}]
     (out / "index.json").write_text(json.dumps(index))
 
 
@@ -289,6 +304,14 @@ def wait_replay(page, name: str, timeout: int = 120000) -> dict:
     )
 
 
+def weather_credit(page) -> list[str]:
+    """The About panel's weather credits that are showing ("all", "era5" or "hrrr")."""
+    return page.eval_on_selector_all(
+        "[data-weather-credit]",
+        "els => els.filter(e => !e.hidden).map(e => e.dataset.weatherCredit)",
+    )
+
+
 def compass_3d(page) -> dict:
     return page.evaluate(
         """() => ({ shown: !document.querySelector('#info3d').hidden,
@@ -382,6 +405,8 @@ def run_checks(url: str, headed: bool) -> bool:
             "WFIGS",
             "Open-Meteo.com",
             "CC BY 4.0",
+            "Copernicus ERA5",
+            "High-Resolution Rapid Refresh (HRRR)",
             "not an operational fire forecast",
             "Replays model no historical suppression",
             "LICENSE",
@@ -408,6 +433,12 @@ def run_checks(url: str, headed: bool) -> bool:
             "sim runs (clock advances, area burns)",
             stats["time"] > 30 and stats["areaHa"] > 0 and shown not in ("", "0"),
             f"{stats['time']:.0f} min, {stats['areaHa']:.1f} ha, shown {shown} ha",
+        )
+        credit = weather_credit(page)
+        check(
+            "weather credit: every model's for a scenario without a replay",
+            credit == ["all"],
+            credit,
         )
 
         # The map fills the view on load and refits when the view changes size, until the
@@ -655,6 +686,12 @@ def run_checks(url: str, headed: bool) -> bool:
                 spun["source"] == "spin-up" and same_dice(dice),
                 f"{spun}; dice/ref {dice}",
             )
+            credit = weather_credit(page)
+            check(
+                "weather credit: ERA5 for a bundle with no weather model",
+                credit == ["era5"],
+                credit,
+            )
             # The page's spin-up is the exported state up to float rounding: the wasm build
             # uses Rust's own libm (exp, sin, cos), not the native one, so a few values
             # differ in the last bit of a float32.
@@ -688,6 +725,12 @@ def run_checks(url: str, headed: bool) -> bool:
             )
             again.close()
 
+            # A bundle recording HRRR weather shows the HRRR credit alone.
+            pick(page, f"bundle:{HRRR}")
+            wait_replay(page, HRRR)
+            credit = weather_credit(page)
+            check("weather credit: HRRR for an HRRR bundle", credit == ["hrrr"], credit)
+
             # The current bundle ignites from its precomputed state: no spin-up.
             pick(page, replay)
             pre = wait_replay(page, REPLAY)
@@ -697,6 +740,8 @@ def run_checks(url: str, headed: bool) -> bool:
                 pre["source"] == "bundle" and pre["frames"] == 0 and same_dice(dice),
                 f"{pre}; dice/ref {dice}",
             )
+            credit = weather_credit(page)
+            check("weather credit: ERA5 for an ERA5 bundle", credit == ["era5"], credit)
             page.click("#reset")
             page.wait_for_function("simfire.sim && simfire.sim.time === simfire.timeOffset")
 
@@ -782,11 +827,14 @@ def run_checks(url: str, headed: bool) -> bool:
                 " error: !document.querySelector('#error').hidden,"
                 " size: [simfire.land.width, simfire.land.height]})"
             )
+            # The gallery is built on the default (ERA5) weather.
+            credit = weather_credit(page)
             check(
                 f"gallery {name}: loads from .gz"
                 + (", ignites from its palette spin-up" if e["replay"] else ""),
                 ok
                 and not shown["error"]
+                and credit == (["era5"] if e["replay"] else ["all"])
                 and shown["about"] == e["about"]
                 and shown["size"] == [e["width"], e["height"]]
                 and max(shown["size"]) <= 600,
