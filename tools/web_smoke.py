@@ -24,7 +24,8 @@ replay fixture, offline), serves it on a free local port and drives it in headle
   the landscape meanwhile), to the same state bit for bit, and a second load of it in the
   same browser takes the state from IndexedDB; both reproduce `simfire replay`'s Dice
   ("Ref") exactly; the replay description names the ignition rule the bundle used
-  ("nearest", or "region"; "nearest" for a bundle that predates the field);
+  ("nearest", or "region"; "nearest" for a bundle that predates the field; a neutral text
+  for an unknown one, including Object.prototype names such as "constructor");
 * attribution (N19): the footer credits MITRE SimFire and the data sources and says the
   fork is not affiliated with MITRE; the About panel opens with the MITRE credits, release
   case number, data licenses and the not-a-forecast disclaimer, and closes; its weather
@@ -73,8 +74,12 @@ PROC = "smoke-procedural"  # exported procedural bundle with an ignition
 REPLAY = "post-2024"  # the replay fixture, exported with its precomputed spin-up
 LEGACY = "post-2024-v1"  # the same as a simfire-replay/1 bundle: the viewer spins up
 HRRR = "post-2024-hrrr"  # the replay bundle relabelled: HRRR weather, region ignition rule
+ODD_RULE = "post-2024-odd"  # relabelled with a weather model and ignition rule the viewer lacks
 NEAREST_TEXT = "at the nearest burnable cell that can spread (●)"
 REGION_TEXT = "at the region rule's cell"
+UNKNOWN_TEXT = "at the bundle's ignition cell (●)"
+ERA5_CREDIT = "from Copernicus ERA5 and ECMWF IFS"
+HRRR_CREDIT = "High-Resolution Rapid Refresh (HRRR"
 MISSING = "does-not-exist"
 ODD_NAME = "a b#c?d"  # never exported: only checks how the viewer builds its URLs
 
@@ -82,6 +87,7 @@ ODD_NAME = "a b#c?d"  # never exported: only checks how the viewer builds its UR
 def export_scenarios(out: Path) -> None:
     from simfire import Scenario
     from simfire.cli import main as cli
+    from simfire.data.weather import MODELS
 
     scn = Scenario.procedural(96, 96, seed=3)
     scn.name = PROC
@@ -96,6 +102,7 @@ def export_scenarios(out: Path) -> None:
     if meta["replay"]["weather"]["source"].get("model") != "era5":
         raise SystemExit(f"{REPLAY}: export-web --replay didn't record the ERA5 weather model")
     hrrr = json.loads(json.dumps(meta))
+    odd = json.loads(json.dumps(meta))
     del meta["replay"]["spinup"]
     del meta["replay"]["config"]["weather_model"]
     del meta["replay"]["config"]["ignition"]
@@ -109,12 +116,20 @@ def export_scenarios(out: Path) -> None:
     hrrr["replay"]["config"]["weather_model"] = "hrrr"
     hrrr["replay"]["config"]["ignition"] = "region"
     hrrr["replay"]["weather"]["source"]["model"] = "hrrr"
+    hrrr["replay"]["weather"]["source"]["provider"] = MODELS["hrrr"].provider
     hrrr["name"] = HRRR
     (out / f"{HRRR}.json").write_text(json.dumps(hrrr))
     shutil.copy(out / f"{REPLAY}.bin", out / f"{HRRR}.bin")
+    # Names that are Object.prototype keys must not look up anything (both fall back).
+    odd["replay"]["config"]["weather_model"] = "constructor"
+    odd["replay"]["config"]["ignition"] = "constructor"
+    odd["replay"]["weather"]["source"]["model"] = "constructor"
+    odd["name"] = ODD_RULE
+    (out / f"{ODD_RULE}.json").write_text(json.dumps(odd))
+    shutil.copy(out / f"{REPLAY}.bin", out / f"{ODD_RULE}.bin")
     index = json.loads((out / "index.json").read_text())
     entry = next(e for e in index if e["name"] == REPLAY)
-    index += [{**entry, "name": LEGACY}, {**entry, "name": HRRR}]
+    index += [{**entry, "name": n} for n in (LEGACY, HRRR, ODD_RULE)]
     (out / "index.json").write_text(json.dumps(index))
 
 
@@ -310,12 +325,22 @@ def wait_replay(page, name: str, timeout: int = 120000) -> dict:
     )
 
 
-def weather_credit(page) -> list[str]:
-    """The About panel's weather credits that are showing ("all", "era5" or "hrrr")."""
-    return page.eval_on_selector_all(
-        "[data-weather-credit]",
-        "els => els.filter(e => !e.hidden).map(e => e.dataset.weatherCredit)",
+def weather_credit(page) -> str:
+    """Which weather credit the About panel displays: "all" (ERA5 and HRRR), "era5", "hrrr"
+    or "none", from the rendered text of its weather line (innerText, so hidden spans don't
+    count; the dialog is opened for the read, since a closed one renders nothing)."""
+    text = page.evaluate(
+        """() => {
+          const d = document.querySelector('#about'), was = d.open;
+          if (!was) d.showModal();
+          const t = document.querySelector('#weather-credit').innerText;
+          if (!was) d.close();
+          return t;
+        }"""
     )
+    text = " ".join(text.split())
+    era5, hrrr = ERA5_CREDIT in text, HRRR_CREDIT in text
+    return "all" if era5 and hrrr else "era5" if era5 else "hrrr" if hrrr else "none"
 
 
 def compass_3d(page) -> dict:
@@ -443,7 +468,7 @@ def run_checks(url: str, headed: bool) -> bool:
         credit = weather_credit(page)
         check(
             "weather credit: every model's for a scenario without a replay",
-            credit == ["all"],
+            credit == "all",
             credit,
         )
 
@@ -695,7 +720,7 @@ def run_checks(url: str, headed: bool) -> bool:
             credit = weather_credit(page)
             check(
                 "weather credit: ERA5 for a bundle with no weather model",
-                credit == ["era5"],
+                credit == "era5",
                 credit,
             )
             info = page.text_content("#replay-info") or ""
@@ -742,12 +767,24 @@ def run_checks(url: str, headed: bool) -> bool:
             pick(page, f"bundle:{HRRR}")
             wait_replay(page, HRRR)
             credit = weather_credit(page)
-            check("weather credit: HRRR for an HRRR bundle", credit == ["hrrr"], credit)
+            check("weather credit: HRRR for an HRRR bundle", credit == "hrrr", credit)
             info = page.text_content("#replay-info") or ""
             check(
                 "replay description: the region rule for a region bundle",
                 REGION_TEXT in info and NEAREST_TEXT not in info,
                 info,
+            )
+
+            # A weather model and ignition rule the viewer doesn't know (Object.prototype
+            # names): every model's credit, and a neutral ignition description.
+            pick(page, f"bundle:{ODD_RULE}")
+            wait_replay(page, ODD_RULE)
+            credit = weather_credit(page)
+            info = page.text_content("#replay-info") or ""
+            check(
+                "unknown weather model and ignition rule ('constructor') fall back",
+                credit == "all" and UNKNOWN_TEXT in info and "function" not in info,
+                f"credit {credit}; {info}",
             )
 
             # The current bundle ignites from its precomputed state: no spin-up.
@@ -760,7 +797,7 @@ def run_checks(url: str, headed: bool) -> bool:
                 f"{pre}; dice/ref {dice}",
             )
             credit = weather_credit(page)
-            check("weather credit: ERA5 for an ERA5 bundle", credit == ["era5"], credit)
+            check("weather credit: ERA5 for an ERA5 bundle", credit == "era5", credit)
             info = page.text_content("#replay-info") or ""
             check(
                 "replay description: the nearest rule for a nearest bundle",
@@ -859,7 +896,7 @@ def run_checks(url: str, headed: bool) -> bool:
                 + (", ignites from its palette spin-up" if e["replay"] else ""),
                 ok
                 and not shown["error"]
-                and credit == (["era5"] if e["replay"] else ["all"])
+                and credit == ("era5" if e["replay"] else "all")
                 and shown["about"] == e["about"]
                 and shown["size"] == [e["width"], e["height"]]
                 and max(shown["size"]) <= 600,
