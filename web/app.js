@@ -1110,9 +1110,17 @@ function describeReplay() {
     if (block.config.start === "perimeter") return "by burning the first mapped perimeter";
     if (!f.origin_cell) return "at the reported origin";
     const d = Math.hypot(ix - f.origin_cell[0], iy - f.origin_cell[1]) * state.land.cellSize;
-    return d < 1
-      ? "at the reported origin"
-      : `${(d / 1000).toFixed(1)} km from the reported origin (○), at the nearest burnable cell that can spread (●)`;
+    if (d < 1) return "at the reported origin";
+    // ReplayConfig.ignition (simfire.replay.ignition_cell); bundles from before the rule
+    // was recorded used "nearest".
+    const rule = {
+      nearest: "the nearest burnable cell that can spread",
+      region:
+        "the region rule's cell: nearest the origin in the burnable region holding most of " +
+        "the first mapped perimeter (the nearest burnable cell that can spread when none was " +
+        "mapped within a day)",
+    }[block.config.ignition ?? "nearest"];
+    return `${(d / 1000).toFixed(1)} km from the reported origin (○), at ${rule ?? "the bundle's ignition cell"} (●)`;
   })();
   const wx = block.weather.source?.provider ?? "hourly weather";
   $("replay-info").textContent =

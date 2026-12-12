@@ -23,7 +23,8 @@ replay fixture, offline), serves it on a free local port and drives it in headle
   moisture with no spin-up; a `simfire-replay/1` copy of it spins up in the page (drawing
   the landscape meanwhile), to the same state bit for bit, and a second load of it in the
   same browser takes the state from IndexedDB; both reproduce `simfire replay`'s Dice
-  ("Ref") exactly;
+  ("Ref") exactly; the replay description names the ignition rule the bundle used
+  ("nearest", or "region"; "nearest" for a bundle that predates the field);
 * attribution (N19): the footer credits MITRE SimFire and the data sources and says the
   fork is not affiliated with MITRE; the About panel opens with the MITRE credits, release
   case number, data licenses and the not-a-forecast disclaimer, and closes; its weather
@@ -71,7 +72,9 @@ FIXTURE = ROOT / "tests" / "data" / "replay_post_2024"
 PROC = "smoke-procedural"  # exported procedural bundle with an ignition
 REPLAY = "post-2024"  # the replay fixture, exported with its precomputed spin-up
 LEGACY = "post-2024-v1"  # the same as a simfire-replay/1 bundle: the viewer spins up
-HRRR = "post-2024-hrrr"  # the replay bundle relabelled as run on HRRR weather
+HRRR = "post-2024-hrrr"  # the replay bundle relabelled: HRRR weather, region ignition rule
+NEAREST_TEXT = "at the nearest burnable cell that can spread (●)"
+REGION_TEXT = "at the region rule's cell"
 MISSING = "does-not-exist"
 ODD_NAME = "a b#c?d"  # never exported: only checks how the viewer builds its URLs
 
@@ -87,21 +90,24 @@ def export_scenarios(out: Path) -> None:
     rc = cli(["export-web", "--replay", str(FIXTURE), "--max-hours", "24", "--out", str(out)])
     if rc != 0:
         raise SystemExit(f"export-web --replay failed ({rc})")
-    # A copy as the first replay format wrote it: no spinup section, and no weather model
-    # (recorded since; the viewer credits ERA5 without one).
+    # A copy as the first replay format wrote it: no spinup section, and no weather model or
+    # ignition rule (recorded since; the viewer assumes ERA5 and "nearest" without them).
     meta = json.loads((out / f"{REPLAY}.json").read_text())
     if meta["replay"]["weather"]["source"].get("model") != "era5":
         raise SystemExit(f"{REPLAY}: export-web --replay didn't record the ERA5 weather model")
     hrrr = json.loads(json.dumps(meta))
     del meta["replay"]["spinup"]
     del meta["replay"]["config"]["weather_model"]
+    del meta["replay"]["config"]["ignition"]
     del meta["replay"]["weather"]["source"]["model"]
     meta["replay"]["format"] = "simfire-replay/1"
     meta["name"] = LEGACY
     (out / f"{LEGACY}.json").write_text(json.dumps(meta))
     shutil.copy(out / f"{REPLAY}.bin", out / f"{LEGACY}.bin")
-    # The same bundle labelled as run on HRRR weather, for the About panel's credit only.
+    # The same bundle labelled as run on HRRR weather with the region ignition rule, for the
+    # About panel's credit and the replay description only.
     hrrr["replay"]["config"]["weather_model"] = "hrrr"
+    hrrr["replay"]["config"]["ignition"] = "region"
     hrrr["replay"]["weather"]["source"]["model"] = "hrrr"
     hrrr["name"] = HRRR
     (out / f"{HRRR}.json").write_text(json.dumps(hrrr))
@@ -692,6 +698,12 @@ def run_checks(url: str, headed: bool) -> bool:
                 credit == ["era5"],
                 credit,
             )
+            info = page.text_content("#replay-info") or ""
+            check(
+                "replay description: the nearest rule for a bundle with no ignition rule",
+                NEAREST_TEXT in info and REGION_TEXT not in info,
+                info,
+            )
             # The page's spin-up is the exported state up to float rounding: the wasm build
             # uses Rust's own libm (exp, sin, cos), not the native one, so a few values
             # differ in the last bit of a float32.
@@ -725,11 +737,18 @@ def run_checks(url: str, headed: bool) -> bool:
             )
             again.close()
 
-            # A bundle recording HRRR weather shows the HRRR credit alone.
+            # A bundle recording HRRR weather shows the HRRR credit alone, and one recording
+            # the region ignition rule describes it.
             pick(page, f"bundle:{HRRR}")
             wait_replay(page, HRRR)
             credit = weather_credit(page)
             check("weather credit: HRRR for an HRRR bundle", credit == ["hrrr"], credit)
+            info = page.text_content("#replay-info") or ""
+            check(
+                "replay description: the region rule for a region bundle",
+                REGION_TEXT in info and NEAREST_TEXT not in info,
+                info,
+            )
 
             # The current bundle ignites from its precomputed state: no spin-up.
             pick(page, replay)
@@ -742,6 +761,12 @@ def run_checks(url: str, headed: bool) -> bool:
             )
             credit = weather_credit(page)
             check("weather credit: ERA5 for an ERA5 bundle", credit == ["era5"], credit)
+            info = page.text_content("#replay-info") or ""
+            check(
+                "replay description: the nearest rule for a nearest bundle",
+                NEAREST_TEXT in info and REGION_TEXT not in info,
+                info,
+            )
             page.click("#reset")
             page.wait_for_function("simfire.sim && simfire.sim.time === simfire.timeOffset")
 
