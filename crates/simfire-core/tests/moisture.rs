@@ -302,7 +302,7 @@ fn no_rain_is_bit_identical_whichever_way_it_is_given() {
 
 /// Per-cell results of the dry-weather run: arrival times and the three dead fuel
 /// moisture classes.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct DryFields {
     arrival: Vec<f64>,
     dead: [Vec<f32>; 3],
@@ -319,7 +319,9 @@ impl DryFields {
 
 /// Generated reference for [`dry_weather_results_match_the_pin`]. Regenerate (only for an
 /// intended change, and say in the commit what moved) with
-/// `SIMFIRE_UPDATE_DRY_PIN=1 cargo test --release -p simfire-core --test moisture dry_weather`.
+/// `SIMFIRE_UPDATE_DRY_PIN=1 cargo test --release -p simfire-core --test moisture dry_weather`:
+/// that run rewrites the file and then fails on purpose; rerun without the variable to
+/// check. Update mode refuses to run when `CI` is set.
 const DRY_PIN: &str = "tests/data/dry_weather_pin.bin";
 const DRY_PIN_MAGIC: &[u8; 8] = b"SFDRYP01";
 const DRY_W: usize = 120;
@@ -357,10 +359,10 @@ fn encode_dry_pin(f: &DryFields) -> Vec<u8> {
 }
 
 fn decode_dry_pin(bytes: &[u8]) -> DryFields {
-    assert_eq!(
-        &bytes[..8],
-        DRY_PIN_MAGIC,
-        "{DRY_PIN}: not a dry-weather pin"
+    assert!(
+        bytes.len() >= DRY_PIN_MAGIC.len() && bytes[..DRY_PIN_MAGIC.len()] == DRY_PIN_MAGIC[..],
+        "{DRY_PIN}: not a dry-weather pin ({} bytes)",
+        bytes.len()
     );
     let (words, rest) = bytes[8..].as_chunks::<4>();
     assert!(rest.is_empty(), "{DRY_PIN}: not whole 4-byte words");
@@ -371,15 +373,15 @@ fn decode_dry_pin(bytes: &[u8]) -> DryFields {
     let mut block = || {
         let mut v = Vec::with_capacity(DRY_W * DRY_H);
         while v.len() < DRY_W * DRY_H {
-            let n = u32::from_le_bytes(words.next().expect("truncated pin"));
+            let n = u32::from_le_bytes(words.next().expect("truncated pin")) as usize;
             let x = f32::from_le_bytes(words.next().expect("truncated pin"));
-            v.extend(std::iter::repeat_n(x, n as usize));
+            assert!(
+                n > 0 && n <= DRY_W * DRY_H - v.len(),
+                "{DRY_PIN}: a run of {n} does not fit the {} cells left",
+                DRY_W * DRY_H - v.len()
+            );
+            v.extend(std::iter::repeat_n(x, n));
         }
-        assert_eq!(
-            v.len(),
-            DRY_W * DRY_H,
-            "{DRY_PIN}: a run overshoots the grid"
-        );
         v
     };
     let dead = [block(), block(), block()];
@@ -389,6 +391,18 @@ fn decode_dry_pin(bytes: &[u8]) -> DryFields {
 
 /// Every way `got` misses the pin `want` (empty if it matches).
 fn dry_pin_misses(got: &DryFields, want: &DryFields) -> Vec<String> {
+    assert_eq!(
+        got.arrival.len(),
+        want.arrival.len(),
+        "arrival field length"
+    );
+    for k in 0..3 {
+        assert_eq!(
+            got.dead[k].len(),
+            want.dead[k].len(),
+            "class {k} field length"
+        );
+    }
     let mut misses = Vec::new();
     let flipped: Vec<usize> = (0..want.arrival.len())
         .filter(|&i| got.arrival[i].is_finite() != want.arrival[i].is_finite())
@@ -462,8 +476,19 @@ fn dry_weather_results_match_the_pin() {
         );
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DRY_PIN);
-    if std::env::var_os("SIMFIRE_UPDATE_DRY_PIN").is_some() {
-        std::fs::write(&path, encode_dry_pin(&got)).unwrap();
+    if let Some(v) = std::env::var_os("SIMFIRE_UPDATE_DRY_PIN") {
+        assert!(
+            v == "1",
+            "SIMFIRE_UPDATE_DRY_PIN must be exactly 1 to rewrite {DRY_PIN}"
+        );
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "refusing to rewrite {DRY_PIN} with CI set"
+        );
+        let tmp = path.with_extension("bin.tmp");
+        std::fs::write(&tmp, encode_dry_pin(&got)).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        panic!("{DRY_PIN} rewritten; rerun without SIMFIRE_UPDATE_DRY_PIN");
     }
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let want = decode_dry_pin(&bytes);
@@ -514,6 +539,39 @@ fn the_dry_pin_catches_small_and_rearranged_changes() {
     assert!(dry_pin_misses(&near, &want).is_empty());
     near.dead[1][0] += 0.2 * MOISTURE_TOL as f32;
     assert_eq!(dry_pin_misses(&near, &want).len(), 1);
+    // One burned cell just outside the arrival tolerance.
+    let burned = want.arrival.iter().position(|t| t.is_finite()).unwrap();
+    let mut late = want.clone();
+    late.arrival[burned] += 1.1 * ARRIVAL_TOL;
+    let m = dry_pin_misses(&late, &want);
+    assert!(m.len() == 1 && m[0].contains("arrival"), "{m:?}");
+    // One cell flipped each way between burned and unburned.
+    let unburned = want.arrival.iter().position(|t| !t.is_finite()).unwrap();
+    let mut flip = want.clone();
+    flip.arrival[burned] = f64::INFINITY;
+    flip.arrival[unburned] = 600.0;
+    let m = dry_pin_misses(&flip, &want);
+    assert!(
+        m.len() == 1 && m[0].starts_with("2 cells changed burned/unburned"),
+        "{m:?}"
+    );
+}
+
+#[test]
+fn the_dry_pin_decoder_rejects_bad_files() {
+    let message = |bytes: Vec<u8>| -> String {
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_dry_pin(&bytes)))
+            .unwrap_err();
+        err.downcast_ref::<String>().cloned().unwrap_or_default()
+    };
+    assert!(message(Vec::new()).contains("not a dry-weather pin"));
+    assert!(message(b"SFDRY".to_vec()).contains("not a dry-weather pin"));
+    // A run longer than the grid is refused before anything is allocated for it.
+    let mut huge = DRY_PIN_MAGIC.to_vec();
+    huge.extend(vec![0u8; 4 * DRY_W * DRY_H]);
+    huge.extend(u32::MAX.to_le_bytes());
+    huge.extend(0.1f32.to_le_bytes());
+    assert!(message(huge).contains("does not fit"));
 }
 
 #[test]
