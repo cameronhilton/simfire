@@ -16,9 +16,10 @@ from simfire import Moisture, Scenario, mph
 from simfire.data.weather import MODELS as WEATHER_MODELS
 from simfire.replay import SCORE_UNTIL
 
-#: Default spread of ``simfire replay --ensemble`` (PLAN N25 findings).
-ENSEMBLE_WIND_FROM_SD = 30.0
-ENSEMBLE_WIND_SPEED_SIGMA = 0.2
+#: Default spread of ``simfire replay --ensemble``: the best mean free-phase Brier skill on
+#: the fit set (``simfire ensemble-fit``, ERA5, constant per member; PLAN N25 findings).
+ENSEMBLE_WIND_FROM_SD = 45.0
+ENSEMBLE_WIND_SPEED_SIGMA = 0.35
 
 MOISTURE = {
     "very-dry": Moisture.very_dry,
