@@ -296,6 +296,8 @@ def hourly_values(
     wind_factor: float = 1.0,
     rh_offset: float = 0.0,
     grid_rotation: float = 0.0,
+    wind_from_offset: np.ndarray | None = None,
+    wind_speed_scale: np.ndarray | None = None,
 ) -> list[dict[str, float]]:
     """Engine weather arguments for each hour of ``wx``: 20-ft wind (m/s), wind direction,
     air temperature, relative humidity, cloud cover (fraction) and rain rate (mm/h).
@@ -307,6 +309,10 @@ def hourly_values(
     Weather sources give wind directions from true north; the engine reads them from grid
     north. ``grid_rotation`` (degrees, :meth:`simfire.scenario.Scenario.grid_rotation`) is
     added to each direction to turn it into the grid frame.
+
+    ``wind_from_offset`` (degrees) and ``wind_speed_scale`` (factor), one value per hour of
+    ``wx`` each, perturb the wind hour by hour: a wind-uncertainty ensemble member (PLAN
+    N25, :class:`simfire.replay.WindMember`). None leaves the wind as given.
     """
     if not (np.isfinite(wind_factor) and wind_factor >= 0):
         raise ValueError(f"wind_factor must be finite and >= 0, got {wind_factor}")
@@ -314,17 +320,35 @@ def hourly_values(
         raise ValueError(f"rh_offset must be finite, got {rh_offset}")
     if not np.isfinite(grid_rotation):
         raise ValueError(f"grid_rotation must be finite, got {grid_rotation}")
+    n = len(wx.times)
+    for name, series in (
+        ("wind_from_offset", wind_from_offset),
+        ("wind_speed_scale", wind_speed_scale),
+    ):
+        if series is not None and (len(series) != n or not np.isfinite(series).all()):
+            raise ValueError(f"{name} needs {n} finite values, one per hour")
+    if wind_speed_scale is not None and (np.asarray(wind_speed_scale) < 0).any():
+        raise ValueError("wind_speed_scale must be >= 0")
+
+    def speed(i: int) -> float:
+        v = float(wx.wind_speed_20ft[i]) * wind_factor
+        return v if wind_speed_scale is None else v * float(wind_speed_scale[i])
+
+    def wind_from(i: int) -> float:
+        d = float(wx.wind_from[i]) + grid_rotation
+        return d % 360.0 if wind_from_offset is None else (d + float(wind_from_offset[i])) % 360.0
+
     rain = wx.precipitation_rate
     return [
         {
-            "wind_speed": float(wx.wind_speed_20ft[i]) * wind_factor,
-            "wind_from": (float(wx.wind_from[i]) + grid_rotation) % 360.0,
+            "wind_speed": speed(i),
+            "wind_from": wind_from(i),
             "air_temperature": float(wx.temperature[i]),
             "relative_humidity": min(max(float(wx.relative_humidity[i]) + rh_offset, 0.0), 100.0),
             "cloud_cover": float(wx.cloud_cover[i]) / 100.0,
             "precipitation": float(rain[i]),
         }
-        for i in range(len(wx.times))
+        for i in range(n)
     ]
 
 
@@ -338,12 +362,15 @@ def apply(
     rh_offset: float = 0.0,
     grid_rotation: float = 0.0,
     downscale=None,
+    wind_from_offset: np.ndarray | None = None,
+    wind_speed_scale: np.ndarray | None = None,
 ) -> int:
     """Put ``wx`` on ``sim``'s weather schedule, with simulation time 0 at UTC ``t0``.
 
     Each hourly value holds from its hour until the next one. The last value at or before
     ``t0`` is applied immediately. Rain is :attr:`HourlyWeather.precipitation_rate`;
-    ``wind_factor``, ``rh_offset`` and ``grid_rotation`` are as in :func:`hourly_values`
+    ``wind_factor``, ``rh_offset``, ``grid_rotation``, ``wind_from_offset`` and
+    ``wind_speed_scale`` are as in :func:`hourly_values`
     (pass the scenario's :meth:`~simfire.scenario.Scenario.grid_rotation` for a
     georeferenced grid). Returns the number of scheduled changes.
 
@@ -359,7 +386,12 @@ def apply(
     n = 0
     current = None
     values = hourly_values(
-        wx, wind_factor=wind_factor, rh_offset=rh_offset, grid_rotation=grid_rotation
+        wx,
+        wind_factor=wind_factor,
+        rh_offset=rh_offset,
+        grid_rotation=grid_rotation,
+        wind_from_offset=wind_from_offset,
+        wind_speed_scale=wind_speed_scale,
     )
     for t, v in zip(wx.times, values, strict=True):
         kw = {**v, "moisture": moisture}

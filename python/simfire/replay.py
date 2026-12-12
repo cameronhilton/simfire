@@ -164,6 +164,64 @@ def ros_adjustment(ros_factor: dict[str, float] | None) -> dict[int, float] | No
     return out or None
 
 
+@dataclass(frozen=True)
+class WindMember:
+    """One member of a wind-uncertainty ensemble (PLAN N25): how its hourly wind differs from
+    the weather source's. Each hour's direction gets ``dir_sd * x`` degrees added and its
+    speed is multiplied by ``exp(speed_sigma * y)``, where ``x`` and ``y`` are standard normal
+    series of the member's own (:meth:`series`).
+
+    ``corr_hours`` None (the default): ``x`` and ``y`` are constant over the run, one draw
+    each. Otherwise each is a stationary AR(1) series over the weather hours with lag-1
+    correlation ``exp(-1 / corr_hours)``, so the error drifts on that time scale.
+
+    Draws come from ``numpy.random.SeedSequence(seed, spawn_key=(index, 0))`` for direction
+    and ``(index, 1)`` for speed, so turning one term off leaves the other's draws alone, and
+    a larger ensemble with the same seed extends a smaller one."""
+
+    #: Standard deviation of the direction offset, degrees.
+    dir_sd: float = 0.0
+    #: Standard deviation of the log of the speed factor (lognormal, median 1).
+    speed_sigma: float = 0.0
+    #: Correlation time of the perturbation, hours; None: constant over the run.
+    corr_hours: float | None = None
+    #: The ensemble's seed and this member's index in it.
+    seed: int = 0
+    index: int = 0
+
+    def __post_init__(self) -> None:
+        for name in ("dir_sd", "speed_sigma"):
+            v = getattr(self, name)
+            if not (np.isfinite(v) and v >= 0):
+                raise ValueError(f"WindMember.{name} must be finite and >= 0, got {v}")
+        c = self.corr_hours
+        if c is not None and not (np.isfinite(c) and c > 0):
+            raise ValueError(f"WindMember.corr_hours must be > 0 or None, got {c}")
+        if self.index < 0:
+            raise ValueError(f"WindMember.index must be >= 0, got {self.index}")
+
+    def _normal(self, stream: int, n: int) -> np.ndarray:
+        seq = np.random.SeedSequence(self.seed, spawn_key=(self.index, stream))
+        z = np.random.default_rng(seq).standard_normal(n)
+        if self.corr_hours is None:
+            return np.full(n, z[0])
+        rho = float(np.exp(-1.0 / self.corr_hours))
+        scale = float(np.sqrt(1.0 - rho * rho))
+        x = np.empty(n)
+        x[0] = z[0]
+        for i in range(1, n):
+            x[i] = rho * x[i - 1] + scale * z[i]
+        return x
+
+    def series(self, hours: int) -> tuple[np.ndarray, np.ndarray]:
+        """(direction offset in degrees, speed factor), one value per weather hour."""
+        if hours < 1:
+            raise ValueError("a wind series needs at least one hour")
+        offset = self.dir_sd * self._normal(0, hours)
+        factor = np.exp(self.speed_sigma * self._normal(1, hours))
+        return offset, factor
+
+
 @dataclass
 class ReplayConfig:
     #: Preset for live fuel moisture and the starting 10/100-h moisture before spin-up.
@@ -213,6 +271,10 @@ class ReplayConfig:
     #: (:func:`free_phase`), the perimeters before the observed fire was first held, so the
     #: run ends there too. Opt-in (PLAN N24); the free phase comes from the observed areas only.
     score_until: str = "end"
+    #: A wind-uncertainty ensemble member (:class:`WindMember`, PLAN N25): perturbs every
+    #: hour's wind direction and speed. None (the default): the weather as given.
+    #: :func:`simfire.ensemble.replay_ensemble` sets it per member.
+    wind_member: WindMember | None = None
 
 
 @dataclass(frozen=True)
@@ -286,6 +348,11 @@ class ReplayResult:
     held: list[bool] = field(default_factory=list)
     #: Area burning at ignition (ha): the ignition cell, or the seed perimeter's burnable cells.
     ignition_ha: float = 0.0
+    #: ``run(keep_burned=True)``: the simulated burned mask at each observation.
+    burned: list[np.ndarray] = field(repr=False, default_factory=list)
+    #: ``run(keep_burned=True)``: the cells the run started from, whatever the weather: the
+    #: ignition cell, or the whole seed perimeter (burnable or not) of a perimeter start.
+    start_cells: np.ndarray | None = field(repr=False, default=None)
 
     def phases(self) -> dict[str, Any]:
         """Scores split by phase (PLAN N24): the all-perimeter median Dice, the median Dice
@@ -581,6 +648,15 @@ def spinup_fingerprint(fire, scenario, wx, config: ReplayConfig) -> dict[str, An
     }
 
 
+def _wind_series(cfg: ReplayConfig, wx) -> dict[str, Any]:
+    """The ``wind_from_offset`` and ``wind_speed_scale`` keyword arguments of
+    :func:`simfire.data.weather.apply` for ``cfg.wind_member`` (none without one)."""
+    if cfg.wind_member is None:
+        return {}
+    offset, factor = cfg.wind_member.series(len(wx.times))
+    return {"wind_from_offset": offset, "wind_speed_scale": factor}
+
+
 def run(
     fire,
     scenario,
@@ -591,6 +667,7 @@ def run(
     keep_spinup: bool = False,
     spinup: dict[str, Any] | None = None,
     treatments: Sequence[ScheduledTreatment] = (),
+    keep_burned: bool = False,
 ) -> ReplayResult:
     """Replay ``fire`` (:class:`~simfire.data.fires.FireRecord`) on ``scenario`` under hourly
     weather ``wx`` (:class:`~simfire.data.weather.HourlyWeather`). With ``keep_spinup`` the
@@ -607,7 +684,11 @@ def run(
     ``treatments`` (e.g. documented suppression lines, :func:`simfire.data.burnmd.schedule`)
     are applied as the clock reaches each one's time; one timed before ignition is applied
     at ignition. Those after the last scored perimeter can't change a score and are not
-    applied. With none the run is exactly the untreated replay."""
+    applied. With none the run is exactly the untreated replay.
+
+    ``keep_burned`` keeps the simulated burned mask at each scored perimeter
+    (``ReplayResult.burned``, the masks its Dice came from) and the cells it started from
+    (``ReplayResult.start_cells``)."""
     from simfire.data import fires, weather
 
     cfg = config or ReplayConfig()
@@ -679,6 +760,7 @@ def run(
         rh_offset=cfg.rh_offset,
         grid_rotation=scenario.grid_rotation(),
         downscale=downscale,
+        **_wind_series(cfg, wx),
     )
     ign_min = cfg.spinup_hours * 60.0
     if spinup is None:
@@ -731,6 +813,8 @@ def run(
         if not sim.ignite(x, y):
             raise RuntimeError(f"ignition at {(x, y)} failed")
         cell = (x, y)
+        start_cells = np.zeros(masks[0].shape, bool)
+        start_cells[y, x] = True
     else:
         ignition_region = None
         ys, xs = np.nonzero(first_mask)
@@ -738,6 +822,7 @@ def run(
         if not lit:
             raise ValueError("the earliest perimeter covers no burnable cell")
         cell = (int(np.mean(xs)), int(np.mean(ys)))
+        start_cells = first_mask
     say(f"ignited at {t_ign:%Y-%m-%d %H:%M} UTC, cell {cell}")
 
     cell_ha = scenario.landscape.cell_size**2 / 1e4
@@ -751,6 +836,7 @@ def run(
         perims, held = perims[:n_free], held[:n_free]
     obs: list[Observation] = []
     observed: list[np.ndarray] = []
+    kept_burned: list[np.ndarray] = []
     pending = sorted(treatments, key=lambda t: t.time)
     applied: list[AppliedTreatment] = []
 
@@ -776,6 +862,8 @@ def run(
         s = skill(burned, mask, cell_ha)
         obs.append(Observation(p.time, hours, **s, sim_at_edge=_touches_edge(burned)))
         observed.append(mask)
+        if keep_burned:
+            kept_burned.append(burned)
         say(f"+{hours:.1f} h: observed {s['obs_ha']:,.0f} ha, sim {s['sim_ha']:,.0f} ha")
     for tr in pending:
         applied.append(
@@ -799,6 +887,8 @@ def run(
         ignition_region,
         held=held,
         ignition_ha=seed_cells * cell_ha,
+        burned=kept_burned,
+        start_cells=start_cells if keep_burned else None,
     )
 
 
@@ -1001,7 +1091,11 @@ def _web_parts(fire, scenario, wx, config, *, progress):
     rows: list[list[float]] = []
     rotation = scenario.grid_rotation()
     values = weather.hourly_values(
-        wx, wind_factor=cfg.wind_factor, rh_offset=cfg.rh_offset, grid_rotation=rotation
+        wx,
+        wind_factor=cfg.wind_factor,
+        rh_offset=cfg.rh_offset,
+        grid_rotation=rotation,
+        **_wind_series(cfg, wx),
     )
     for t, v in zip(wx.times, values, strict=True):
         row = [
