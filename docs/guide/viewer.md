@@ -9,7 +9,7 @@ scenario gallery below, and these docs are at <https://cameronhilton.github.io/s
 (the header's "Docs" link). GitHub Pages builds both from the `v3` branch
 (`.github/workflows/pages.yml`); `tools/build_site.sh` builds the same site locally into `_site/`.
 
-The viewer runs the same engine compiled to WebAssembly (~180 KB, no dependencies) in a static page.
+The viewer runs the same engine compiled to WebAssembly (about 220 KB, no dependencies) in a static page.
 To run it yourself:
 
 ```bash

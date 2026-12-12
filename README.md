@@ -74,7 +74,7 @@ the implementation:
 | Real landscapes | LANDFIRE client broken (old endpoint returns 404) | LANDFIRE Product Service v2 client, 30 m fuels, canopy and terrain for any CONUS box, cached |
 | Real fires | BurnMD historical data layer | `simfire replay`: WFIGS perimeters and Open-Meteo hourly weather, scored with Sørensen-Dice; a fixed held-out set of 10 fires that nothing is tuned on |
 | Suppression | Fire line, scratch line and wet line cells that fire does not cross | Hand lines, dozer lines and roads with real widths that hold or get breached by flame length (Wilson 1988); wet lines and retardant |
-| Viewer | pygame window | Static web page, ~200 KB WebAssembly engine: 2D and 3D, what-if compare, time scrubber, share links, GeoJSON export |
+| Viewer | pygame window | Static web page, ~220 KB WebAssembly engine: 2D and 3D, what-if compare, time scrubber, share links, GeoJSON export |
 | RL | SimHarness (Ray RLlib 2.10, Python 3.9) | Gymnasium and PettingZoo environments in-package, classical baselines, BC + DAgger + PPO training (tested on Apple GPUs via MPS), `rl-bench` with bootstrap CIs |
 | Outputs | GIF, spread graph | GeoTIFF rasters, GeoJSON perimeters, FSPro-style burn-probability ensembles |
 | Testing | pytest | One gate: cargo fmt/clippy/test, BehavePlus parity, a whole-fire drift suite, ruff, pytest, an optional headless-browser smoke test |
