@@ -71,3 +71,20 @@ The ResNet policy below is **three training runs** (seeds 0, 1 and 2) on the cur
 The pooled policy matches direct attack on all three tracks: every paired CI contains zero, and the normalized score's lower bound is 0.72 or more. It burns over more often than the planner it was cloned from on crews (8% against 2%). The runs differ: normalized scores by seed are 1.17, 1.08 and 0.90 on the trained track, 0.99, 0.96 and 0.79 with crews (seed 2 burns over in 18% of crew episodes and is the only run whose paired CI against direct attack excludes zero, −3.1 [−6.4, −0.2]), and 1.04, 1.10 and 1.12 on the larger map. The earlier single run (trained before the N7 and N8 fixes, re-scored on the current engine) scored 0.99, 1.02 and 1.00, inside the pooled CIs. The older three-layer CNN (DAgger + PPO, one run, pre-N7/N8) scored 0.76, 0.71 and 0.71.
 
 Recipe: `simfire rl-train --seed K --lr 1e-4 --entropy 0.003` (defaults otherwise: BC + 4 DAgger rounds from direct attack on 250 demo episodes, then 1M PPO steps with 16 envs and KL early stopping; `rl-bench` scores the `.best.pt` validation checkpoint). The ResNet trains at about 650 steps/s on an M4 Pro, versus 370 for the old network; a run (imitation plus PPO) on an idle machine should take roughly 45 minutes (an estimate, not timed). The three runs here shared the machine with each other and other jobs and took 49 to 70 minutes each.
+
+## Hardware and scaling
+
+All training runs so far used an Apple Silicon Mac (MPS). `--device auto` picks MPS, then
+CUDA, then CPU (`pick_device` in `python/simfire/rl/ppo.py`). CUDA should work but has not been
+run, and Windows is untested. Checkpoints load onto the CPU first, so a checkpoint from any
+device loads anywhere.
+
+`simfire rl-train` is a single-process trainer: it steps its environments one after another in
+one Python process and runs the network on one device, with no multi-GPU support. The engine
+isn't the limit (env stepping is under 10% of training time); the network passes are. The
+bindings release the GIL while the engine runs, so separate simulations can run on separate
+threads, but the trainer doesn't use that yet.
+
+Planned: a batched or multi-process vector environment, multi-GPU training through PyTorch DDP
+or a trainer library, and mixed precision. Details and the tested-platform table are in the
+[roadmap](../roadmap.md#hardware-and-scaling).
