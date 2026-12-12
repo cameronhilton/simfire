@@ -40,7 +40,13 @@ replay fixture, offline), serves it on a free local port and drives it in headle
   smallest replay's Dice equals its stored Ref exactly; `#julian`
   opens the gallery's Julian, `#post-2024` the local export of that name and
   `#gallery:post-2024` the gallery's;
-* nothing logs a console error or throws, apart from the 404s the test asks for.
+* nothing logs a console error or throws, apart from the 404s the test asks for, and no
+  request leaves the local server (no CDN, web font or analytics);
+* with --site, the assembled GitHub Pages site (tools/build_site.sh's `_site/`) served under
+  a subpath (`/simfire/`, as Pages serves it): all of the above, plus the viewer's Docs link
+  opens the docs, every same-site link on the docs home resolves, two of its guide links
+  open their pages, a nested docs page's banner leads back to the viewer, and (under
+  /simfire/) the 404 page Pages serves is styled and links to the viewer.
 
 Needs Python Playwright with Chromium. It is not a project dependency; run it with uv:
 
@@ -49,7 +55,8 @@ Needs Python Playwright with Chromium. It is not a project dependency; run it wi
     tools/check.sh --web                                              # the gate plus this
 
 Options: --no-build (use the existing web/simfire.wasm), --url URL (test a running server
-instead; it must serve the scenarios named below), --headed.
+instead; it must serve the scenarios named below), --site DIR [--base PATH] (test an assembled
+site, under /PATH/, default simfire), --timeout-scale X (slow machines), --headed.
 """
 
 from __future__ import annotations
@@ -83,6 +90,8 @@ ERA5_CREDIT = "from Copernicus ERA5 and ECMWF IFS"
 HRRR_CREDIT = "High-Resolution Rapid Refresh (HRRR"
 MISSING = "does-not-exist"
 ODD_NAME = "a b#c?d"  # never exported: only checks how the viewer builds its URLs
+# --timeout-scale: stretches the wait for a replay spin-up on slower machines (CI runners).
+TIMEOUT_SCALE = 1.0
 
 
 def export_scenarios(out: Path) -> None:
@@ -317,7 +326,7 @@ def wait_replay(page, name: str, timeout: int = 120000) -> dict:
         "n => window.simfire?.sim && simfire.replay && simfire.meta?.name === n"
         " && simfire.timeOffset > 0",
         arg=name,
-        timeout=timeout,
+        timeout=int(timeout * TIMEOUT_SCALE),
         polling=50,
     )
     return page.evaluate(
@@ -373,7 +382,62 @@ def loop_alive(page) -> bool:
     return page.evaluate("() => simfire.dirty === false")
 
 
-def run_checks(url: str, headed: bool) -> bool:
+def check_docs_site(context, url: str, check, watch, requests: list[str]) -> None:
+    """The Pages site (--site): the viewer's Docs link, doc pages and links, the way back."""
+    page = context.new_page()
+    watch(page)
+    page.on("request", lambda r: requests.append(r.url))
+    page.goto(url)
+    page.wait_for_function("window.simfire && window.simfire.sim", timeout=60000)
+    page.locator(".site-links a", has_text="Docs").click()
+    page.wait_for_load_state("load")
+    check(
+        "the viewer's Docs link opens the docs home",
+        page.url == f"{url}docs/" and page.title().startswith("SimFire v3"),
+        f"{page.url} {page.title()!r}",
+    )
+    # Every same-site link on the docs home (README's guide table, nav, credits) resolves.
+    broken = page.evaluate(
+        """async () => {
+          const links = [...new Set([...document.querySelectorAll('a[href]')]
+            .map(a => a.href.split('#')[0]).filter(h => h.startsWith(location.origin)))];
+          const bad = [];
+          for (const h of links) {
+            const r = await fetch(h);
+            if (!r.ok) bad.push(`${h} ${r.status}`);
+          }
+          return [links.length, bad];
+        }"""
+    )
+    check("docs home: every same-site link resolves", broken[0] > 10 and not broken[1], broken)
+    # Click through to two pages from the home page's guide table.
+    for href, title in (("guide/viewer/", "Browser viewer"), ("validation/", "Validation")):
+        page.goto(f"{url}docs/")
+        page.locator(f".md-content a[href='{href}']").first.click()
+        page.wait_for_load_state("load")
+        h1 = page.text_content(".md-content h1") or ""
+        check(f"docs link to {href}", page.url == f"{url}docs/{href}" and title in h1, page.url)
+    # From a nested page, the banner leads back to the viewer.
+    page.goto(f"{url}docs/guide/replay/")
+    page.locator(".md-banner a", has_text="live viewer").click()
+    page.wait_for_function("window.simfire && window.simfire.sim", timeout=60000)
+    check("docs pages link back to the viewer", page.url == url, page.url)
+    # Pages answers a missing path with the site root's 404.html: mkdocs's, whose links are
+    # absolute (mkdocs.yml site_url), so it only works under /simfire/.
+    if not url.endswith("/simfire/"):
+        print("  note  404 page not checked: its links assume the /simfire/ subpath")
+        page.close()
+        return
+    resp = page.goto(f"{url}404.html")
+    styled = page.evaluate(
+        "() => [...document.styleSheets].some(s => s.href && s.href.includes('/docs/assets/'))"
+    )
+    back = page.eval_on_selector(".md-banner a", "a => a.href")
+    check("404 page is styled and links to the viewer", resp.ok and styled and back == url, back)
+    page.close()
+
+
+def run_checks(url: str, headed: bool, docs: bool = False) -> bool:
     from playwright.sync_api import sync_playwright
 
     checks: dict[str, bool] = {}
@@ -949,6 +1013,16 @@ def run_checks(url: str, headed: bool) -> bool:
         raw = [r for r in requests if "/scenarios/a b" in r or "/scenarios/a%20b#" in r]
         check("scenario names are URL-encoded", encoded and not raw, encoded or raw)
 
+        if docs:
+            check_docs_site(context, url, check, watch, requests)
+
+        # Nothing the pages load comes from another host (no CDNs, fonts or analytics).
+        origin = "/".join(url.split("/")[:3]) + "/"
+        external = sorted(
+            {r for r in requests if r.startswith(("http:", "https:")) and not r.startswith(origin)}
+        )
+        check("no requests to other hosts", not external, external[:5])
+
         # A stale simfire.wasm (no version export, or another version) names the fix.
         # These pages fail to start by design, so their errors aren't collected.
         for label, body in (("no ABI version", WASM_NO_VERSION), ("ABI 999", WASM_VERSION_999)):
@@ -982,7 +1056,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--url", help="test this running viewer instead of a temporary copy")
     ap.add_argument("--no-build", action="store_true", help="don't rebuild web/simfire.wasm")
     ap.add_argument("--headed", action="store_true", help="show the browser")
+    ap.add_argument(
+        "--site",
+        metavar="DIR",
+        help="test an assembled Pages site (tools/build_site.sh's _site/), docs included",
+    )
+    ap.add_argument(
+        "--base",
+        default="simfire",
+        help="with --site: the subpath to serve it under, as GitHub Pages does (default: "
+        "simfire; '' for the server root)",
+    )
+    ap.add_argument(
+        "--timeout-scale",
+        type=float,
+        default=1.0,
+        help="multiply the replay spin-up wait (120 s) by this, for slow machines",
+    )
     args = ap.parse_args(argv)
+    global TIMEOUT_SCALE
+    TIMEOUT_SCALE = args.timeout_scale
 
     try:
         import playwright  # noqa: F401
@@ -996,6 +1089,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.url:
         ok = run_checks(args.url, args.headed)
+    elif args.site:
+        # The assembled Pages site (tools/build_site.sh), served under a subpath the way
+        # GitHub Pages serves a project site, plus the test scenarios.
+        site_dir = Path(args.site).resolve()
+        if not (site_dir / "simfire.wasm").exists() or not (site_dir / "docs").is_dir():
+            print(f"{site_dir} isn't an assembled site: run tools/build_site.sh", file=sys.stderr)
+            return 2
+        base = args.base.strip("/")
+        with tempfile.TemporaryDirectory(prefix="simfire-site-smoke.") as tmp:
+            site = Path(tmp) / base if base else Path(tmp) / "root"
+            shutil.copytree(site_dir, site)
+            export_scenarios(site / "scenarios")
+            httpd, url = serve(site.parent if base else site)
+            try:
+                ok = run_checks(url + (f"{base}/" if base else ""), args.headed, docs=True)
+            finally:
+                httpd.shutdown()
     else:
         if not args.no_build:
             subprocess.run([str(ROOT / "tools" / "build_web.sh")], check=True, cwd=ROOT)
