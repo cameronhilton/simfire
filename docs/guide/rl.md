@@ -3,7 +3,8 @@
 _Part of the [SimFire v3 docs](../../README.md#documentation)._
 
 `simfire.rl` has a Gymnasium environment (one resource) and a PettingZoo parallel
-environment (several resources, shared reward). They replace SimHarness. Each step, a crew
+environment (several resources, shared reward). They replace SimHarness
+([migration guide](migrating.md#part-2-from-simharness)). Each step, a crew
 or dozer moves or builds line at its production rate while the fire advances. The reward is
 the hectares saved compared with the same fire and no action, and a burnover ends the
 episode with a penalty. A resource is burned over if it walks into flames, or if the fire

@@ -18,6 +18,10 @@ WebAssembly build that runs in a browser.
 > MITRE Fireline project. Their v2 code is on the `main` branch and in git history; v3 lives on
 > the `v3` branch. This fork is not affiliated with or endorsed by MITRE. See
 > [Credits and license](#credits-and-license) and [NOTICE](NOTICE).
+>
+> Coming from v2 or SimHarness? v2 scripts can run on v3 through `simfire.compat.v2`, which
+> keeps v2's `FireSimulation` and `Config` interface. The [migration guide](docs/guide/migrating.md)
+> maps each v2 call, config key and SimHarness concept to v3.
 
 ## See it
 
@@ -165,6 +169,7 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 | [Historical replay](docs/guide/replay.md) | `simfire replay`, the Post Fire example, the held-out set of 10 fires and its untuned scores, the drift suite |
 | [Reinforcement learning](docs/guide/rl.md) | Environments, reward, baselines, PPO training, `rl-bench` results |
 | [GIS outputs and burn probability](docs/guide/outputs.md) | GeoTIFF/GeoJSON outputs and FSPro-style ensembles |
+| [Migrating from v2 and SimHarness](docs/guide/migrating.md) | The `simfire.compat.v2` compatibility layer, v2 API and config mapping, what changed and why, SimHarness → `simfire.rl` |
 | [docs/PLAN.md](docs/PLAN.md) | Design, rationale, progress, open decisions and the prioritized backlog (§10) |
 | [docs/IDEAS.md](docs/IDEAS.md) | Comparator scan and ranked improvement ideas |
 | [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) | The fire science the models implement |
