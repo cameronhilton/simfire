@@ -58,9 +58,11 @@ Third-party material
 * Active fire detections in tests/data/firms_apple_acres_2025/, and those the
   optional FIRMS client downloads: NASA's Fire Information for Resource
   Management System (FIRMS, https://firms.modaps.eosdis.nasa.gov/), part of
-  NASA's LANCE and ESDIS; VIIRS 375 m active fire product (Suomi NPP,
-  NOAA-20, NOAA-21). NASA data, openly shared without restriction.
-  (Wording to confirm against the FIRMS citation page, with the product
-  DOIs, before publishing.)
+  NASA's Earth Science Data and Information System (ESDIS). Products: the
+  VIIRS 375 m active fire standard-processing sources VIIRS_SNPP_SP,
+  VIIRS_NOAA20_SP and VIIRS_NOAA21_SP (Suomi NPP, NOAA-20, NOAA-21); the
+  client can also request the matching near-real-time (_NRT) sources.
+  Algorithm: Schroeder et al. (2014), Remote Sensing of Environment 143.
+  NASA data, openly shared without restriction.
 
 ACKNOWLEDGMENTS.md lists the scientific work the models implement.

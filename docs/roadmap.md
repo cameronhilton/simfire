@@ -173,9 +173,8 @@ Plan:
 
 ## Housekeeping
 
-- **NASA FIRMS credit:** `NOTICE` and `ACKNOWLEDGMENTS.md` carry a "to confirm" marker on the
-  FIRMS acknowledgment wording and the product DOIs. Confirm them against NASA's FIRMS citation
-  guidance (Earthdata blocks automated fetches) before a release.
+- **NASA FIRMS credit:** add the FIRMS product DOIs from NASA's citation page to `NOTICE` and
+  `ACKNOWLEDGMENTS.md`.
 - **Study tooling follow-ups (minor):** the `simfire refit` spin-up fingerprint leaves out canopy
   cover and the weather values (it checks model, span and count only); the `refit` and
   `ensemble-fit` run keys leave out the cached input data (LANDFIRE, weather, perimeters), so
