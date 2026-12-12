@@ -6,7 +6,7 @@ SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0), writ
 
 | Path | What lives there |
 |---|---|
-| `crates/simfire-core/` | Rust engine: fuels, Rothermel/Albini surface fire, landscape, minimum-travel-time spread, procedural terrain |
+| `crates/simfire-core/` | Rust engine: fuels, Rothermel/Albini surface fire, crown fire, ember spotting, dead fuel moisture, terrain wind (WindNinja port), landscape, minimum-travel-time spread, procedural terrain |
 | `crates/simfire-py/` | PyO3 bindings, built as `simfire._core` |
 | `crates/simfire-wasm/` | C-ABI WebAssembly build of the engine for the browser viewer |
 | `web/` | static browser viewer. `tools/build_web.sh` builds `web/simfire.wasm` (untracked build output); serve with `python3 -m http.server -d web 8765`. `web/gallery/` holds the checked-in scenario gallery (gzip bundles, ~4 MB budget) |
@@ -20,9 +20,15 @@ SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0), writ
 
 ## Setup
 ```bash
+git checkout v3               # a fresh clone lands on main, which is v2
 uv sync --all-extras          # creates .venv and builds the Rust extension into it via maturin
 tools/check.sh                # the gate; see below
 ```
+- `--all-extras` includes the `train` extra, which pulls in PyTorch (large). To work without it:
+  `uv sync --extra all` (data, viz, rl and compat), then `tools/check.sh --fast` and
+  `uv run --no-sync pytest -m "not network" --ignore=tests/test_ppo.py`. Only `tests/test_ppo.py`
+  needs torch; without it, it fails at collection, loudly. The full gate always runs
+  `uv sync --all-extras` itself, so it installs torch.
 - Rust tooling may not be on `PATH` (e.g. Homebrew's rustup installs its proxies outside it). `tools/check.sh` looks in the usual rustup locations on its own.
 - Clippy or check on `simfire-py` outside maturin needs `PYO3_PYTHON=.venv/bin/python`. The gate sets it.
 - After editing engine code the viewer uses, rerun `tools/build_web.sh` before judging anything in the browser. The page loads whatever `web/simfire.wasm` was last built.
@@ -45,7 +51,7 @@ tools/check.sh --web    # opt-in: also build the viewer and run tools/web_smoke.
 
 ## Engineering rules
 1. **Physics changes need evidence.** Any change to fire behavior (`surface.rs`, `fuel.rs`, spread math in `engine.rs`) keeps `crates/simfire-core/tests/behave_parity.rs` passing against its `behave_reference.csv`. If a change is meant to move results, explain why in the commit and add a test that pins the new behavior. The drift suite (`tests/test_drift.py`) pins whole-fire results, from the engine through the replay pipeline. If a change is meant to move them, regenerate with `uv run python tests/drift_suite.py --update`, and say in the commit what moved and why. Never regenerate just to get green.
-2. **Generated files are generated.** `crates/simfire-core/src/fuel_table.rs` comes from `tools/gen_fuel_table.py`, `behave_reference.csv` comes from `tools/behave_oracle/`, `tests/data/drift_reference.json` comes from `tests/drift_suite.py --update`, `crates/simfire-core/tests/data/dry_weather_pin.bin` comes from `SIMFIRE_UPDATE_DRY_PIN=1 cargo test --release -p simfire-core --test moisture dry_weather` (that run rewrites the file and then fails on purpose; rerun without the variable. Same "say what moved" rule as the drift suite), and `web/gallery/` comes from `tools/build_gallery.py` (manifest: `GALLERY` in `python/simfire/gallery.py`). Change the generator and regenerate. Never hand-edit the output.
+2. **Generated files are generated.** `crates/simfire-core/src/fuel_table.rs` comes from `tools/gen_fuel_table.py`; `behave_reference.csv`, `crown_reference.csv`, `spot_reference.csv` and `spot_terrain_reference.csv` (in `crates/simfire-core/tests/data/`) come from `tools/behave_oracle/` (see its README); `crates/simfire-core/tests/data/windninja/*.txt` come from `tools/windninja_oracle/` (Docker build plus `make_cases.py`); the replay fixtures `tests/data/replay_post_2024/` and `tests/data/replay_apple_acres_2025/` come from `tests/drift_suite.py --make-fixtures` and `--make-fit-fixture`; the README media in `docs/media/` come from `tools/readme_media.py`; `tests/data/drift_reference.json` comes from `tests/drift_suite.py --update`, `crates/simfire-core/tests/data/dry_weather_pin.bin` comes from `SIMFIRE_UPDATE_DRY_PIN=1 cargo test --release -p simfire-core --test moisture dry_weather` (that run rewrites the file and then fails on purpose; rerun without the variable. Same "say what moved" rule as the drift suite), and `web/gallery/` comes from `tools/build_gallery.py` (manifest: `GALLERY` in `python/simfire/gallery.py`). Change the generator and regenerate. Never hand-edit the output.
 3. **Units:** the engine uses SI (meters, minutes, m/s wind) at its boundaries. Imperial units appear only inside the Rothermel math, with named conversion constants. Python callers convert with `simfire.units` (`mph()`, `kmh()`).
 4. **Determinism:** a run is reproducible from (scenario, seed, actions). Don't add unseeded randomness, wall-clock time or iteration-order dependence (e.g. `HashMap` iteration) to the engine.
 5. **Network stays out of the default suite.** Tests that hit external services carry `@pytest.mark.network`; `tests/conftest.py` blocks connections to other hosts in every unmarked test. Real-data runs use cached scenario bundles.
