@@ -313,7 +313,7 @@ in [validation.md](validation.md); open items are in [roadmap.md](roadmap.md).
 | N4e | `is_extinguished` respects scheduled weather and expiries | `engine.rs` |
 | N4f | Nelson dead fuel moisture, clean-room | [roadmap](roadmap.md) |
 | N5 | RL generalization | [roadmap](roadmap.md) |
-| N6 | Long jobs in their own worktree; CI calls the same checks as the gate | [AGENTS.md](../AGENTS.md) |
+| N6 | Long jobs in their own worktree. CI (`.github/workflows/ci.yml`, ubuntu and macOS) runs fmt, clippy on core and wasm, the Rust tests, ruff, the pytest suite and the wasm build; the local gate adds clippy on the bindings and the opt-in web smoke test | [AGENTS.md](../AGENTS.md) |
 | N7 | RL burnover check covers the whole path and fast fronts (review R1) | [RL guide](guide/rl.md) |
 | N8 | Spread after changing conditions; longer stencil moves across one-cell barriers (review E1, E2) | [validation.md](validation.md#spread-after-changing-conditions-n8) |
 | N9 | Input validation and binding drift (review E3–E5, B4, B5, B7–B9) | `crates/simfire-core/tests/validation.rs` |

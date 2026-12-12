@@ -99,7 +99,7 @@ at the fire, ignition placement and the missing suppression.
 |---|---|
 | macOS, Apple Silicon | Development platform: the full gate, the viewer and all training runs |
 | Linux x86_64 and Linux arm64 | Rust tests run in Docker (glibc 2.41); results match macOS to `libm` rounding ([validation.md](validation.md#cross-platform-results)) |
-| CI | GitHub Actions on `ubuntu-latest` and `macos-latest` (Rust, wasm build, Python 3.11 and 3.13) |
+| CI | GitHub Actions on `ubuntu-latest` and `macos-latest`: fmt, clippy on core and wasm, the Rust tests, ruff, the pytest suite (Python 3.11 and 3.13) and the wasm build. The local gate adds clippy on the bindings and the opt-in web smoke test |
 | Windows | Untested |
 | CUDA training | Untested. `pick_device` (`python/simfire/rl/ppo.py`) prefers MPS, then CUDA, then CPU, so CUDA should be picked up, but no run has used it |
 | Multi-GPU | Not supported |
