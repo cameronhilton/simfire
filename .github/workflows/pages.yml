@@ -8,6 +8,9 @@ on:
     branches: [v3]
     paths:
       - "web/**"
+      - "assets/**"
+      - "python/**"
+      - "tests/data/**"
       - "docs/**"
       - "crates/**"
       - "Cargo.lock"
@@ -51,7 +54,7 @@ jobs:
       # The smoke test exports test scenarios with the Python package, so it needs the
       # extension built, and Playwright's Chromium.
       - name: Install the package
-        run: uv sync --all-extras
+        run: uv sync --extra all
       - name: Install Chromium
         run: uv run --no-sync --with playwright playwright install --with-deps --only-shell chromium
       - name: Smoke test the site under /simfire/ (viewer, docs links, no third-party requests)
@@ -62,6 +65,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/v3'
     runs-on: ubuntu-latest
     permissions:
       pages: write
