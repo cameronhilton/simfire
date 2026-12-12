@@ -1,8 +1,11 @@
 # SimFire v3
 
-Fast, validated wildfire spread simulation on real landscapes, built for interactive
-exploration and reinforcement learning. The core is a Rust engine with Python bindings and a
-WebAssembly build that runs in a browser.
+Fast wildfire spread simulation on real landscapes, built for interactive exploration and
+reinforcement-learning research. The core is a Rust engine with Python bindings and a
+WebAssembly build that runs in a browser. Its fire-behavior equations match BehavePlus case by
+case. How closely whole simulated fires match real ones is measured and reported, shortfalls
+included, in [docs/validation.md](docs/validation.md). It is a research tool, not an
+operational forecasting system.
 
 <p align="center">
   <img src="assets/julian_santa_ana.jpg" width="560"
@@ -16,7 +19,8 @@ WebAssembly build that runs in a browser.
 > created at The MITRE Corporation by Michael Doyle, Michael Threet, Marissa Dotter, Chris Kempis,
 > Alex Tapley, Tim Welsh, Dhanuj Gandikota, Lauren Schambach and Aidan Fennelly as part of the
 > MITRE Fireline project. Their v2 code is on the `main` branch and in git history; v3 lives on
-> the `v3` branch. This fork is not affiliated with or endorsed by MITRE. See
+> the `v3` branch. SimFire v3 was written by [Cameron Hilton](https://github.com/cameronhilton).
+> This fork is not affiliated with or endorsed by MITRE. See
 > [Credits and license](#credits-and-license) and [NOTICE](NOTICE).
 >
 > Coming from v2 or SimHarness? v2 scripts can run on v3 through `simfire.compat.v2`, which
@@ -67,18 +71,23 @@ the implementation:
 | Real fires | BurnMD historical data layer | `simfire replay`: WFIGS perimeters and Open-Meteo hourly weather, scored with Sørensen-Dice; a fixed held-out set of 10 fires that nothing is tuned on |
 | Suppression | Fire line, scratch line and wet line cells that fire does not cross | Hand lines, dozer lines and roads with real widths that hold or get breached by flame length (Wilson 1988); wet lines and retardant |
 | Viewer | pygame window | Static web page, ~200 KB WebAssembly engine: 2D and 3D, what-if compare, time scrubber, share links, GeoJSON export |
-| RL | SimHarness (Ray RLlib 2.10, Python 3.9) | Gymnasium and PettingZoo environments in-package, classical baselines, BC + DAgger + PPO training on Apple GPUs, `rl-bench` with bootstrap CIs |
+| RL | SimHarness (Ray RLlib 2.10, Python 3.9) | Gymnasium and PettingZoo environments in-package, classical baselines, BC + DAgger + PPO training (tested on Apple GPUs via MPS), `rl-bench` with bootstrap CIs |
 | Outputs | GIF, spread graph | GeoTIFF rasters, GeoJSON perimeters, FSPro-style burn-probability ensembles |
 | Testing | pytest | One gate: cargo fmt/clippy/test, BehavePlus parity, a whole-fire drift suite, ruff, pytest, an optional headless-browser smoke test |
 
 ## Features
 
-- **Physics validated against BehavePlus.** Rothermel (1972) surface fire with Albini (1976)
+- **Fire behavior that matches BehavePlus.** Rothermel (1972) surface fire with Albini (1976)
   multi-size-class weighting, dynamic herbaceous curing, wind adjustment factors and elliptical
   fire shape, ported from the USFS [`behave`](https://github.com/firelab/behave) engine. It
-  matches it on 31,800 test cases (every standard fuel model × moisture × wind × slope ×
-  direction × canopy combination, with Rothermel's wind limit off and on). All 13 Anderson and
-  40 Scott & Burgan fuel models are included.
+  matches behave on 31,800 surface-fire test cases (every standard fuel model × moisture ×
+  wind × slope × direction × canopy combination, with Rothermel's wind limit off and on), and
+  on its crown fire and spotting models too. All 13 Anderson and 40 Scott & Burgan fuel models
+  are included. That checks the equations, not whole fires: on ten held-out historical fires,
+  untuned and without suppression, the median per-fire Sørensen-Dice is 0.48 (0.14–0.73), and
+  simulated fires often run too far, too early or the wrong way. Calibration, a second weather
+  source and terrain wind have not improved that so far
+  ([validation](docs/validation.md)).
 - **Event-driven minimum-travel-time spread.** Each cell records the fire's arrival time,
   processed in time order on a multi-ring neighbor stencil
   ([engine.rs](crates/simfire-core/src/engine.rs)), so there are no octagon artifacts and step
@@ -217,12 +226,14 @@ the gate, engineering rules, generated files, git and approvals). `CLAUDE.md` po
 
 ## Roadmap
 
-Next up: RL that generalizes across tracks and beats its direct-attack teacher (pooled PPO
-now only matches it), calibration on a separate set of fires (the held-out set stays
-untouched), VIIRS arrival times and HRRR weather for replay.
+Next up: a containment model and more fit fires for historical replay, better wind input at
+the fire, and RL that generalizes across tracks and beats its direct-attack teacher (pooled PPO
+now only matches it). Windows, CUDA and multi-GPU training are untested.
 See [docs/roadmap.md](docs/roadmap.md).
 
 ## Credits and license
+
+SimFire v3 was written by [Cameron Hilton](https://github.com/cameronhilton).
 
 Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). SimFire was originally developed by
 The MITRE Corporation as part of the [MITRE Fireline](https://github.com/mitrefireline) project
