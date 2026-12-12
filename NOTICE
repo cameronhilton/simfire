@@ -51,6 +51,9 @@ Third-party material
   ERA5 and ECMWF IFS data, and (tests/data/open_meteo_hrrr_*.json, and
   replays run with the optional HRRR weather model) from NOAA NCEP's
   High-Resolution Rapid Refresh (HRRR), a U.S. Government work.
+  The ERA5-derived weather in tests/data/ and web/gallery/ contains modified
+  Copernicus Climate Change Service information 2026. Open-Meteo's free API
+  is for non-commercial use.
 * Fuels, canopy and terrain: LANDFIRE (U.S. Department of the Interior,
   Geological Survey, and U.S. Department of Agriculture), public domain.
 * Fire perimeters: National Interagency Fire Center (NIFC) Wildland Fire

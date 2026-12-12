@@ -256,4 +256,6 @@ them (Rothermel, Albini, Anderson, Scott and Burgan, Van Wagner, Finney and othe
 Data: fuels and terrain from [LANDFIRE](https://landfire.gov/) (U.S. Department of the Interior and
 USDA Forest Service); fire perimeters from the National Interagency Fire Center (NIFC) WFIGS;
 historical weather by [Open-Meteo.com](https://open-meteo.com/)
-([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), from Copernicus ERA5 and ECMWF IFS.
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); its free API is for non-commercial
+use), from Copernicus ERA5 and ECMWF IFS; contains modified Copernicus Climate Change Service
+information 2026.

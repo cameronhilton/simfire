@@ -140,7 +140,9 @@ The source files cite the exact equations they implement. The main works are:
   with Machine Learning workshop at ICLR 2023.
 - **Historical weather:** [Weather data by Open-Meteo.com](https://open-meteo.com/), licensed
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), built on Copernicus ERA5 and
-  ECMWF IFS (the archive API, the default). The optional HRRR weather model
+  ECMWF IFS (the archive API, the default). The ERA5-derived weather in `tests/data/` and
+  `web/gallery/` contains modified Copernicus Climate Change Service information 2026.
+  Open-Meteo's free API is for non-commercial use. The optional HRRR weather model
   (`--weather-model hrrr`) is NOAA NCEP's High-Resolution Rapid Refresh (3 km), a U.S.
   Government work ([NOAA disclaimer](https://www.weather.gov/disclaimer)), served through
   Open-Meteo's Historical Forecast API under the same CC BY 4.0 terms.

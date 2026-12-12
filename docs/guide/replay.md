@@ -13,7 +13,8 @@ It fetches (and caches) the incident's perimeters from NIFC's public WFIGS servi
 fuels from the newest version that predates the fire (LF2023 for a 2024 fire, so the burn scar
 isn't already in the fuel map), and hourly ERA5-based weather at the point of origin from the
 Open-Meteo archive (10 m wind reduced to 20 ft by ÷1.15; `--weather-model hrrr` uses NOAA's
-HRRR instead, see [below](#weather-source-era5-or-hrrr)). Dead fuel moisture is spun up
+HRRR instead, see [below](#weather-source-era5-or-hrrr)). Open-Meteo's free API is for
+non-commercial use (CC BY 4.0, "Weather data by Open-Meteo.com"). Dead fuel moisture is spun up
 from 10 days of that weather before ignition. The fire is lit at the reported origin at
 discovery, or with `--start perimeter` from the earliest perimeter. At each
 perimeter time it reports Sørensen-Dice and Jaccard overlap of burned area and both areas.

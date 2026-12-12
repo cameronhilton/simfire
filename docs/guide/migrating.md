@@ -261,7 +261,7 @@ connections, and downloads are cached under `~/.cache/simfire` (or `$SIMFIRE_CAC
 |---|---|---|
 | [LANDFIRE](https://landfire.gov/) Product Service (LFPS) v2 job API | Fuels (FBFM40), canopy, elevation (`simfire fetch`, `Scenario.from_landfire`, compat `operational`) | No key, but each request needs an email address: `SIMFIRE_LANDFIRE_EMAIL` or `landfire_email` in `~/.config/simfire/config.toml`. v2's client scraped a page that no longer exists. U.S. Government data, public domain |
 | NIFC WFIGS perimeters | Historical replay | Public ArcGIS REST service, no key |
-| [Open-Meteo](https://open-meteo.com/) | Hourly historical weather (ERA5; optional HRRR) | No key. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): credit "Weather data by Open-Meteo.com" when you publish results |
+| [Open-Meteo](https://open-meteo.com/) | Hourly historical weather (ERA5; optional HRRR) | No key. The free API is for non-commercial use. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): credit "Weather data by Open-Meteo.com" when you publish results |
 | [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/) | Optional satellite fire detections for diagnosis | Optional free MAP_KEY: `SIMFIRE_FIRMS_KEY` or `firms_map_key` in `config.toml` |
 | BurnMD (MITRE) | Optional: fires with mapped suppression lines | A local copy you download; the reader never fetches it |
 
