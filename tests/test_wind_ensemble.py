@@ -211,3 +211,44 @@ def test_ensemble_counts_must_be_positive(capsys):
     with pytest.raises(SystemExit) as e:
         cli.main(["replay", "--ensemble", "0"])
     assert e.value.code == 2
+
+
+def test_set_ensemble_uses_the_seed_and_writes_pngs(tmp_path, monkeypatch):
+    # `replay --set ... --ensemble N --seed S --png DIR` with every data source stubbed: this
+    # checks only what the CLI hands the ensemble, and that it writes one PNG per fire.
+    from types import SimpleNamespace
+
+    from simfire import viz
+    from simfire.data import fires, landfire
+
+    land = SimpleNamespace(shape=(4, 5))
+    monkeypatch.setattr(fires, "fetch", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(landfire, "prefire_layers", lambda year: ())
+    monkeypatch.setattr(
+        cli.Scenario, "from_landfire", lambda *a, **k: SimpleNamespace(landscape=land)
+    )
+    monkeypatch.setattr(replay, "fetch_weather", lambda fire, cfg: None)
+    seen = {}
+    score = dict.fromkeys(
+        ("brier_skill", "auc", "auc_det", "dice_p50_median", "dice_det_median", "brier"), 0.5
+    )
+    score.update(perimeters=1, brier_det=0.5)
+
+    def fake_ensemble(fire, scn, wx, config, *, n, spread):
+        seen.update(seed=config.seed, n=n, spread=spread)
+        return SimpleNamespace(
+            n=n,
+            deterministic="det",
+            table=lambda: "table",
+            scores=lambda phase="free": score,
+            summary=lambda: {},
+        )
+
+    monkeypatch.setattr(ensemble, "replay_ensemble", fake_ensemble)
+    monkeypatch.setattr(replay, "overlay", lambda res, scale=1: res)
+    written = []
+    monkeypatch.setattr(viz, "save_png", lambda img, path, **k: written.append((img, path)))
+    argv = ["replay", "--set", "fit", "--only", "kartar-2026", "--ensemble", "3", "--seed", "7"]
+    assert cli.main([*argv, "--png", str(tmp_path)]) == 0
+    assert seen == {"seed": 7, "n": 3, "spread": ensemble.WindSpread(45.0, 0.35)}
+    assert written == [("det", tmp_path / "kartar-2026.png")]

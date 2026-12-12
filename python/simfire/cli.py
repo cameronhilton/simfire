@@ -454,12 +454,20 @@ def _replay_set(args: argparse.Namespace) -> int:
         t0 = time.perf_counter()
         if args.ensemble:
             ens = ensemble.replay_ensemble(
-                fire, scn, wx, cfg, n=args.ensemble, spread=_wind_spread(args)
+                fire,
+                scn,
+                wx,
+                dataclasses.replace(cfg, seed=args.seed),
+                n=args.ensemble,
+                spread=_wind_spread(args),
             )
             print(f"\n{f.key}: {w}x{h} cells, {ens.n} members ({time.perf_counter() - t0:.0f} s)")
             print(ens.table())
             ens_rows.append((f, ens.scores("free"), ens.scores("all")))
             runs[f.key] = ens.summary()
+            if png_dir:
+                png = png_dir / f"{f.key}.png"
+                viz.save_png(replay.overlay(ens.deterministic, scale=args.scale), png)
             continue
         results = [
             replay.run(fire, scn, wx, dataclasses.replace(cfg, seed=args.seed + k))
