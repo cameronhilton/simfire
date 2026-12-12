@@ -210,6 +210,31 @@ def code_version() -> str:
     return _CODE_VERSION
 
 
+def git_state() -> dict[str, Any] | None:
+    """The git commit the running ``simfire`` sources come from and whether tracked files
+    differ from it (``{"sha": ..., "dirty": bool}``), for a report to record next to
+    :func:`code_version`. The code version can't be rebuilt from a commit alone (the compiled
+    engine isn't byte-reproducible), so this is the link back to git. None outside a git
+    checkout (e.g. an installed wheel) or without git."""
+    import subprocess
+
+    import simfire
+
+    root = Path(simfire.__file__).resolve().parent
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    try:
+        sha = git("rev-parse", "HEAD")
+        dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return {"sha": sha, "dirty": dirty}
+
+
 def run_settings(set_name: str, fire: str, weather: str, knobs: dict[str, float], seed: int):
     """Everything a free-phase run depends on, as stored with it and hashed into its cache
     key: the code version, the fire-set entry, and the whole :class:`ReplayConfig`."""
@@ -781,7 +806,11 @@ def run(args) -> int:
         if "fit" in stages:
             runner = Runner(args.fit, args.seeds, pool, out / "runs")
             rep["fit"] = fit_stage(runner, fit_keys, args.passes)
-            rep["stages"]["fit"] = {"code": code_version(), "new_replays": runner.ran}
+            rep["stages"]["fit"] = {
+                "code": code_version(),
+                "git": git_state(),
+                "new_replays": runner.ran,
+            }
             _say(f"fit stage: {runner.ran} new replays")
             _write_atomic(path, json.dumps(rep, indent=1))
     if "fit" not in rep and any(s in stages for s in ("diagnose", "holdout")):
@@ -804,7 +833,7 @@ def run(args) -> int:
             firms=not args.no_firms,
             keys=fit_keys,
         )
-        rep["stages"]["diagnose"] = {"code": code_version()}
+        rep["stages"]["diagnose"] = {"code": code_version(), "git": git_state()}
         _write_atomic(path, json.dumps(rep, indent=1))
     if "holdout" in stages:
         settings = {"era5 untuned": ("era5", START), f"{sel} fitted": (weather, knobs)}
@@ -815,7 +844,7 @@ def run(args) -> int:
             workers=args.workers,
             firms=not args.no_firms,
         )
-        rep["stages"]["holdout"] = {"code": code_version()}
+        rep["stages"]["holdout"] = {"code": code_version(), "git": git_state()}
         _write_atomic(path, json.dumps(rep, indent=1))
     md = report(rep)
     _write_atomic(out / "report.md", md + "\n")

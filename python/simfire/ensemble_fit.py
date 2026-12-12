@@ -587,7 +587,7 @@ def _write_atomic(path: Path, text: str) -> None:
 def run(args) -> int:
     from simfire.data import fire_set
     from simfire.ensemble import WindSpread
-    from simfire.refit import code_version
+    from simfire.refit import code_version, git_state
 
     if min(args.members, args.workers) < 1:
         raise SystemExit("--members and --workers must be >= 1")
@@ -622,6 +622,7 @@ def run(args) -> int:
         )
     rep["procedure"] = procedure
     rep.setdefault("code", {})
+    rep.setdefault("git", {})
     os.environ.setdefault("RAYON_NUM_THREADS", "1")
     t0 = time.perf_counter()
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
@@ -629,6 +630,7 @@ def run(args) -> int:
         if "fit" in stages:
             rep["fit"] = fit_stage(fit_runs, fit_keys, args.members)
             rep["code"]["fit"] = code_version()
+            rep["git"]["fit"] = git_state()
             _write_atomic(path, json.dumps(rep, indent=1))
         if "fit" not in rep:
             raise SystemExit("run --stage fit first: the later stages use its chosen setting")
@@ -637,6 +639,7 @@ def run(args) -> int:
         if "size" in stages:
             rep["size"] = size_stage(fit_runs, args.size_fire, weather, spread, args.members)
             rep["code"]["size"] = code_version()
+            rep["git"]["size"] = git_state()
             _write_atomic(path, json.dumps(rep, indent=1))
         if "corr" in stages:
             rep["corr"] = {}
@@ -646,12 +649,14 @@ def run(args) -> int:
                 rep["corr"][f"{rep['fit']['chosen']}, AR(1) {c:g} h"] = r
             rep["corr"][f"{rep['fit']['chosen']}, constant"] = ch
             rep["code"]["corr"] = code_version()
+            rep["git"]["corr"] = git_state()
             _write_atomic(path, json.dumps(rep, indent=1))
         if "holdout" in stages:
             keys = [f.key for f in fire_set.get(args.holdout) if f.scored]
             hold_runs = Runs(args.holdout, pool, out / "runs")
             rep["holdout"] = ensemble_stage(hold_runs, keys, weather, spread, args.members)
             rep["code"]["holdout"] = code_version()
+            rep["git"]["holdout"] = git_state()
             _write_atomic(path, json.dumps(rep, indent=1))
     md = report(rep)
     _write_atomic(out / "report.md", md + "\n")

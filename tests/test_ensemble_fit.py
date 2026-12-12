@@ -5,6 +5,7 @@ import dataclasses
 import pytest
 from simfire import ensemble_fit as ef
 from simfire.ensemble import WindSpread
+from simfire.refit import git_state
 
 
 def test_cache_key_changes_with_every_setting(tmp_path):
@@ -69,6 +70,11 @@ def test_spreads_are_in_tie_break_order():
     s = ef.spreads()
     assert s[0] == (0.0, 0.0) and s == sorted(s)
     assert len(s) == len(ef.DIR_SDS) * len(ef.SPEED_SIGMAS)
+
+
+def test_git_state_names_a_commit_or_nothing():
+    g = git_state()
+    assert g is None or (len(g["sha"]) == 40 and isinstance(g["dirty"], bool))
 
 
 def test_fire_score_on_a_tiny_case():
