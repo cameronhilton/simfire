@@ -326,10 +326,13 @@ pub struct SimConfig {
     pub moisture_step: f64,
     /// Multiplier on the surface head fire rate of spread, indexed by fuel model number
     /// (FARSITE's rate-of-spread adjustment factors): applied after the Rothermel model, to
-    /// the spread rate it gives, like a wet line's factor, so fireline intensity and flame
-    /// length follow the adjusted rate. Crown fire rates are not scaled. Each value must be
-    /// finite and > 0; 1.0 everywhere (the default) is the plain model. A calibration knob
-    /// (`simfire.calibrate`), not a physical parameter.
+    /// the spread rate it gives, like a wet line's factor. Everything downstream of the
+    /// surface rate uses the adjusted one: fireline intensity and flame length (so barrier
+    /// breaching and ember spotting), whether a cell torches (against the unadjusted
+    /// initiation rate), the crown fraction burned and the torching rate. Only the active
+    /// crown fire rate and the crown thresholds themselves are not scaled. Each value must
+    /// be finite and > 0; 1.0 everywhere (the default) is the plain model. A calibration
+    /// knob (`simfire.refit`), not a physical parameter.
     pub ros_adjustment: [f64; 256],
 }
 

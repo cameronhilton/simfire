@@ -110,8 +110,9 @@ class Simulation:
         torching_species: str = "ponderosa_pine",  # behave species, snake_case
         torching_dbh: float = 0.3,  # m
         torching_trees: int = 5,
-        # Multiplier on the surface spread rate by fuel model number (finite, > 0); fuel
-        # models not listed keep 1.0, the plain model. A calibration knob (PLAN N27).
+        # Multiplier on the surface spread rate by fuel model number (finite, > 0; a number
+        # not in the fuel table is refused); fuel models not listed keep 1.0, the plain
+        # model. A calibration knob (simfire.refit, PLAN N27).
         ros_adjustment: dict[int, float] | None = None,
     ) -> None: ...
     def ignite(self, x: int, y: int) -> bool: ...

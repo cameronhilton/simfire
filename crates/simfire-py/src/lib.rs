@@ -536,7 +536,13 @@ impl PySimulation {
             ))
         })?;
         let mut adjustment = [1.0; 256];
+        let fuels = simfire_core::FuelCatalog::standard();
         for (fuel, f) in ros_adjustment.unwrap_or_default() {
+            if fuels.get(fuel).is_none() {
+                return Err(PyValueError::new_err(format!(
+                    "ros_adjustment: {fuel} is not a fuel model number in the fuel table"
+                )));
+            }
             if !(f.is_finite() && f > 0.0) {
                 return Err(PyValueError::new_err(format!(
                     "ros_adjustment[{fuel}] must be finite and > 0, got {f}"
