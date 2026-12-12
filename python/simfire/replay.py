@@ -557,6 +557,30 @@ def terrain_wind(scenario, mesh_resolution: float):
     return dw
 
 
+def spinup_fingerprint(fire, scenario, wx, config: ReplayConfig) -> dict[str, Any]:
+    """What a fuel spin-up depends on, for :func:`run` to check a resumed one: the fire
+    (IRWIN ID, discovery, first perimeter time), the landscape (shape, cell size, bounds and
+    a hash of its fuel and elevation), the weather (model, first and last hour, hours) and
+    the config fields that reach the moisture model before ignition."""
+    import hashlib
+
+    land = scenario.landscape
+    h = hashlib.sha256()
+    for layer in (land.fuel, land.elevation):
+        h.update(np.ascontiguousarray(layer).tobytes())
+    return {
+        "fire": fire.irwin_id,
+        "discovery": fire.discovery.isoformat(),
+        "first_perimeter": fire.perimeters[0].time.isoformat() if fire.perimeters else None,
+        "landscape": [*land.shape, float(land.cell_size), *scenario.bounds_lonlat(), h.hexdigest()],
+        "weather": [wx.model, wx.times[0].isoformat(), wx.times[-1].isoformat(), len(wx.times)],
+        "moisture": config.moisture,
+        "spinup_hours": float(config.spinup_hours),
+        "start": config.start,
+        "rh_offset": float(config.rh_offset),
+    }
+
+
 def run(
     fire,
     scenario,
@@ -575,9 +599,10 @@ def run(
     ``spinup`` skips the fuel conditioning: the simulation jumps to ignition with that
     moisture state (``Simulation.resume_moisture``), which gives exactly the run that
     conditioning would have. It must be the ``spinup`` of a run of the same fire, scenario
-    and weather with the same ``moisture``, ``spinup_hours``, ``start`` and ``rh_offset``.
-    The other knobs (wind, spread, embers, seed) don't reach the moisture model before
-    ignition, so they may differ. Only the ignition time is checked.
+    and weather with the same ``moisture``, ``spinup_hours``, ``start`` and ``rh_offset``:
+    a kept spin-up carries a ``fingerprint`` of those (:func:`spinup_fingerprint`), and a
+    mismatch is refused. The other knobs (wind, spread, embers, seed, ignition rule) don't
+    reach the moisture model before ignition, so they may differ.
 
     ``treatments`` (e.g. documented suppression lines, :func:`simfire.data.burnmd.schedule`)
     are applied as the clock reaches each one's time; one timed before ignition is applied
@@ -660,12 +685,28 @@ def run(
         say(f"conditioning fuels for {cfg.spinup_hours:g} h of weather before ignition")
         sim.advance(ign_min)
     else:
-        if spinup["time"] != ign_min:
+        state = dict(spinup)
+        stored = state.pop("fingerprint", None)
+        mine = spinup_fingerprint(fire, scenario, wx, cfg)
+        if stored != mine:
+            if stored is None:
+                why = "it has no fingerprint (keep_spinup adds one)"
+            else:
+                why = f"differs in {sorted(k for k in mine if stored.get(k) != mine[k])}"
             raise ValueError(
-                f"spinup is at minute {spinup['time']:g}, but this run ignites at {ign_min:g}"
+                f"spinup comes from a different fire, landscape, weather or moisture setup: {why}"
             )
-        sim.resume_moisture(**spinup)
-    spinup = sim.moisture_state() if keep_spinup else None
+        if state["time"] != ign_min:
+            raise ValueError(
+                f"spinup is at minute {state['time']:g}, but this run ignites at {ign_min:g}"
+            )
+        sim.resume_moisture(**state)
+    spinup = None
+    if keep_spinup:
+        spinup = {
+            **sim.moisture_state(),
+            "fingerprint": spinup_fingerprint(fire, scenario, wx, cfg),
+        }
 
     if cfg.start == "origin":
         x, y = scenario.lonlat_to_cell(*fire.origin)
