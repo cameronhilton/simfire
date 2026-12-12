@@ -36,7 +36,8 @@ replay fixture, offline), serves it on a free local port and drives it in headle
   camera; the 2D view keeps its own north arrow;
 * scenario gallery (N18): every bundle in `web/gallery/index.json` is listed and loads from
   its gzip files (replays ignite from the palette-encoded spin-up, no spin-up run) with its
-  `about` line shown; the smallest replay's Dice equals its stored Ref exactly; `#julian`
+  `about` line shown and, for a replay, its recorded ERA5 weather model and credit; the
+  smallest replay's Dice equals its stored Ref exactly; `#julian`
   opens the gallery's Julian, `#post-2024` the local export of that name and
   `#gallery:post-2024` the gallery's;
 * nothing logs a console error or throws, apart from the 404s the test asks for.
@@ -887,16 +888,18 @@ def run_checks(url: str, headed: bool) -> bool:
                 "() => ({about: document.querySelector('#scenario-about').hidden ? null"
                 " : document.querySelector('#scenario-about').textContent,"
                 " error: !document.querySelector('#error').hidden,"
-                " size: [simfire.land.width, simfire.land.height]})"
+                " size: [simfire.land.width, simfire.land.height],"
+                " model: simfire.meta.replay?.weather.source.model ?? null})"
             )
-            # The gallery is built on the default (ERA5) weather.
+            # The gallery is built on the default (ERA5) weather, and records it.
             credit = weather_credit(page)
+            want_credit = ("era5", "era5") if e["replay"] else ("all", None)
             check(
                 f"gallery {name}: loads from .gz"
                 + (", ignites from its palette spin-up" if e["replay"] else ""),
                 ok
                 and not shown["error"]
-                and credit == ("era5" if e["replay"] else "all")
+                and (credit, shown["model"]) == want_credit
                 and shown["about"] == e["about"]
                 and shown["size"] == [e["width"], e["height"]]
                 and max(shown["size"]) <= 600,
