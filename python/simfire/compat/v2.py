@@ -6,8 +6,10 @@
 # `WindConstants`), the `FireSimulation` and `Config` method names, signatures and return
 # shapes (simfire/sim/simulation.py, simfire/utils/config.py), `str_to_minutes`
 # (simfire/utils/units.py), the Gaussian elevation formula
-# (simfire/world/elevation_functions.py), the random fire start draw (Config._load_fire) and
-# the non-burnable fuel placeholders (simfire/world/presets.py). Docstrings are adapted from
+# (simfire/world/elevation_functions.py), the random fire start draw (Config._load_fire), the
+# CONUS extent `_CONUS` (Config._check_lat_long), the non-burnable fuel placeholders
+# (simfire/world/presets.py), the `Fuel` fields (simfire/world/parameters.py) and the
+# `LandFireLatLongBox.points` layout (simfire/utils/layers.py). Docstrings are adapted from
 # v2's. Modified by the SimFire v3 contributors, 2026: everything runs on the v3 engine
 # instead of v2's Python/pygame implementation.
 """Run SimFire v2 scripts on the v3 engine: ``FireSimulation`` and ``Config`` with v2's API.
@@ -63,13 +65,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum, IntEnum, auto
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from simfire._core import Landscape, Moisture, Simulation, fuel_models
-from simfire.units import mph
+from simfire.units import MPS_PER_MPH, mph
 
 __all__ = [
     "DEFAULT_TREATMENTS",
@@ -219,12 +222,21 @@ def str_to_minutes(string: str) -> int:
 @dataclass
 class AreaConfig:
     screen_size: tuple[int, int]  # (rows, columns), as in v2
-    pixel_scale: float  # feet per cell
+    #: Feet per cell, as in v2. For operational data v2 set int(resolution / 0.3048), and so
+    #: does this layer; the engine uses ``cell_size``.
+    pixel_scale: float
+    cell_size: float  # meters per cell, v3's unit
 
-    @property
-    def cell_size(self) -> float:
-        """Cell size in meters (v3's unit)."""
-        return self.pixel_scale / FT_PER_M
+
+@dataclass
+class DisplayConfig:
+    """v2's display settings (pygame sprite sizes). No effect in v3: there is no window."""
+
+    fire_size: int | None = None
+    control_line_size: int | None = None
+    agent_size: int | None = None
+    rescale_factor: int | None = None
+    rescale_size: int | None = None
 
 
 @dataclass
@@ -290,6 +302,72 @@ class WindConfig:
 
 
 @dataclass
+class LandFireLatLongBox:
+    """The parts of v2's ``LandFireLatLongBox`` that callers read, for operational configs.
+
+    ``points`` is ((top-left lat, lon), (bottom-right lat, lon)) as in v2, ``height`` and
+    ``width`` in meters, ``fuel`` the loaded fuel model numbers (v3 fetches Scott & Burgan
+    FBFM40; v2 fetched FBFM13) and ``topography`` the elevation in meters, as v2 held them.
+    v3 additions: ``center`` (lat, lon) and ``bbox`` (west, south, east, north).
+    """
+
+    points: tuple[tuple[float, float], tuple[float, float]]
+    year: int
+    height: float
+    width: float
+    fuel: np.ndarray
+    topography: np.ndarray
+
+    @property
+    def center(self) -> tuple[float, float]:
+        (n, w), (s, e) = self.points
+        return ((n + s) / 2, (w + e) / 2)
+
+    @property
+    def bbox(self) -> tuple[float, float, float, float]:
+        (n, w), (s, e) = self.points
+        return (w, s, e, n)
+
+
+@dataclass(frozen=True)
+class Fuel:
+    """v2's per-cell fuel: ``w_0`` (lb/ft^2), ``delta`` (ft), ``M_x``, ``sigma`` (ft^2/ft^3),
+    derived from the cell's fuel model (see ``FireSimulation.get_attribute_data``)."""
+
+    w_0: float
+    delta: float
+    M_x: float
+    sigma: int  # rounded, as get_attribute_data reports it
+
+
+class Terrain:
+    """The parts of v2's ``Terrain`` that callers read: ``fuels`` (an object array of
+    :class:`Fuel`, as in v2), ``elevations`` (feet) and ``screen_size``. v3 addition:
+    ``fuel_models`` (the fuel model number per cell, which is what the engine uses)."""
+
+    def __init__(self, landscape: Landscape, tables: dict[str, np.ndarray]) -> None:
+        self.screen_size = landscape.shape
+        self.fuel_models = landscape.fuel.copy()
+        self.elevations = landscape.elevation.astype(np.float64) * FT_PER_M
+        self._tables = tables
+
+    @cached_property
+    def fuels(self) -> np.ndarray:
+        t = self._tables
+        lut = np.empty(256, dtype=object)
+        lut[:] = [
+            Fuel(
+                float(t["w_0"][n]),
+                float(t["delta"][n]),
+                float(t["M_x"][n]),
+                int(np.rint(t["sigma"][n])),
+            )
+            for n in range(256)
+        ]
+        return lut[self.fuel_models]
+
+
+@dataclass
 class LandfireRequest:
     """The LANDFIRE request an ``operational`` config translates to."""
 
@@ -330,16 +408,19 @@ _OPERATIONAL_KEYS = {"seed", "latitude", "longitude", "height", "width", "resolu
 _PERLIN_KEYS = {"octaves", "persistence", "lacunarity", "seed", "range_min", "range_max"}
 _GAUSSIAN_KEYS = {"amplitude", "mu_x", "mu_y", "sigma_x", "sigma_y"}
 
+_LINE_CODES = (BurnStatus.FIRELINE, BurnStatus.SCRATCHLINE, BurnStatus.WETLINE)
+_WIND_OPTIONS = ("wind_speed", "wind_from", "wind_grid")
+
 _HISTORICAL_ALT = (
     "replay a historical fire with `simfire replay --fire NAME` (WFIGS perimeters, LANDFIRE "
     "fuels and hourly weather), or BurnMD with `simfire replay --burnmd STATE/YEAR/NAME "
     "--perimeters burnmd` (docs/guide/replay.md)"
 )
 _WIND_ALT = (
-    "use wind.function: simple for a uniform wind; for terrain-aware wind build a grid with "
-    "Scenario.terrain_wind() or simfire._core.TerrainWind (a WindNinja port) and pass it as "
-    "Config(..., engine_options={'wind_grid': (speed_mps, from_deg)}); any per-cell field "
-    "works the same way"
+    "use wind.function: simple for a uniform wind; for terrain-aware wind, call the "
+    "DownscaledWind from Scenario.terrain_wind() (a WindNinja port) with a speed and direction "
+    "to get a (speed_mps, from_deg) grid, and pass it as "
+    "Config(..., engine_options={'wind_grid': grid}); any per-cell field works the same way"
 )
 
 
@@ -463,11 +544,11 @@ class Config:
             raise ConfigError("area needs screen_size: [rows, columns] and pixel_scale") from None
         if rows < 1 or cols < 1 or not pixel_scale > 0:
             raise ConfigError(f"area: bad screen_size {area['screen_size']} or pixel_scale")
-        self.area = AreaConfig((rows, cols), pixel_scale)
+        self.area = AreaConfig((rows, cols), pixel_scale, pixel_scale / FT_PER_M)
 
         # Display settings only size pygame sprites; there is no window in v3.
         _keys(data.get("display") or {}, _DISPLAY_KEYS, "display")
-        self.display = dict(data.get("display") or {})
+        self.display = DisplayConfig(**(data.get("display") or {}))
 
         sim = _section(data, "simulation", "")
         _keys(sim, _SIMULATION_KEYS, "simulation")
@@ -580,8 +661,25 @@ class Config:
         # The landscape fixes the grid (operational data overrides screen_size, as in v2).
         self.landscape = self._build_landscape()
         rows, cols = self.landscape.shape
+        self.landfire_lat_long_box: LandFireLatLongBox | None = None
         if uses_operational:
-            self.area = AreaConfig((rows, cols), self.landscape.cell_size * FT_PER_M)
+            op = self.operational
+            assert op is not None and self._op_land is not None
+            self.area = AreaConfig(
+                (rows, cols), int(op.resolution / 0.3048), self.landscape.cell_size
+            )
+            w, s, e, n = self.landfire_request().bbox
+            self.landfire_lat_long_box = LandFireLatLongBox(
+                ((n, w), (s, e)),
+                op.year,
+                op.height,
+                op.width,
+                self._op_land.fuel,
+                self._op_land.elevation,
+            )
+        # v2 kept a placeholder LatLongBox here; callers (SimHarness) read its center for
+        # operational configs, so it is the same box, or None without operational data.
+        self.lat_long_box = self.landfire_lat_long_box
         self.fire = self._fire(fire)
         self.wind = self._wind(wind)
 
@@ -731,6 +829,7 @@ class Config:
         scn = None
         if self.terrain.topography_type == "operational" or self.terrain.fuel_type == "operational":
             scn = self._operational_scenario()
+        self._op_land = scn.landscape if scn is not None else None
         if scn is not None:
             land = scn.landscape
             rows, cols = land.shape
@@ -809,10 +908,22 @@ class Config:
             raise ConfigError("wind.simple needs numeric speed (mph) and direction (deg)") from None
         if speed_mph < 0:
             raise ConfigError("wind.simple.speed must be >= 0")
+        self._simple_wind = (speed_mph, direction)
         shape = self.area.screen_size
-        return WindConfig(
-            np.full(shape, speed_mph * FTPM_PER_MPH), np.full(shape, direction % 360.0)
-        )
+        speed = np.full(shape, speed_mph * FTPM_PER_MPH)
+        toward = np.full(shape, direction)  # as v2 reported it, not normalized
+        # engine_options can replace the wind; report what the engine gets, in v2's units.
+        opts = self.engine_options
+        if opts.get("wind_grid") is not None:
+            grid_speed, grid_from = (np.asarray(a, np.float64) for a in opts["wind_grid"])
+            speed = grid_speed.reshape(shape) / MPS_PER_MPH * FTPM_PER_MPH
+            toward = (grid_from.reshape(shape) + 180.0) % 360.0
+        else:
+            if "wind_speed" in opts:
+                speed = np.full(shape, float(opts["wind_speed"]) / MPS_PER_MPH * FTPM_PER_MPH)
+            if "wind_from" in opts:
+                toward = np.full(shape, (float(opts["wind_from"]) + 180.0) % 360.0)
+        return WindConfig(speed, toward)
 
     # ---- v2's reset helpers -------------------------------------------------------------
 
@@ -912,8 +1023,8 @@ class Config:
         """Keyword arguments for :class:`simfire.Simulation` that this config translates to."""
         m = self.environment.moisture
         kwargs: dict[str, Any] = {
-            "wind_speed": mph(float(self.wind.speed.flat[0]) / FTPM_PER_MPH),
-            "wind_from": (float(self.wind.direction.flat[0]) + 180.0) % 360.0,
+            "wind_speed": mph(self._simple_wind[0]),
+            "wind_from": (self._simple_wind[1] + 180.0) % 360.0,
             "moisture": Moisture(dead_1h=m, dead_10h=m + 0.01, dead_100h=m + 0.02),
             "seed": self.spotting_seed,
         }
@@ -962,22 +1073,29 @@ class FireSimulation:
     """SimFire v2's ``FireSimulation`` on the v3 engine.
 
     Arguments: ``config`` (a :class:`Config`). v3 addition: ``treatments`` overrides the
-    mitigation mapping (:data:`DEFAULT_TREATMENTS`), e.g.
-    ``{BurnStatus.FIRELINE: "handline"}``.
+    mitigation mapping (:data:`DEFAULT_TREATMENTS`) for the three line codes, e.g.
+    ``{BurnStatus.FIRELINE: "handline"}``; other keys are refused.
 
     Attributes kept from v2: ``config``, ``fire_map`` (``BurnStatus`` codes, rows x
-    columns), ``agent_positions``, ``agents``, ``elapsed_time`` (minutes),
-    ``elapsed_steps``, ``fire_status``, ``active``. v3 additions: ``native`` (the
-    :class:`simfire.Simulation`), ``record`` (keep a frame per ``run()`` for ``save_gif``).
+    columns), ``terrain`` (:class:`Terrain`: ``fuels``, ``elevations`` in feet),
+    ``agent_positions``, ``agents``, ``elapsed_time`` (minutes), ``elapsed_steps``,
+    ``fire_status``, ``active``. The config also has v2's ``lat_long_box`` and
+    ``landfire_lat_long_box`` (:class:`LandFireLatLongBox`, or None without operational
+    data). Other v2 internals (managers, sprites, ``fire_manager``) don't exist.
+    v3 additions: ``native`` (the :class:`simfire.Simulation`), ``record`` (keep a frame
+    per ``run()`` for ``save_gif``).
     """
 
     def __init__(self, config: Config, *, treatments: Mapping[int, str] | None = None) -> None:
         self.config = config
         self.start_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        self.treatments = {
-            **DEFAULT_TREATMENTS,
-            **{BurnStatus(k): v for k, v in (treatments or {}).items()},
-        }
+        self.treatments = dict(DEFAULT_TREATMENTS)
+        for code, kind in (treatments or {}).items():
+            if code not in _LINE_CODES:
+                raise ValueError(
+                    f"treatments= maps v2 line codes (FIRELINE, SCRATCHLINE, WETLINE), got {code!r}"
+                )
+            self.treatments[BurnStatus(code)] = kind
         self.record = config.simulation.record
         self.agents: dict[int, tuple[int, int]] = {}
         self._fuel_tables = _fuel_attribute_tables()
@@ -991,6 +1109,9 @@ class FireSimulation:
         ``set_fire_initial_position`` and ``set_layer_types`` changes."""
         cfg = self.config
         self.native = Simulation(cfg.landscape, **cfg.simulation_kwargs())
+        for kind in self.treatments.values():
+            self.native.apply_treatment([], kind)  # the engine rejects unknown kinds
+        self.terrain = Terrain(cfg.landscape, self._fuel_tables)
         x, y = cfg.fire.fire_initial_position
         if not self.native.ignite(x, y):
             warnings.warn(
@@ -1206,7 +1327,8 @@ class FireSimulation:
         Anderson model 4 gives v2's 1739. Non-burnable cells get v2's placeholders (0, 1,
         1, 1). ``elevation`` is in feet (float64); ``wind_speed`` in ft/min and
         ``wind_direction`` in degrees clockwise from north the wind blows toward (float64),
-        as v2 stored them.
+        as v2 stored them. Winds set through ``engine_options`` (``wind_speed``,
+        ``wind_from``, ``wind_grid``) are reported in place of ``wind.simple``.
         """
         fuel = self.config.landscape.fuel
         t = self._fuel_tables

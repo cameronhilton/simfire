@@ -211,6 +211,14 @@ def test_mitigation_mapping_can_be_overridden():
     assert sim.fire_map[10, 40] == BurnStatus.FIRELINE
 
 
+def test_treatment_overrides_take_only_line_codes_and_known_kinds():
+    config = load(None, config_dict=small())
+    with pytest.raises(ValueError, match="line codes"):
+        FireSimulation(config, treatments={BurnStatus.BURNED: "handline"})
+    with pytest.raises(ValueError):
+        FireSimulation(config, treatments={BurnStatus.FIRELINE: "moat"})
+
+
 def test_bad_mitigations_are_skipped_or_refused():
     sim = sim_from(small())
     with pytest.warns(V2CompatWarning, match="not an available mitigation"):
@@ -305,6 +313,46 @@ def test_attribute_data_shapes_units_and_bounds():
     assert bounds["wind_speed"] == {"min": 0, "max": 250}  # v2's mph bounds
 
 
+def test_wind_keeps_v2s_direction_and_reports_engine_overrides():
+    sim = sim_from(small(**{"wind.simple.direction": 450}))
+    assert sim.get_attribute_data()["wind_direction"][0, 0] == 450.0  # not normalized, as v2
+
+    mps = simfire.units.mph(10)
+    sim = sim_from(small(), engine_options={"wind_speed": mps, "wind_from": 0.0})
+    data = sim.get_attribute_data()
+    assert data["wind_speed"][0, 0] == pytest.approx(10 * 88)
+    assert data["wind_direction"][0, 0] == 180.0  # from the north = blowing toward the south
+
+    speed = np.linspace(1, 5, 64 * 64, dtype=np.float32).reshape(64, 64)
+    from_deg = np.full((64, 64), 270.0, dtype=np.float32)
+    sim = sim_from(small(), engine_options={"wind_grid": (speed, from_deg)})
+    data = sim.get_attribute_data()
+    np.testing.assert_allclose(data["wind_speed"], speed / simfire.units.mph(1) * 88, rtol=1e-6)
+    assert (data["wind_direction"] == 90.0).all()
+
+
+def test_terrain_has_v2s_fuels_and_elevations():
+    sim = sim_from(small())
+    terrain = sim.terrain
+    data = sim.get_attribute_data()
+    assert terrain.fuels.shape == terrain.elevations.shape == (64, 64)
+    np.testing.assert_allclose(terrain.elevations, data["elevation"], rtol=1e-6)  # feet
+    fuel = terrain.fuels[3, 5]
+    assert isinstance(fuel, v2.Fuel)
+    assert (fuel.w_0, fuel.sigma) == pytest.approx((data["w_0"][3, 5], data["sigma"][3, 5]))
+    assert (fuel.delta, fuel.M_x) == pytest.approx((data["delta"][3, 5], data["M_x"][3, 5]))
+    sim.set_seeds({"elevation": 5})
+    sim.reset()  # a new landscape, a new terrain
+    assert not np.array_equal(sim.terrain.elevations, terrain.elevations)
+
+
+def test_display_is_an_object_and_functional_configs_have_no_lat_long_box():
+    config = load()
+    assert config.display.fire_size == 2 and config.display.agent_size == 4
+    assert config.display.rescale_factor is None
+    assert config.lat_long_box is None and config.landfire_lat_long_box is None
+
+
 def test_fuel_attributes_derive_from_the_fuel_table():
     tables = v2._fuel_attribute_tables()
     models = {m["number"]: m for m in simfire.fuel_models()}
@@ -345,13 +393,16 @@ def test_seeds_round_trip_and_reproduce():
 def test_spotting_seed():
     def burned(seed):
         d = small()
-        d["wind"]["simple"]["speed"] = 25
+        d["wind"]["simple"]["speed"] = 40  # strong enough to loft embers on this grid
         sim = sim_from(d)
         sim.set_seeds({"spotting": seed})
         sim.reset()
-        return sim.run("2h")[0]
+        fire_map = sim.run("30m")[0].copy()
+        assert sim.native.spot_fires > 0
+        return fire_map
 
-    np.testing.assert_array_equal(burned(3), burned(3))
+    np.testing.assert_array_equal(burned(1), burned(1))
+    assert not np.array_equal(burned(1), burned(2))
 
 
 def test_set_fire_initial_position():
@@ -545,7 +596,18 @@ def test_operational_from_cache(tmp_path):
     assert config.landscape.shape == (40, 48)
     assert config.area.screen_size == (40, 48)  # operational data sets the grid, as in v2
     assert config.landscape.cell_size == 30.0
+    assert config.area.pixel_scale == int(30 / 0.3048) == 98  # v2 truncated to whole feet
+    box = config.landfire_lat_long_box
+    assert config.lat_long_box is box
+    (north, west), (south, east) = box.points
+    assert (north, west) == (33.1, -116.6)  # v2: top-left corner first
+    assert box.center == pytest.approx(((north + south) / 2, (west + east) / 2))
+    assert box.bbox == config.landfire_request().bbox
+    np.testing.assert_array_equal(box.fuel, config.landscape.fuel)
+    np.testing.assert_array_equal(box.topography, config.landscape.elevation)  # meters
     sim = FireSimulation(config)
+    assert sim.terrain.fuels.shape == sim.terrain.elevations.shape == (40, 48)
+    np.testing.assert_allclose(sim.terrain.elevations, config.landscape.elevation / 0.3048)
     sim.run("30m")
     data = sim.get_attribute_data()
     assert data["elevation"].shape == (40, 48)
