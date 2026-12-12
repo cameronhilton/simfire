@@ -22,7 +22,7 @@ for arg in "$@"; do
     esac
 done
 
-# rustup's proxies aren't always on PATH on this machine; fall back to the toolchain dir.
+# rustup's proxies aren't always on PATH (e.g. Homebrew's rustup); try the usual locations.
 if ! command -v cargo >/dev/null 2>&1; then
     for d in /opt/homebrew/opt/rustup/bin "$HOME/.cargo/bin" "$HOME"/.rustup/toolchains/stable-*/bin; do
         if [[ -x "$d/cargo" ]]; then PATH="$d:$PATH"; break; fi

@@ -10,7 +10,8 @@ grep -q '"stop_hook_active": *true' <(cat) && exit 0
 
 git status --porcelain -- '*.rs' '*.py' '*.pyi' 'Cargo.toml' 'pyproject.toml' | grep -q . || exit 0
 
-PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+# Common rustup locations (rustup default, Homebrew), in case cargo is not on PATH.
+PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin"
 out=$(
     {
         cargo fmt --all --check >/dev/null 2>&1 || echo "cargo fmt --check failed (run: cargo fmt --all)"
@@ -25,6 +26,6 @@ out=$(
 cat >&2 <<EOF
 Stop check failed on the working tree (fmt/lint only; see AGENTS.md "The gate"):
 $out
-Fix what's yours. If these files belong to another session sharing this checkout, don't touch them; say so and stop.
+Fix what's yours. If these files belong to another agent sharing this checkout, don't touch them; say so and stop.
 EOF
 exit 2
