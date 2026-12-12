@@ -310,37 +310,46 @@ def fit_stage(runs: Runs, fires: Sequence[str], n: int) -> dict[str, Any]:
                 **set_means(per),
             }
             _say(f"{name}: Brier skill mean {grid[name]['brier_skill_mean']:+.4f}")
-    order = list(grid)
-
-    def choose(subset: Sequence[str], names: Sequence[str] = order) -> str:
-        best = None
-        for name in names:
-            v = float(np.mean([grid[name]["fires"][f]["brier_skill"] for f in subset]))
-            if best is None or v > best[0]:
-                best = (v, name)
-        return best[1]
-
-    chosen = choose(fires)
-    era5_only = [nm for nm in order if grid[nm]["weather"] == "era5"]
-    lofo = {}
-    for out in fires:
-        rest = [f for f in fires if f != out]
-        pick = choose(rest)
-        pick_e = choose(rest, era5_only)
-        lofo[out] = {
-            "chosen": pick,
-            "score": grid[pick]["fires"][out],
-            "chosen_era5": pick_e,
-            "score_era5": grid[pick_e]["fires"][out],
-        }
+    era5_only = [nm for nm in grid if grid[nm]["weather"] == "era5"]
     return {
         "fires": list(fires),
         "members": n,
         "grid": grid,
-        "chosen": chosen,
-        "chosen_era5": choose(fires, era5_only),
-        "lofo": lofo,
+        "chosen": choose(grid, fires),
+        "chosen_era5": choose(grid, fires, era5_only),
+        "lofo": leave_one_out(grid, fires),
     }
+
+
+def choose(grid: dict[str, Any], subset: Sequence[str], names: Sequence[str] | None = None) -> str:
+    """The setting of ``grid`` (``names``, default all, in tie-break order) with the best
+    mean Brier skill over the fires ``subset``. Ties keep the earlier name: ``grid`` is built
+    ERA5 first, then smaller direction sd, then smaller speed sd (:func:`spreads`)."""
+    best = None
+    for name in grid if names is None else names:
+        v = float(np.mean([grid[name]["fires"][f]["brier_skill"] for f in subset]))
+        if best is None or v > best[0]:
+            best = (v, name)
+    if best is None:
+        raise ValueError("no setting to choose from")
+    return best[1]
+
+
+def leave_one_out(grid: dict[str, Any], fires: Sequence[str]) -> dict[str, Any]:
+    """Per fire: the setting :func:`choose` picks on the other fires (from all of ``grid``,
+    and from its ERA5 settings only), and the left-out fire's scores under each."""
+    era5_only = [nm for nm in grid if grid[nm]["weather"] == "era5"]
+    out = {}
+    for left in fires:
+        rest = [f for f in fires if f != left]
+        pick, pick_e = choose(grid, rest), choose(grid, rest, era5_only)
+        out[left] = {
+            "chosen": pick,
+            "score": grid[pick]["fires"][left],
+            "chosen_era5": pick_e,
+            "score_era5": grid[pick_e]["fires"][left],
+        }
+    return out
 
 
 def size_stage(runs: Runs, fire: str, weather: str, spread, n: int) -> dict[str, Any]:
