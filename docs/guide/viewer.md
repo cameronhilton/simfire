@@ -4,7 +4,13 @@ _Part of the [SimFire v3 docs](../../README.md#documentation)._
 
 ![The viewer in 3D terrain mode](../media/viewer-3d.jpg)
 
-The viewer runs the same engine compiled to WebAssembly (~180 KB, no dependencies) in a static page:
+**Try it online:** the viewer is hosted at <https://cameronhilton.github.io/simfire/>, with the
+scenario gallery below, and these docs are at <https://cameronhilton.github.io/simfire/docs/>
+(the header's "Docs" link). GitHub Pages builds both from the `v3` branch
+(`.github/workflows/pages.yml`); `tools/build_site.sh` builds the same site locally into `_site/`.
+
+The viewer runs the same engine compiled to WebAssembly (~180 KB, no dependencies) in a static page.
+To run it yourself:
 
 ```bash
 tools/build_web.sh                                   # needs: rustup target add wasm32-unknown-unknown

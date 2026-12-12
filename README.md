@@ -4,8 +4,11 @@ Fast wildfire spread simulation on real landscapes, built for interactive explor
 reinforcement-learning research. The core is a Rust engine with Python bindings and a
 WebAssembly build that runs in a browser. Its fire-behavior equations match BehavePlus case by
 case. How closely whole simulated fires match real ones is measured and reported, shortfalls
-included, in [docs/validation.md](docs/validation.md). It is a research tool, not an
+included, in the [validation report](docs/validation.md). It is a research tool, not an
 operational forecasting system.
+
+**[Live demo](https://cameronhilton.github.io/simfire/)** (the engine in your browser, nothing
+to install) · **[Docs site](https://cameronhilton.github.io/simfire/docs/)**
 
 <p align="center">
   <img src="assets/julian_santa_ana.jpg" width="560"
@@ -215,6 +218,7 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 tools/check.sh            # the full gate: Rust fmt/clippy/tests, extension build, ruff, pytest
 tools/check.sh --fast     # Rust and ruff only
 tools/check.sh --web      # also build the viewer and drive it in headless Chromium
+tools/build_site.sh       # the GitHub Pages site (viewer + docs) into _site/
 cargo run --release -p simfire-core --example bench
 uv run pytest -m network  # live LANDFIRE, WFIGS and Open-Meteo tests
 uv run python tests/drift_suite.py   # whole-fire drift report (--update to accept a change)

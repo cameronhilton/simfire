@@ -14,8 +14,10 @@ SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0), writ
 | `python/simfire/compat/` | `simfire.compat.v2`: SimFire v2's `Config`/`FireSimulation` interface on the v3 engine (guide: `docs/guide/migrating.md`) |
 | `tests/` | pytest suite (Python side). `drift_suite.py` and `data/drift_reference.json` pin whole-fire results; `data/replay_post_2024/` and `data/replay_apple_acres_2025/` are checked-in replay fixtures; `data/v2_configs/` holds v2's example configs for the compat tests |
 | `crates/simfire-core/tests/` | Rust integration tests, including BehavePlus parity |
-| `tools/` | gate script, Stop hook, web build and smoke test, gallery builder, fuel-table generator, behave and WindNinja oracles |
+| `tools/` | gate script, Stop hook, web build and smoke test, site build, gallery builder, fuel-table generator, behave and WindNinja oracles |
 | `docs/` | `design.md`, `validation.md`, `roadmap.md`, and user guides in `guide/` (viewer, replay, RL, outputs, migrating from v2) |
+| `mkdocs.yml`, `tools/mkdocs_hooks.py`, `tools/mkdocs_overrides/` | the docs site (MkDocs Material, `docs` dependency group). The hook renders README.md as the home page and ACKNOWLEDGMENTS.md, NOTICE and LICENSE as pages, and turns links to other repo files into GitHub links, so the Markdown stays written for GitHub. Built `--strict`: a broken link or anchor fails it |
+| `.github/workflows/pages.yml`, `tools/build_site.sh` | GitHub Pages (https://cameronhilton.github.io/simfire/): the viewer at `/`, the docs at `/docs/`. The workflow runs `build_site.sh` (wasm, docs, `_site/`), smoke-tests `_site/` under `/simfire/`, and deploys on pushes to `v3`. `_site/` and `site/` are git-ignored |
 | `out/`, `logs/`, `target/` | scratch output, git-ignored. Never commit generated runs |
 
 ## Setup
@@ -32,6 +34,7 @@ tools/check.sh                # the gate; see below
 - Rust tooling may not be on `PATH` (e.g. Homebrew's rustup installs its proxies outside it). `tools/check.sh` looks in the usual rustup locations on its own.
 - Clippy or check on `simfire-py` outside maturin needs `PYO3_PYTHON=.venv/bin/python`. The gate sets it.
 - After editing engine code the viewer uses, rerun `tools/build_web.sh` before judging anything in the browser. The page loads whatever `web/simfire.wasm` was last built.
+- The site locally: `tools/build_site.sh`, then `python3 -m http.server -d _site 8800` (viewer at `/`, docs at `/docs/`), or `uv run --no-sync --with playwright python tools/web_smoke.py --site _site` to drive it under `/simfire/` as Pages serves it, docs links included. The viewer's Docs link only resolves in `_site/`, not in plain `web/`. Docs alone: `uv run --only-group docs mkdocs serve`.
 - After editing Rust, rebuild with `uv sync --all-extras --reinstall-package simfire` (the full gate does this). Plain `uv sync` reuses the cached wheel while the version is unchanged, so Python would silently test a stale `_core`.
 
 ## The gate
