@@ -282,7 +282,7 @@ none is a CLI flag of `simfire replay`: they exist for calibration.
 | Field | What it does |
 |---|---|
 | `wind_factor` | Multiplier on the 20-ft wind (and so on the midflame, crown-fire and spotting winds) |
-| `ros_factor` | Multiplier on the surface spread rate per fuel group, e.g. `{"GR": 0.7, "SH": 1.4}`. Groups are Scott & Burgan's (`replay.FUEL_GROUPS`: GR, GS, SH, TU, TL, SB, with Anderson's 13 in their own family); groups left out keep 1. The engine applies it to the Rothermel rate, not inside it (`Simulation(ros_adjustment=...)`, by fuel model number), so intensity and flame length follow the adjusted rate and crown rates don't change. The viewer export refuses it |
+| `ros_factor` | Multiplier on the surface spread rate per fuel group, e.g. `{"GR": 0.7, "SH": 1.4}`. Groups are Scott & Burgan's (`replay.FUEL_GROUPS`: GR, GS, SH, TU, TL, SB, with Anderson's 13 in their own family); groups left out keep 1. The engine applies it to the Rothermel rate, not inside it (`Simulation(ros_adjustment=...)`, by fuel model number). Everything downstream of the surface rate follows it: fireline intensity and flame length (so barrier breaching and ember spotting), whether a cell torches, the crown fraction burned and the torching rate. Only the active crown fire rate itself is not scaled. The viewer export refuses it |
 | `ember_rate` | Embers per MW of fireline intensity per m of front (None: the engine's) |
 | `rh_offset` | Percentage points added to relative humidity (a stand-in for a dead-moisture offset) |
 
@@ -311,8 +311,10 @@ uv run simfire refit --stage fit      # just the searches and leave-one-fire-out
   `--stage holdout` scores the held-out set once, untuned against selected, for the record.
 
 Output goes to `~/.cache/simfire/n27/` (`--out`): `report.md`, `report.json` and `runs/`,
-one file per finished replay so an interrupted run resumes. Clear `runs/` after any engine
-change. The results are in [PLAN](../PLAN.md), "N27 findings". No knob default has changed.
+one file per finished replay so an interrupted run resumes. Each file holds the replay's
+full settings and the code version (a hash of the `simfire` sources and the compiled
+engine), and its name is their hash, so a run made by other code or settings is never
+reused. A later `--stage` refuses a `report.json` made with other options. The results are in [PLAN](../PLAN.md), "N27 findings". No knob default has changed.
 
 ## Documented suppression lines (BurnMD)
 
