@@ -26,8 +26,9 @@ MITRE code is on the `main` branch and in this repository's git history.
 python/simfire/compat/v2.py ports SimFire v2's public interface onto the
 new engine: it copies v2's class and method names and signatures, the
 BurnStatus and GameStatus enum values, the attribute bounds, the
-str_to_minutes helper, the Gaussian elevation formula and the random fire
-start draw (its header lists the source files). tests/data/v2_configs/
+str_to_minutes helper, the Gaussian elevation formula, the random fire
+start draw, the CONUS bounds check, the Fuel fields and the
+LandFireLatLongBox point layout (its header lists the source files). tests/data/v2_configs/
 holds copies of v2's example configs, each with a header naming its
 source.
 

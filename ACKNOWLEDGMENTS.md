@@ -32,7 +32,8 @@ open an issue.
 
 v3 keeps v2's Python interface alive in `simfire.compat.v2` (`python/simfire/compat/v2.py`),
 which ports v2's `FireSimulation` and `Config` API, enum values and attribute bounds so that
-v2 scripts and SimHarness-style code can run on the new engine
+v2 scripts can run on the new engine, along with the terrain and lat/long-box attributes
+that SimHarness reads
 ([migration guide](docs/guide/migrating.md)). Its tests run v2's own example configs.
 
 If you use this code in a deployment or embed it in another project, MITRE asks that you email
