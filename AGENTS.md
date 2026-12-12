@@ -2,7 +2,7 @@
 _Updated 2026-12-12. Read this before changing anything in this repo. Keep it short and current: if a rule here turns out to be wrong, fix the rule in the same change._
 
 ## What this repo is
-SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0), written by Cameron Hilton. It pairs a Rust spread engine with Python bindings and a Python data pipeline. The legacy v2 Python/pygame code lives on `main`. The v3 work happens on the `v3` branch. [docs/design.md](docs/design.md) holds the design and its decisions, [docs/validation.md](docs/validation.md) the validation results, and [docs/roadmap.md](docs/roadmap.md) the open work. Read the relevant one before starting anything non-trivial, and update it when a decision or result changes. Code comments cite work items by ID (N1, N24...); [docs/design.md §4](docs/design.md#4-work-items) indexes them.
+SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0), written by Cameron Hilton with Claude (Anthropic) as a coding agent. It pairs a Rust spread engine with Python bindings and a Python data pipeline. The legacy v2 Python/pygame code lives on `main`. The v3 work happens on the `v3` branch. [docs/design.md](docs/design.md) holds the design and its decisions, [docs/validation.md](docs/validation.md) the validation results, and [docs/roadmap.md](docs/roadmap.md) the open work. Read the relevant one before starting anything non-trivial, and update it when a decision or result changes. Code comments cite work items by ID (N1, N24...); [docs/design.md §4](docs/design.md#4-work-items) indexes them.
 
 | Path | What lives there |
 |---|---|

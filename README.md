@@ -19,7 +19,8 @@ operational forecasting system.
 > created at The MITRE Corporation by Michael Doyle, Michael Threet, Marissa Dotter, Chris Kempis,
 > Alex Tapley, Tim Welsh, Dhanuj Gandikota, Lauren Schambach and Aidan Fennelly as part of the
 > MITRE Fireline project. Their v2 code is on the `main` branch and in git history; v3 lives on
-> the `v3` branch. SimFire v3 was written by [Cameron Hilton](https://github.com/cameronhilton).
+> the `v3` branch. SimFire v3 was written by [Cameron Hilton](https://github.com/cameronhilton), with Claude
+> (Anthropic) as a coding agent.
 > This fork is not affiliated with or endorsed by MITRE. See
 > [Credits and license](#credits-and-license) and [NOTICE](NOTICE).
 >
@@ -233,7 +234,7 @@ See [docs/roadmap.md](docs/roadmap.md).
 
 ## Credits and license
 
-SimFire v3 was written by [Cameron Hilton](https://github.com/cameronhilton).
+SimFire v3 was written by [Cameron Hilton](https://github.com/cameronhilton), with Claude (Anthropic) as a coding agent.
 
 Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). SimFire was originally developed by
 The MITRE Corporation as part of the [MITRE Fireline](https://github.com/mitrefireline) project:

@@ -184,7 +184,8 @@ Plan:
 
 ## Comparators
 
-The landscape v3 sits in (surveyed December 2026; items marked "unverified" were seen only as
+The landscape v3 sits in (surveyed in December 2026 by an AI research agent (Claude), then
+edited; items marked "unverified" were seen only as
 abstracts). Two things set v3 apart: case-level parity with BehavePlus, and deterministic,
 cloneable state that steps in microseconds, with Python RL bindings and a wasm target.
 
