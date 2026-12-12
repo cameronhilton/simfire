@@ -66,6 +66,11 @@ Third-party material
   VIIRS_NOAA20_SP and VIIRS_NOAA21_SP (Suomi NPP, NOAA-20, NOAA-21); the
   client can also request the matching near-real-time (_NRT) sources.
   Algorithm: Schroeder et al. (2014), Remote Sensing of Environment 143.
-  NASA data, openly shared without restriction.
+  Suomi NPP product: VIIRS/NPP Active Fires 6-Min L2 Swath 375m V002,
+  doi:10.5067/VIIRS/VNP14IMG.002. NASA data, openly shared without
+  restriction. NASA's LANCE citation, acknowledgements and disclaimer for
+  the near-real-time data:
+  https://earthdata.nasa.gov/earth-observation-data/near-real-time/citation
+  (disclaimer: the #ed-lance-disclaimer section of that page).
 
 ACKNOWLEDGMENTS.md lists the scientific work the models implement.

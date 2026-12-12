@@ -175,8 +175,10 @@ Plan:
 
 ## Housekeeping
 
-- **NASA FIRMS credit:** add the FIRMS product DOIs from NASA's citation page to `NOTICE` and
-  `ACKNOWLEDGMENTS.md`.
+- **NASA FIRMS credit:** `NOTICE` and `ACKNOWLEDGMENTS.md` carry the Suomi NPP product's DOI
+  (VIIRS/NPP Active Fires 6-Min L2 Swath 375m V002, `10.5067/VIIRS/VNP14IMG.002`) and link
+  NASA's LANCE citation and disclaimer page. Still to add: the DOIs of the NOAA-20 and NOAA-21
+  VIIRS 375 m products, once confirmed from NASA's or the data catalog's own pages.
 - **Study tooling follow-ups (minor):** the `simfire refit` spin-up fingerprint leaves out canopy
   cover and the weather values (it checks model, span and count only); the `refit` and
   `ensemble-fit` run keys leave out the cached input data (LANDFIRE, weather, perimeters), so

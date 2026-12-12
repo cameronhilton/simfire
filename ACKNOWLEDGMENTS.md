@@ -154,8 +154,13 @@ The source files cite the exact equations they implement. The main works are:
   near-real-time (`_NRT`) sources. The detection algorithm is described in Schroeder, W.,
   Oliva, P., Giglio, L. and Csiszar, I. A. (2014). *The New VIIRS 375 m active fire detection
   data product: Algorithm description and initial assessment.* Remote Sensing of Environment
-  143: 85–96, doi:10.1016/j.rse.2013.12.008. NASA data are openly shared without restriction.
-  The client
+  143: 85–96, doi:10.1016/j.rse.2013.12.008. The Suomi NPP product is VIIRS/NPP Active Fires
+  6-Min L2 Swath 375m V002,
+  [doi:10.5067/VIIRS/VNP14IMG.002](https://doi.org/10.5067/VIIRS/VNP14IMG.002). NASA data are
+  openly shared without restriction. NASA's LANCE page gives the
+  [citation, acknowledgements](https://earthdata.nasa.gov/earth-observation-data/near-real-time/citation)
+  and [disclaimer](https://earthdata.nasa.gov/earth-observation-data/near-real-time/citation#ed-lance-disclaimer)
+  for the near-real-time data. The client
   (`python/simfire/data/firms.py`) caches detections locally; the repository holds only a
   small recorded test fixture (`tests/data/firms_apple_acres_2025/`).
 
