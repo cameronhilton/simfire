@@ -236,9 +236,11 @@ See [docs/roadmap.md](docs/roadmap.md).
 SimFire v3 was written by [Cameron Hilton](https://github.com/cameronhilton).
 
 Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). SimFire was originally developed by
-The MITRE Corporation as part of the [MITRE Fireline](https://github.com/mitrefireline) project
-(Copyright 2023 The MITRE Corporation; Approved for Public Release; Distribution Unlimited; Public
-Release Case Number 22-3261). Thank you to its authors: Michael Doyle, Michael Threet, Marissa Dotter,
+The MITRE Corporation as part of the [MITRE Fireline](https://github.com/mitrefireline) project:
+
+> Copyright ©2023 The MITRE Corporation. ALL RIGHTS RESERVED. Approved for Public Release; Distribution Unlimited. Public Release Case Number 22-3261.
+
+Thank you to its authors: Michael Doyle, Michael Threet, Marissa Dotter,
 Chris Kempis, Alex Tapley, Tim Welsh, Dhanuj Gandikota, Lauren Schambach and Aidan Fennelly. v3 is an
 independent fork, not affiliated with or endorsed by MITRE; [NOTICE](NOTICE) states what it changed.
 If this code is used in a deployment or embedded in another project, MITRE asks that you email
