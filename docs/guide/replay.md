@@ -316,6 +316,109 @@ full settings and the code version (a hash of the `simfire` sources and the comp
 engine), and its name is their hash, so a run made by other code or settings is never
 reused. A later `--stage` refuses a `report.json` made with other options. The results are in [PLAN](../PLAN.md), "N27 findings". No knob default has changed.
 
+### Wind-uncertainty ensembles
+
+The single largest per-fire error is wind direction (PLAN N22, N28): the weather source's
+wind can run 40–145° off the way the fire actually grew. An ensemble turns that uncertainty
+into a burn probability instead of one confident, wrong footprint. It is opt-in; without
+`--ensemble` a replay is exactly what it was.
+
+```bash
+uv run simfire replay --fire Post --ensemble 32                    # spread from the fit set
+uv run simfire replay --fire Post --ensemble 32 --wind-from-sd 45 --wind-speed-sigma 0.35
+uv run simfire replay --fire Post --ensemble 32 --out-dir out/post-ens   # GeoTIFFs too
+uv run simfire replay --set fit --ensemble 32 --json out/fit-ens.json   # a table per set
+```
+
+The plain replay runs first (with `--seed`), then N members. Member `k` adds an offset to
+every hour's wind direction and multiplies every hour's speed by a factor, and uses the
+ember seed `--seed + k`:
+
+- **Direction:** offset `N(0, --wind-from-sd)` degrees.
+- **Speed:** factor `exp(N(0, --wind-speed-sigma))`, a lognormal with median 1.
+- **In time:** by default each member's offset and factor are **constant over the run**.
+  The errors this is meant to cover are persistent: on Kartar the reanalysis wind blew the
+  wrong way for the whole first day, not for an hour. A fast-varying error would average
+  out over a burning period and hardly spread the outcomes. `--wind-corr-hours H` makes them
+  an AR(1) series instead (lag-1 correlation `exp(-1/H)`), for a slowly drifting error.
+- **Reproducible:** draws come from `(--seed, k)`, so a run of 64 members contains the run
+  of 32, and a zero spread gives an ensemble of ember seeds only. Members resume the plain
+  run's fuel spin-up, which is exact, since wind doesn't reach the moisture model.
+
+The defaults of `--wind-from-sd` (45°) and `--wind-speed-sigma` (0.35) were chosen on the
+fit set (`simfire ensemble-fit`, below). Nothing else, including the weather source, changes.
+
+**How much to trust it.** On the fit and held-out sets the ensemble beats the single run
+as a probability forecast (positive Brier skill on every held-out fire, higher AUC). Above
+about 0.2 it is overconfident, though: cells it gives 0.9 or more burn less than half the
+time. And a plain Gaussian blur of the single run's footprint scores as well, with no extra
+runs. Treat the burn probability as a spread of plausible footprints under wind error, not
+a calibrated forecast. The numbers are in [PLAN](../PLAN.md), "N25 findings".
+
+**What it prints.** Per scored perimeter: the plain run's Dice, the Dice of the `p ≥ 0.5`
+footprint and the members' Dice. Then one line of scores for the free phase (the default
+for every score here; PLAN N24) and one for all perimeters, and the free-phase reliability
+table. `--out-dir` writes the burn probability and arrival-time percentiles at the last
+scored perimeter with the same writers as `simfire run --ensemble` (`burn_probability.tif`,
+`arrival_p10/p50/p90.tif`, P50/P90 perimeters, `ensemble.json`).
+
+**The scoring domain.** Every probabilistic score is over the **burnable cells of the
+simulation grid** (a fuel model with any fuel load; urban, water, agriculture, barren and
+snow are out), **minus the cells the run started from** (the ignition cell, or the whole
+seed perimeter of a perimeter start, which every run and the observation share). An
+unburnable cell can't burn in any run, so it would add the same error to every forecast or
+a free correct negative; leaving them out keeps them from moving the skill. The domain
+depends only on the landscape and the fire, never on the weather or a run. Each free-phase
+perimeter's cells are pooled as separate forecasts ("burned by this perimeter's time").
+Dice, by contrast, is over the whole grid exactly as the replay's Dice, so the two Dice
+numbers compare directly with the rest of this guide.
+
+**What the scores mean.**
+
+| Score | Reads as | Good |
+|---|---|---|
+| Brier score | Mean of (p − burned)² over the domain. For the plain run (p = 0 or 1) it is the share of cells it gets wrong | lower; 0 is perfect |
+| Brier skill | 1 − Brier(ensemble) / Brier(plain run). The share of the plain run's squared error the ensemble removes | > 0 beats the plain run; 1 is perfect; < 0 is worse |
+| AUC | The chance a cell that burned got a higher probability than one that didn't (ties half). A plain run's AUC is (hit rate + correct-rejection rate) / 2 | 0.5 is no skill, 1 a perfect ranking; ignores calibration |
+| Dice of p ≥ 0.5 | The "more likely than not" footprint scored like a single run | compare with the plain run's Dice |
+
+Brier skill against a 0/1 run rewards hedging: wherever the plain run is wrong, any
+probability short of certainty is less wrong. So a positive skill alone says the ensemble
+is less overconfident, not that it is sharper. Read it with the reliability table and AUC:
+a useful ensemble is reliable *and* separates burned from unburned cells (AUC well above the
+plain run's).
+
+**Reading a reliability table.** Cells are binned by forecast probability (`0` on its own,
+then (0, 0.1], (0.1, 0.2], …, (0.9, 1]). Each row gives how many cells fell in the bin, their
+mean forecast, and the share of them that actually burned. In a reliable forecast the last
+two columns match: of the cells given about 30%, about 30% burned.
+
+- Observed **below** the forecast in the high bins: overconfident (it burns where the fire
+  didn't go). More spread, or a rate bias, is the usual cause.
+- Observed **above** the forecast in the low bins, especially in `0`: the fire burned where
+  no member went. Spread too small, or a miss the perturbation can't reach (a 140° wind
+  error with a 30° sd, a wrong ignition, an under-predicted rate).
+- Few cells in the middle bins: the ensemble is nearly deterministic.
+
+The `0` bin is most of the domain and almost never burns, so it dominates the cell counts;
+judge calibration on the other rows.
+
+**Choosing the spread: `simfire ensemble-fit`.** On the fit set only, for ERA5 and HRRR
+weather, it runs a grid of direction sds (0, 15, 30, 45°) and speed log-sds (0, 0.2,
+0.35), `--members` each (32 by default; the N25 study used 24), free phase only, and picks the (weather, spread) with the best mean
+Brier skill against the plain ERA5 replay (the current default output). It reports
+leave-one-fire-out as `simfire refit` does, a size check (N against 2N members on one fire),
+AR(1) perturbations at the chosen spread as a sensitivity check, and the held-out set once
+for the record:
+
+```bash
+HTTPS_PROXY=http://127.0.0.1:9 uv run simfire ensemble-fit --workers 6   # cached data only
+```
+
+Output goes to `~/.cache/simfire/n25/` (`report.md`, `report.json`, `runs/`: one compressed
+file per run holding its burned masks, named by the hash of the code version and its full
+settings). The results are in [PLAN](../PLAN.md), "N25 findings".
+
 ## Documented suppression lines (BurnMD)
 
 For 2018–2021 fires in MITRE's BurnMD (read from a local extract, see
