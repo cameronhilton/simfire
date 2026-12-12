@@ -38,6 +38,16 @@ its ridge-to-valley relief from the elevation profile downwind of the burning ce
 `spotting.rs`), and torching-tree species, DBH and tree count are landscape-wide settings
 (ponderosa pine, 0.3 m, 5 trees by default), not mapped from LANDFIRE EVT.
 
+### What each model adds on one landscape
+
+Sanity checks on the Julian landscape (LANDFIRE, 25 mph northeast wind, very dry fuels) as
+each model landed; they show size of effect, not accuracy. Ember spotting: 2.5–6.5k ha in 8 h
+against 0.7k without. Crown fire: 8.6k ha in 8 h against 2.5k surface-only. Acceleration: 1.7k
+ha in 4 h against 4.6k without. Moisture model: 8.7k ha in 8 h from a 13:00 ignition against
+4.5k from 01:00. The ember rate (0.005 per MW per m) is a rough setting from this landscape,
+not fitted to observed fires; both calibration searches (N2, N27) picked `ember_rate` 0 on the
+fit set, by margins within seed noise, so the default was left alone.
+
 ### Terrain wind against WindNinja (N3)
 
 `tools/windninja_oracle/` (a Docker build of WindNinja's CLI) generated five cases: a Gaussian
@@ -56,7 +66,7 @@ about 7.8 s (the preconditioner is sequential); on a 120 m mesh, 512² takes 0.3
 
 `changing_conditions.rs` pins that a fire under wind W1, then W2, matches the same fire with W2
 applied at the same time by another route, that a stall adds no progress, and that a one-cell
-wet line with factor 0 holds against knight moves. Six of its seven tests fail on the engine
+wet line with factor 0 holds against every stencil move. Six of its seven tests fail on the engine
 before N8. That fix made the drift suite's procedural cases burn 1–19% less (later arrivals)
 and was re-baselined with that reason.
 

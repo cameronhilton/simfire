@@ -311,7 +311,7 @@ in [validation.md](validation.md); open items are in [roadmap.md](roadmap.md).
 | N5 | RL generalization | [roadmap](roadmap.md) |
 | N6 | Long jobs in their own worktree; CI calls the same checks as the gate | [AGENTS.md](../AGENTS.md) |
 | N7 | RL burnover check covers the whole path and fast fronts (review R1) | [RL guide](guide/rl.md) |
-| N8 | Spread after changing conditions; knight moves across one-cell barriers (review E1, E2) | [validation.md](validation.md#spread-after-changing-conditions-n8) |
+| N8 | Spread after changing conditions; longer stencil moves across one-cell barriers (review E1, E2) | [validation.md](validation.md#spread-after-changing-conditions-n8) |
 | N9 | Input validation and binding drift (review E3–E5, B4, B5, B7–B9) | `crates/simfire-core/tests/validation.rs` |
 | N10 | RL task semantics: terminal horizon, progress observation, min-cut thickness, device recorded (review R2, R4–R7) | [RL guide](guide/rl.md) |
 | N11 | Benchmark statistics pooled over training runs (review R3) | [RL guide](guide/rl.md) |
@@ -341,7 +341,7 @@ the code (engine physics, bindings and viewer, Python package, RL) reviewed the 
 found the physics ports faithful line by line against behave, no memory-safety issue in the C
 ABI and no security issue in the data clients beyond unsanitized fire names used as paths. The
 serious findings were in how spread and RL episodes behave over time: R1 (burnovers
-undercounted), E1 (cells ignite early after a change in conditions) and E2 (knight moves leak
+undercounted), E1 (cells ignite early after a change in conditions) and E2 (longer stencil moves leak
 through one-cell wet lines). Findings tagged R, E, B and P in test comments come from that
 review. The viewer and Python findings were fixed directly; the rest became N7–N13 above, all
 done.
