@@ -190,9 +190,59 @@ def _free_run(task: tuple[str, str, str, int, str]) -> dict[str, Any]:
     }
 
 
+_CODE_VERSION: str | None = None
+
+
+def code_version() -> str:
+    """The package version plus a hash of the code a replay runs: every ``simfire`` Python
+    source and the compiled engine (``simfire._core``). Part of the run cache key, so a run
+    stored by other code is never reused (a docs-only commit keeps the cache)."""
+    global _CODE_VERSION
+    if _CODE_VERSION is None:
+        import simfire
+        from simfire import _core
+
+        root = Path(simfire.__file__).parent
+        h = hashlib.sha256()
+        for f in [*sorted(root.rglob("*.py")), Path(_core.__file__)]:
+            h.update(str(f.relative_to(root)).encode() + b"\0" + f.read_bytes())
+        _CODE_VERSION = f"{simfire.__version__}+{h.hexdigest()[:16]}"
+    return _CODE_VERSION
+
+
+def run_settings(set_name: str, fire: str, weather: str, knobs: dict[str, float], seed: int):
+    """Everything a free-phase run depends on, as stored with it and hashed into its cache
+    key: the code version, the fire-set entry, and the whole :class:`ReplayConfig`."""
+    from simfire import calibrate
+    from simfire.data import fire_set
+
+    f = next(e for e in fire_set.get(set_name) if e.key == fire)
+    cfg = dataclasses.replace(
+        calibrate._config(f, {}, seed),
+        weather_model=weather,
+        score_until="held",
+        **replay_options(knobs),
+    )
+    return {
+        "code": code_version(),
+        "set": set_name,
+        "fire": dataclasses.asdict(f),
+        "config": dataclasses.asdict(cfg),
+    }
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Write ``text`` to a temporary name beside ``path``, then rename it into place."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
 class Runner:
     """Free-phase runs per (fire, weather, setting, seed), kept on disk in ``cache_dir`` (if
-    given) and in memory. :meth:`ensure` runs whatever is missing in parallel."""
+    given) and in memory. :meth:`ensure` runs whatever is missing in parallel. A stored run
+    holds its :func:`run_settings`; its file name is their hash."""
 
     def __init__(self, set_name: str, seeds: int, pool: ProcessPoolExecutor, cache_dir=None):
         self.set_name, self.seeds, self.pool = set_name, seeds, pool
@@ -201,38 +251,36 @@ class Runner:
         self.ran = 0
 
     def _key(self, fire: str, weather: str, knobs: dict[str, float], seed: int) -> str:
-        options = replay_options(knobs)
-        text = json.dumps(
-            {"set": self.set_name, "fire": fire, "weather": weather, "seed": seed, **options},
-            sort_keys=True,
-        )
-        return hashlib.sha256(text.encode()).hexdigest()[:24]
+        settings = run_settings(self.set_name, fire, weather, knobs, seed)
+        text = json.dumps(settings, sort_keys=True, default=str)
+        return hashlib.sha256(text.encode()).hexdigest()[:32]
 
     def _path(self, key: str) -> Path | None:
         return self.cache_dir / f"{key}.json" if self.cache_dir else None
 
     def _get(self, key: str) -> dict[str, Any] | None:
         if key not in self.memory and (p := self._path(key)) and p.exists():
-            self.memory[key] = json.loads(p.read_text())
+            self.memory[key] = json.loads(p.read_text())["run"]
         return self.memory.get(key)
 
     def ensure(self, items: Sequence[tuple[str, str, dict[str, float]]]) -> None:
         """Run every seed of each (fire, weather, knobs) not yet stored."""
         todo: dict[str, tuple] = {}
+        settings: dict[str, dict] = {}
         for fire, weather, knobs in items:
             for s in range(self.seeds):
                 key = self._key(fire, weather, knobs, s)
                 if key not in todo and self._get(key) is None:
                     options = json.dumps(replay_options(knobs), sort_keys=True)
                     todo[key] = (self.set_name, fire, weather, s, options)
+                    settings[key] = run_settings(self.set_name, fire, weather, knobs, s)
         if not todo:
             return
         t0 = time.perf_counter()
         for key, out in zip(todo, self.pool.map(_free_run, todo.values()), strict=True):
             self.memory[key] = out
             if p := self._path(key):
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(json.dumps(out))
+                _write_atomic(p, json.dumps({"settings": settings[key], "run": out}, default=str))
         self.ran += len(todo)
         _say(f"  ran {len(todo)} replays in {time.perf_counter() - t0:.0f} s")
 
@@ -417,7 +465,13 @@ def lofo_table(fit: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def full_stage(
-    set_name: str, settings: dict[str, tuple[str, dict[str, float]]], *, seeds, workers, firms
+    set_name: str,
+    settings: dict[str, tuple[str, dict[str, float]]],
+    *,
+    seeds,
+    workers,
+    firms,
+    keys: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """``simfire diagnose`` (optionally ``--firms``) on ``set_name`` for each named
     (weather, knobs) setting, to 120 h: all-perimeter and free-phase Dice, held overshoot,
@@ -430,6 +484,7 @@ def full_stage(
         opts = replay_options(knobs)
         fires = diagnose.run_set(
             set_name,
+            keys,
             seeds=seeds,
             workers=workers,
             progress=_say,
@@ -687,22 +742,37 @@ def run(args) -> int:
         raise SystemExit(f"fit and held-out sets share fires {sorted(shared)}")
     out = Path(args.out)
     path = out / "report.json"
-    rep: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
-    rep.update(
-        seeds=args.seeds,
-        procedure={
-            "fit_set": args.fit,
-            "fit_fires": fit_keys,
-            "passes": args.passes,
-            "start": START,
-            "grid": GRID,
-            "models": MODELS,
-            "conditions": CONDITIONS,
-            "group_knobs": GROUP_KNOBS,
-            "objective": OBJECTIVE,
-        },
-    )
+    procedure = {
+        "seeds": args.seeds,
+        "fit_set": args.fit,
+        "fit_fires": fit_keys,
+        "holdout_set": args.holdout,
+        "passes": args.passes,
+        "start": START,
+        "grid": {k: list(v) for k, v in GRID.items()},
+        "models": {k: list(v) for k, v in MODELS.items()},
+        "conditions": list(CONDITIONS),
+        "group_knobs": {k: list(v) for k, v in GROUP_KNOBS.items()},
+        "objective": OBJECTIVE,
+        "code": code_version(),
+    }
     stages = STAGES if args.stage == "all" else (args.stage,)
+    rep: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {}
+    if "fit" in stages:
+        rep = {}  # a new fit makes any earlier diagnose or held-out stage stale
+    elif rep.get("procedure") is not None:
+        old = {k: v for k, v in rep["procedure"].items() if k != "code"}
+        if old != {k: v for k, v in procedure.items() if k != "code"}:
+            diff = sorted(k for k in procedure if k != "code" and old.get(k) != procedure[k])
+            raise SystemExit(
+                f"{path} was made with other settings ({', '.join(diff)}); rerun --stage fit "
+                "with these options, or use another --out"
+            )
+        if rep["procedure"].get("code") != procedure["code"]:
+            _say(f"note: {path} was fitted with other code ({rep['procedure'].get('code')})")
+    rep.setdefault("procedure", procedure)
+    rep["seeds"] = args.seeds
+    rep.setdefault("stages", {})
     # One engine thread per worker process (the engine's rayon pool would otherwise start a
     # thread per core in every worker). Results don't depend on it.
     os.environ.setdefault("RAYON_NUM_THREADS", "1")
@@ -711,9 +781,9 @@ def run(args) -> int:
         if "fit" in stages:
             runner = Runner(args.fit, args.seeds, pool, out / "runs")
             rep["fit"] = fit_stage(runner, fit_keys, args.passes)
+            rep["stages"]["fit"] = {"code": code_version(), "new_replays": runner.ran}
             _say(f"fit stage: {runner.ran} new replays")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(rep, indent=1))
+            _write_atomic(path, json.dumps(rep, indent=1))
     if "fit" not in rep and any(s in stages for s in ("diagnose", "holdout")):
         raise SystemExit("run --stage fit first: the later stages use its selected setting")
     sel = rep.get("fit", {}).get("selected")
@@ -727,9 +797,15 @@ def run(args) -> int:
             f"{sel} fitted": (weather, knobs),
         }
         rep["diagnose"] = full_stage(
-            args.fit, settings, seeds=args.seeds, workers=args.workers, firms=not args.no_firms
+            args.fit,
+            settings,
+            seeds=args.seeds,
+            workers=args.workers,
+            firms=not args.no_firms,
+            keys=fit_keys,
         )
-        path.write_text(json.dumps(rep, indent=1))
+        rep["stages"]["diagnose"] = {"code": code_version()}
+        _write_atomic(path, json.dumps(rep, indent=1))
     if "holdout" in stages:
         settings = {"era5 untuned": ("era5", START), f"{sel} fitted": (weather, knobs)}
         rep["holdout"] = full_stage(
@@ -739,9 +815,10 @@ def run(args) -> int:
             workers=args.workers,
             firms=not args.no_firms,
         )
-        path.write_text(json.dumps(rep, indent=1))
+        rep["stages"]["holdout"] = {"code": code_version()}
+        _write_atomic(path, json.dumps(rep, indent=1))
     md = report(rep)
-    (out / "report.md").write_text(md + "\n")
+    _write_atomic(out / "report.md", md + "\n")
     print(md)
     _say(f"done in {time.perf_counter() - t0:.0f} s; {out / 'report.md'}")
     return 0

@@ -57,6 +57,8 @@ def test_a_factor_moves_spread_in_its_fuel_only():
         _sim(ros_adjustment={GR2: 0.0})
     with pytest.raises(ValueError, match="ros_adjustment"):
         _sim(ros_adjustment={GR2: float("nan")})
+    with pytest.raises(ValueError, match="not a fuel model number"):
+        _sim(ros_adjustment={100: 2.0})  # 100 is no fuel model
 
 
 def test_fuel_groups_map_to_fuel_models():
@@ -105,8 +107,18 @@ def test_a_resumed_spinup_gives_the_same_run_under_other_knobs():
     resumed = replay.run(fire, scn, wx, tuned, spinup=first.spinup)
     assert resumed.sim.arrival.tobytes() == plain.sim.arrival.tobytes()
     assert [o.dice for o in resumed.observations] == [o.dice for o in plain.observations]
-    with pytest.raises(ValueError, match="spinup"):
-        replay.run(fire, scn, wx, dataclasses.replace(tuned, spinup_hours=24), spinup=first.spinup)
+    fp = first.spinup["fingerprint"]
+    assert fp["fire"] == fire.irwin_id and fp["weather"][0] == wx.model
+    # Settings that reach the moisture model before ignition must match.
+    for change in ({"spinup_hours": 24}, {"rh_offset": 10.0}, {"moisture": "wet"}):
+        with pytest.raises(ValueError, match=f"differs in .*{next(iter(change))}"):
+            replay.run(fire, scn, wx, dataclasses.replace(tuned, **change), spinup=first.spinup)
+    other = dataclasses.replace(fire, irwin_id="another-fire")
+    with pytest.raises(ValueError, match="differs in .*'fire'"):
+        replay.run(other, scn, wx, tuned, spinup=first.spinup)
+    bare = {k: v for k, v in first.spinup.items() if k != "fingerprint"}
+    with pytest.raises(ValueError, match="no fingerprint"):
+        replay.run(fire, scn, wx, tuned, spinup=bare)
 
 
 def test_replay_options_compose_rate_knobs():
@@ -194,7 +206,98 @@ def test_selection_ties_keep_the_earlier_condition():
 
 
 def test_refuses_shared_fires_and_a_single_fire(tmp_path):
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="share fires"):
         refit.main(["--fit", "holdout", "--holdout", "holdout", "--out", str(tmp_path)])
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="at least two fit fires"):
         refit.main(["--only", "lake-2024", "--out", str(tmp_path)])
+
+
+def test_refuses_a_later_stage_with_other_settings(tmp_path):
+    (tmp_path / "report.json").write_text(json.dumps({"procedure": {"seeds": 5}, "fit": {}}))
+    with pytest.raises(SystemExit, match="other settings .*seeds"):
+        refit.main(["--stage", "diagnose", "--seeds", "3", "--out", str(tmp_path)])
+
+
+# ---- the procedure with a stub pool: no replays --------------------------------------------
+
+#: Where each stub fire's free-phase Dice peaks in wind_factor.
+_PEAK = {
+    "lake-2024": 0.5,
+    "airport-2024": 1.2,
+    "thompson-2024": 0.7,
+    "kartar-2026": 1.0,
+    "chelan-hills-2026": 0.85,
+    "apple-acres-2025": 0.7,
+}
+
+
+class _StubPool:
+    """Stands in for the process pool: a run's Dice depends on its fire and wind factor."""
+
+    def __init__(self):
+        self.tasks = []
+
+    def map(self, fn, tasks):
+        out = []
+        for _set, fire, wx_model, seed, options in tasks:
+            self.tasks.append((fire, wx_model, seed, options))
+            wind = json.loads(options)["wind_factor"]
+            d = max(0.0, 0.6 - abs(wind - _PEAK[fire])) + (0.01 if wx_model == "hrrr" else 0)
+            out.append(_run([d, d], [100, 200], [100, 200], [10.0, 20.0]))
+        return out
+
+
+def test_runner_stores_runs_with_their_settings(tmp_path):
+    pool = _StubPool()
+    r = refit.Runner("fit", 2, pool, tmp_path)
+    r.ensure([("lake-2024", "era5", refit.START)])
+    files = sorted(tmp_path.glob("*.json"))
+    assert len(files) == 2 and not list(tmp_path.glob(".*tmp"))  # renamed into place
+    stored = json.loads(files[0].read_text())
+    cfg = stored["settings"]["config"]
+    assert stored["settings"]["code"] == refit.code_version()
+    assert stored["settings"]["fire"]["key"] == "lake-2024"
+    assert (cfg["score_until"], cfg["max_hours"], cfg["ignition"]) == ("held", 120.0, "nearest")
+    # A new runner reads them back from disk without running anything.
+    again = refit.Runner("fit", 2, _StubPool(), tmp_path)
+    assert again.runs("lake-2024", "era5", refit.START) == r.runs("lake-2024", "era5", refit.START)
+    assert again.pool.tasks == []
+    # The key covers every setting: another seed or weather is another file.
+    assert r._key("lake-2024", "era5", refit.START, 0) != r._key(
+        "lake-2024", "hrrr", refit.START, 0
+    )
+
+
+def test_left_out_fire_is_never_scored_inside_its_fold(monkeypatch):
+    monkeypatch.setattr(refit, "GRID", {**refit.GRID, "wind_factor": (0.5, 0.7, 1.0, 1.2)})
+    monkeypatch.setattr(refit, "MODELS", {"global": ("wind_factor",), "group": ("wind_factor",)})
+    seen = []  # (fold label, fires an evaluation scored)
+    fold = {"label": None}
+    real_search, real_many = refit.search_all, refit.Evaluator.many
+
+    def search_all(runner, fires, passes, label):
+        fold["label"] = label
+        try:
+            return real_search(runner, fires, passes, label)
+        finally:
+            fold["label"] = None
+
+    def many(self, settings):
+        seen.append((fold["label"], tuple(self.fires)))
+        return real_many(self, settings)
+
+    monkeypatch.setattr(refit, "search_all", search_all)
+    monkeypatch.setattr(refit.Evaluator, "many", many)
+    fires = list(_PEAK)
+    out = refit.fit_stage(refit.Runner("fit", 1, _StubPool(), None), fires, passes=2)
+    folds = {label for label, _ in seen if label and label.startswith("without")}
+    assert folds == {f"without {f}" for f in fires}
+    for label, scored in seen:
+        if label and label.startswith("without "):
+            assert label.removeprefix("without ") not in scored
+    # The left-out fire is scored with the knobs chosen without it, which follow the others.
+    lake = out["lofo"]["lake-2024"]
+    pick = lake["conditions"][lake["selected"]]
+    assert pick["knobs"]["wind_factor"] != _PEAK["lake-2024"]
+    expected = max(0.0, 0.6 - abs(pick["knobs"]["wind_factor"] - 0.5)) + 0.01
+    assert pick["left_out"]["free_dice"] == pytest.approx(expected)
