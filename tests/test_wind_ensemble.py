@@ -138,10 +138,10 @@ def test_replay_ensemble_is_deterministic_and_extends(post, tmp_path):
 
     # Burn probability at the last perimeter, written with N16's writers.
     r = e3.burn_probability_result()
-    assert np.array_equal(r.burn_probability, e3.probability[-1])
+    assert np.array_equal(r.burn_probability, e3.probability[-1].astype(np.float32))
     manifest = ensemble.write_ensemble(r, scn, tmp_path, png=False)
     with rasterio.open(tmp_path / manifest["rasters"]["burn_probability"]["file"]) as src:
-        assert np.array_equal(src.read(1), e3.probability[-1])
+        assert np.array_equal(src.read(1), r.burn_probability)
     with pytest.raises(ValueError, match="keep_arrival"):
         again.burn_probability_result()
     with pytest.raises(ValueError, match="wind_member"):
@@ -165,6 +165,28 @@ def test_export_web_carries_a_member_wind(post):
         assert b[1] == pytest.approx(a[1] * fac[first + k])
         assert b[2] == pytest.approx((a[2] + off[first + k]) % 360.0)
     assert moved["config"]["wind_member"] == dataclasses.asdict(member)
+
+
+def test_ten_members_bin_k_over_n_exactly():
+    # With 10 members p = k / 10 sits on the bin edges; float32 rounds 0.1, 0.2 and 0.3 up
+    # into the next bin. Each k lands in its own bin (0 alone, then (0, 0.1], (0.1, 0.2] ...).
+    from types import SimpleNamespace
+
+    k = np.arange(11, dtype=np.uint16).reshape(1, 11)
+    observed = np.ones((1, 11), bool)
+    det = SimpleNamespace(burned=[observed], observed=[observed], held=[False])
+    ens = ensemble.ReplayEnsemble(
+        det,
+        list(range(10)),
+        ensemble.WindSpread(),
+        0,
+        [k],
+        np.ones((1, 11), bool),
+        np.zeros((10, 1)),
+    )
+    rows = ens.scores()["reliability"]
+    assert [r["cells"] for r in rows] == [1] * 11
+    assert [r["forecast_mean"] for r in rows] == pytest.approx([j / 10 for j in range(11)])
 
 
 @pytest.mark.parametrize(

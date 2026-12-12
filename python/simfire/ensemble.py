@@ -414,8 +414,9 @@ class ReplayEnsemble:
 
     @property
     def probability(self) -> list[np.ndarray]:
-        """Burn probability (share of members) at each scored perimeter, float32."""
-        return [(c / self.n).astype(np.float32) for c in self.counts]
+        """Burn probability (share of members) at each scored perimeter, float64. Not float32:
+        there 1/10 rounds above 0.1 and would land in the wrong reliability bin."""
+        return [c / self.n for c in self.counts]
 
     def scores(self, phase: str = "free") -> dict[str, Any]:
         """:func:`score_replay_ensemble` of this ensemble."""
