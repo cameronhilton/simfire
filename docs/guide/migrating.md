@@ -29,7 +29,7 @@ The short version:
 
 ```bash
 # Needs uv (https://docs.astral.sh/uv/) and a Rust toolchain (https://rustup.rs/).
-git clone -b v3 https://github.com/cameronhilton/simfire.git && cd simfire
+# Clone this repository, check out the v3 branch, and from its root:
 uv sync --all-extras          # builds the engine into .venv; [compat] brings PyYAML for v2 configs
 ```
 
@@ -86,7 +86,7 @@ config = Config("my_config.yml",
 | Fuel as `w_0`, `sigma`, `delta`, `M_x` per pixel | A fuel model number per cell (13 Anderson + 40 Scott & Burgan), every size class used; `simfire.fuel_models()` lists them |
 | `environment.moisture` | `simfire.Moisture(dead_1h, dead_10h, dead_100h, live_herb, live_woody)`, or the per-cell moisture model (`moisture_model=True`) |
 | Wind (midflame, ft/min, "toward" direction) | 20-ft wind in m/s (`simfire.mph()`), meteorological "from" direction; `set_weather` / `schedule_weather`; optional terrain wind |
-| Fireline, scratch line, wet line | Hand line, dozer line, wet line, retardant (`apply_treatment(cells, kind)`), with widths and flame-length breaching |
+| Fireline, scratch line, wet line | Treatments with real widths and flame-length breaching (`apply_treatment(cells, kind)`; kinds in [`_core.pyi`](../../python/simfire/_core.pyi)) |
 | Agents (sprites) | `simfire.rl` resources: crews and dozers that move, build line at production rates, and can be burned over |
 | `rendering = True` (pygame) | `simfire.viz.render` / `viz.animate`, `simfire run --out fire.gif`, and the browser viewer |
 
@@ -97,14 +97,14 @@ Each v2 method, what `simfire.compat.v2` does with it, and the native v3 call.
 | v2 | `simfire.compat.v2` | Native v3 |
 |---|---|---|
 | `Config(path)` / `Config(config_dict=...)` | Same; translates keys ([table](#config-keys)) | `Scenario.procedural(...)`, `Scenario.from_landfire(bbox)`, `Scenario.load(dir)`; weather and options are `Simulation` arguments |
-| `FireSimulation(config)` | Same; `treatments=` overrides the line mapping | `scn.simulation(wind_speed=..., wind_from=..., moisture=...)` then `sim.ignite(x, y)` |
+| `FireSimulation(config)` | Same; `treatments=` maps the three line codes to other v3 treatment kinds | `scn.simulation(wind_speed=..., wind_from=..., moisture=...)` then `sim.ignite(x, y)` |
 | `run(time)` → `(fire_map, active)` | Same. An `int` counts updates of `update_rate` minutes; a string (`"2h"`, `"1h 30m"`) is a duration. Stops at `runtime` or when the fire is out | `sim.advance(minutes)`; `sim.is_extinguished` |
 | `fire_map` | Same `BurnStatus` codes, rebuilt from `burn_state` and the lines | `sim.burn_state`, `sim.treatment`, `sim.arrival` |
 | `update_mitigation([(x, y, code)])` | Same. `FIRELINE` → dozer line, `SCRATCHLINE` → hand line, `WETLINE` → wet line. Other codes are skipped with a warning, as in v2. Burning or burned cells can't be treated | `sim.apply_treatment([(x, y), ...], "dozer")` (kinds in `_core.pyi`) |
 | `load_mitigation(map)` | Adds the map's lines. v3 can't erase lines or mark ground burned, so cells marked `BURNING`/`BURNED` are ignited now (with a warning) | `apply_treatment` per kind; `ignite` |
 | `update_agent_positions([(x, y, id)])` | Same bookkeeping (`agent_positions`, `agents`); the fire ignores agents, as in v2 | `simfire.rl` resources move, dig and get burned over |
 | `get_actions()` | Same: `{"fireline": 3, "scratchline": 4, "wetline": 5}` | Treatment kinds; RL action space `MultiDiscrete([9, 2])` |
-| `get_attribute_data()` | Same keys, shapes, units and dtypes. `w_0`, `sigma`, `delta`, `M_x` are **derived** from the fuel table (below), not inputs | `sim.landscape.fuel`, `.elevation` (m), `simfire.fuel_models()` |
+| `get_attribute_data()` | Same keys, shapes, units and dtypes. `w_0`, `sigma`, `delta`, `M_x` are **derived** from the fuel table (below), not inputs. Wind set through `engine_options` (`wind_speed`, `wind_from`, `wind_grid`) is reported in place of `wind.simple` | `sim.landscape.fuel`, `.elevation` (m), `simfire.fuel_models()` |
 | `get_attribute_bounds()` | Same values as v2 (wind speed bounds in mph, as in v2, though the data is ft/min) | none |
 | `supported_attributes()`, `get_disaster_categories()`, `disaster_categories` | Same | none |
 | `get_seeds()` / `set_seeds()` | Same keys where they apply (`elevation`, `fuel`, `fire_initial_position`) plus `spotting`, v3's ember seed. As in v2, changes apply at the next `reset()` | `Landscape.procedural(seed=...)`, `Simulation(seed=...)` |
@@ -112,10 +112,14 @@ Each v2 method, what `simfire.compat.v2` does with it, and the native v3 call.
 | `get_layer_types()` / `set_layer_types()` | Same (either key alone works, fixing v2's `KeyError`) | Choose `Scenario.procedural` or `Scenario.from_landfire` |
 | `reset()` | Same | A new `Simulation`, or `sim.copy()` of a saved state (cheap: the landscape is shared) |
 | `save_gif(path)` | Same path rules. Frames are recorded after each `run()` while `simulation.record` (or `sim.record`) is true, and drawn by v3's renderer | `viz.animate(sim, "fire.gif", minutes=...)`, `simfire run --out fire.gif` |
+| `sim.terrain.fuels`, `sim.terrain.elevations` | `fuels`: per-cell `Fuel` objects (`w_0`, `delta`, `M_x`, `sigma`, derived as in `get_attribute_data`); `elevations` in feet | `sim.landscape.fuel`, `sim.landscape.elevation` (m) |
+| `config.lat_long_box`, `config.landfire_lat_long_box` | For operational configs: `points` (top-left first, as in v2), `center`, `bbox`, `fuel`, `topography` (m). `None` for functional configs | The bounding box you pass to `Scenario.from_landfire(bbox)` |
+| `config.display` | An object with v2's fields (`fire_size`, `agent_size`, ...); no effect | none |
 | `save_spread_graph()` | Raises `NotImplementedError` | `sim.arrival` (arrival minutes per cell); `simfire run --out-dir` writes an arrival-time GeoTIFF and GeoJSON perimeters ([outputs guide](outputs.md)) |
 | `rendering = True` | Raises `NotImplementedError` (no pygame window) | `viz.render(sim)`, `viz.animate`, the [browser viewer](viewer.md) |
 
-The same fire with the compat layer and natively:
+The same fire with the compat layer and natively. The two give identical burn states and
+arrival times (12,698 cells burned or burning after 2 hours, checked on 2026-12-12):
 
 ```python
 # simfire.compat.v2
@@ -132,8 +136,12 @@ import numpy as np
 import simfire
 from simfire import viz
 
-elevation = simfire.Landscape.procedural(225, 225, cell_size=15.24, seed=827).elevation
-land = simfire.Landscape(np.full((225, 225), 4, np.uint8), elevation, 15.24)  # fuel model 4
+cell = 50 * 0.3048  # v2's pixel_scale of 50 ft, in meters
+z = simfire.Landscape.procedural(225, 225, cell_size=cell, seed=827, road=False).elevation
+z = z.astype(float)
+feet = 100 + (z - z.min()) / np.ptp(z) * 200  # rescaled to range_min..range_max, as the compat layer does
+elevation = (feet * 0.3048).astype(np.float32)
+land = simfire.Landscape(np.full((225, 225), 4, np.uint8), elevation, cell)  # fuel model 4
 sim = simfire.Simulation(
     land,
     wind_speed=simfire.mph(7),
@@ -160,8 +168,8 @@ v2's placeholders. Changing these arrays changes nothing in the simulation.
 | v2 key | Translation |
 |---|---|
 | `area.screen_size` `[rows, columns]` | Grid shape (operational data overrides it, as in v2) |
-| `area.pixel_scale` (feet) | Cell size in meters (× 0.3048) |
-| `display.*` | Accepted, no effect (pygame sprite sizes) |
+| `area.pixel_scale` (feet) | Cell size in meters (× 0.3048). With operational data it reads `int(30 / 0.3048)` = 98, as in v2 |
+| `display.*` | Accepted as `config.display`, no effect (pygame sprite sizes) |
 | `simulation.update_rate` | Minutes per update, for `run(int)` |
 | `simulation.runtime` (`"24h"`) | Simulation end; `run` returns `active=False` after it |
 | `simulation.headless` | Accepted; v3 is always headless |
@@ -182,14 +190,16 @@ v2's placeholders. Changing these arrays changes nothing in the simulation.
 | `fire.max_fire_duration` | Ignored (warned): each cell burns for its fuel's residence time, not a number of frames |
 | `fire.diagonal_spread: true` | Accepted (v3 always spreads in every direction) |
 | `environment.moisture` | 1-h dead fuel moisture; 10-h and 100-h get +1 and +2 points, live fuels v3's defaults |
-| `wind.function: simple`, `speed` (mph), `direction` (°) | 20-ft wind speed, and `wind_from = direction + 180`. v2's direction is where the wind blows toward; v3's is where it comes from. v2 applied the speed directly as midflame wind, so the same number spreads fire more slowly in v3 |
+| `wind.function: simple`, `speed` (mph), `direction` (°) | 20-ft wind speed, and `wind_from = direction + 180`. v2's direction is where the wind blows toward; v3's is where it comes from. v2 applied the speed directly as midflame wind, so the same number spreads fire more slowly in v3. `get_attribute_data()` reports the direction as configured, as v2 did |
+| `wind.perlin`, `wind.cfd` blocks while `wind.function` is `simple` | Accepted and ignored, as in v2 |
+| `historical` and `operational` sections no layer uses | Accepted and ignored, as in v2 (`operational` is read only when a layer type is `operational`) |
 
 Refused, each with an `UnsupportedV2Feature` (a `ConfigError` and a `NotImplementedError`) naming
 the alternative:
 
 | v2 key | Use instead |
 |---|---|
-| `wind.function: perlin`, `wind.function: cfd`, `Config(cfd_precompute=True)` | A uniform `simple` wind, or a per-cell field passed as `engine_options={"wind_grid": (speed, wind_from)}`, for example from `Scenario.terrain_wind()` (a port of WindNinja's mass-conserving solver) |
+| `wind.function: perlin`, `wind.function: cfd`, `Config(cfd_precompute=True)` | A uniform `simple` wind, or a per-cell field passed as `engine_options={"wind_grid": (speed, wind_from)}`, for example the grid you get by calling the `DownscaledWind` that `Scenario.terrain_wind()` returns (a port of WindNinja's mass-conserving solver) with a speed and direction |
 | `terrain.*.type: historical`, `fire.fire_initial_position.type: historical` | `simfire replay --fire NAME` or `simfire replay --burnmd STATE/YEAR/NAME --perimeters burnmd` ([replay guide](replay.md)) |
 | `simulation.save_data: true` | Keep what you need from `run()`'s `fire_map`, or write GIS outputs with `simfire.outputs.write_outputs` / `simfire run --out-dir` |
 | `simulation.draw_spread_graph: true` | Arrival times (`sim.native.arrival`, `--out-dir`) |
