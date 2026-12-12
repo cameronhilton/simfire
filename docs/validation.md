@@ -6,6 +6,7 @@ reference implementations, and how well it reproduces real fires. Figures are as
 [replay guide](guide/replay.md); the design is in [design.md](design.md)._
 
 **Summary.**
+
 - The fire-behavior equations match BehavePlus's engine (USFS `behave`) case by case: surface
   fire, crown fire and spotting. The terrain wind solver matches WindNinja. These tests are
   part of the gate.
@@ -168,6 +169,7 @@ those where the observed fire grew < 5%.
 | Apple Acres 2025 | +43° / 30° | +56° | 0.56 | 0.26 → 0.36 | 5,679 / 5,099 ha (**3.88×**) | 9% (0%) | 1,148 m | 92% | 0.3 h late |
 
 No single cause:
+
 1. **Thompson: ignition.** The reported origin is on urban fuel outside the first perimeter.
    The replay's rule picks a cell beside water and town whose burnable region holds only 7% of
    the first perimeter; the simulation fills that pocket and burns away from the real scar.

@@ -105,6 +105,7 @@ at the fire, ignition placement and the missing suppression.
 | Multi-GPU | Not supported |
 
 How it scales today:
+
 - **Engine:** one simulation's spread runs on one thread (the event loop is sequential). The
   `parallel` Cargo feature (rayon, on by default in the Python build, off in wasm) parallelizes
   per-cell setup (fuel beds and spread tables) and the terrain wind solver's matrix products.
@@ -119,6 +120,7 @@ How it scales today:
   processes.
 
 Plan:
+
 1. A batched or multi-process vector environment (Gymnasium `AsyncVectorEnv`, or a Rust
    `VectorEnv` that steps many tasks across threads with the GIL released and returns one NumPy
    batch).

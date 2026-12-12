@@ -18,3 +18,7 @@ web/simfire.wasm
 web/scenarios/
 # Claude Code agent worktrees (local only)
 .claude/worktrees/
+
+# The Pages site (tools/build_site.sh) and mkdocs output
+/_site/
+/site/
