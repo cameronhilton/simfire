@@ -893,6 +893,11 @@ fn fuel_models(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
             d.set_item("load_100h", m.load_100h)?;
             d.set_item("load_herb", m.load_herb)?;
             d.set_item("load_woody", m.load_woody)?;
+            d.set_item("sav_1h", m.sav_1h)?;
+            d.set_item("sav_herb", m.sav_herb)?;
+            d.set_item("sav_woody", m.sav_woody)?;
+            d.set_item("heat_dead", m.heat_dead)?;
+            d.set_item("heat_live", m.heat_live)?;
             Ok(d)
         })
         .collect()
