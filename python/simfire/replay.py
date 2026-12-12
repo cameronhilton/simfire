@@ -383,7 +383,7 @@ class ReplayResult:
             "irwin_id": self.irwin_id,
             "ignition_time": self.ignition_time.isoformat(),
             "ignition_cell": list(self.ignition_cell),
-            "config": asdict(self.config),
+            "config": config_dict(self.config),
             "observations": [{**asdict(o), "time": o.time.isoformat()} for o in self.observations],
         }
         if self.treatments:
@@ -646,6 +646,16 @@ def spinup_fingerprint(fire, scenario, wx, config: ReplayConfig) -> dict[str, An
         "start": config.start,
         "rh_offset": float(config.rh_offset),
     }
+
+
+def config_dict(cfg: ReplayConfig) -> dict[str, Any]:
+    """``cfg`` as the JSON ``config`` of :meth:`ReplayResult.summary` and the viewer export:
+    every field, except ``wind_member`` while it is None (the default), so a plain replay's
+    output is what it was before wind ensembles existed (PLAN N25)."""
+    out = asdict(cfg)
+    if out["wind_member"] is None:
+        del out["wind_member"]
+    return out
 
 
 def _wind_series(cfg: ReplayConfig, wx) -> dict[str, Any]:
@@ -1143,7 +1153,7 @@ def _web_parts(fire, scenario, wx, config, *, progress):
             "origin_lonlat": list(fire.origin) if fire.origin else None,
             "origin_cell": list(scenario.lonlat_to_cell(*fire.origin)) if fire.origin else None,
         },
-        "config": asdict(cfg),
+        "config": config_dict(cfg),
         "sim_start": t0.isoformat(),
         "ignition_time": t_ign.isoformat(),
         "ignition_minutes": res.ignition_minutes,

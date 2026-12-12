@@ -165,6 +165,7 @@ def test_export_web_carries_a_member_wind(post):
         assert b[1] == pytest.approx(a[1] * fac[first + k])
         assert b[2] == pytest.approx((a[2] + off[first + k]) % 360.0)
     assert moved["config"]["wind_member"] == dataclasses.asdict(member)
+    assert "wind_member" not in plain["config"]  # a plain export is unchanged
 
 
 def test_ten_members_bin_k_over_n_exactly():

@@ -505,10 +505,16 @@ def test_summary_adds_the_phase_split_and_keeps_the_old_fields():
         "irwin_id": res.irwin_id,
         "ignition_time": res.ignition_time.isoformat(),
         "ignition_cell": list(res.ignition_cell),
-        "config": dataclasses.asdict(cfg),
+        "config": {k: v for k, v in dataclasses.asdict(cfg).items() if k != "wind_member"},
         "observations": [{**dataclasses.asdict(o), "time": o.time.isoformat()} for o in obs],
     }
     assert {k: v for k, v in s.items() if k != "phases"} == old
+    # A plain replay's config has no wind_member key (PLAN N25 left the default JSON alone).
+    assert "wind_member" not in s["config"]
+    member = replay.WindMember(30.0, index=1)
+    assert replay.config_dict(dataclasses.replace(cfg, wind_member=member))["wind_member"] == (
+        dataclasses.asdict(member)
+    )
     assert set(s["observations"][0]) == {f.name for f in dataclasses.fields(replay.Observation)}
     p = s["phases"]
     assert p["held"] == [False, False, True]
