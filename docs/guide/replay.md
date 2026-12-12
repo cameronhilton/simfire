@@ -351,8 +351,9 @@ fit set (`simfire ensemble-fit`, below). Nothing else, including the weather sou
 **How much to trust it.** On the fit and held-out sets the ensemble beats the single run
 as a probability forecast (positive Brier skill on every held-out fire, higher AUC). Above
 about 0.2 it is overconfident, though: cells it gives 0.9 or more burn less than half the
-time. And a plain Gaussian blur of the single run's footprint scores as well, with no extra
-runs. Treat the burn probability as a spread of plausible footprints under wind error, not
+time. And a plain Gaussian blur of the single run's footprint scores clearly better on
+both Brier skill and AUC (held-out Brier skill +0.27 to +0.28 against the ensemble's +0.16),
+with no extra runs. Treat the burn probability as a spread of plausible footprints under wind error, not
 a calibrated forecast. The numbers are in [PLAN](../PLAN.md), "N25 findings".
 
 **What it prints.** Per scored perimeter: the plain run's Dice, the Dice of the `p ≥ 0.5`
@@ -417,7 +418,11 @@ HTTPS_PROXY=http://127.0.0.1:9 uv run simfire ensemble-fit --workers 6   # cache
 
 Output goes to `~/.cache/simfire/n25/` (`report.md`, `report.json`, `runs/`: one compressed
 file per run holding its burned masks, named by the hash of the code version and its full
-settings). The results are in [PLAN](../PLAN.md), "N25 findings".
+settings). `report.json` also records, per stage, the code version and the git commit with a
+dirty flag (`refit.git_state()`; `simfire refit` records the same). Any change to a `simfire`
+source gives a new code version, so runs are then recomputed. The key doesn't cover the
+cached input data: after re-fetching fires, LANDFIRE or weather, clear `runs/`. The results
+are in [PLAN](../PLAN.md), "N25 findings".
 
 ## Documented suppression lines (BurnMD)
 
