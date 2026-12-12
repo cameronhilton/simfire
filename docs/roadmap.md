@@ -178,9 +178,9 @@ Plan:
 - **Study tooling follow-ups (minor):** the `simfire refit` spin-up fingerprint leaves out canopy
   cover and the weather values (it checks model, span and count only); the `refit` and
   `ensemble-fit` run keys leave out the cached input data (LANDFIRE, weather, perimeters), so
-  clear `runs/` by hand after a re-fetch; later `refit` stages only warn on a code change; the
-  script that re-verified 390 stored refit runs was not kept. `ensemble-fit` runs can't be
-  reused across code versions, because the engine binary isn't byte-reproducible.
+  clear `runs/` by hand after a re-fetch; later `refit` stages only warn on a code change.
+  `ensemble-fit` runs can't be reused across code versions, because the engine binary isn't
+  byte-reproducible.
 
 ## Comparators
 
