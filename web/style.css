@@ -366,6 +366,22 @@ button.primary {
   flex-shrink: 0;
 }
 
+.site-links {
+  display: flex;
+  flex-shrink: 0;
+  gap: 14px;
+}
+
+.site-links a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.site-links a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 #credits {
   padding: 3px 16px;
   border-top: 1px solid var(--line);
