@@ -11,8 +11,10 @@ The short version:
 
 - v2 scripts can run nearly unchanged on `simfire.compat.v2`, a thin compatibility layer that
   keeps v2's `FireSimulation` and `Config` interface.
-- Results will differ from v2. v3 fixes v2's physics bugs ([below](#what-changed-and-why)), so
-  the same config gives a different, more realistic fire.
+- Results will differ from v2. v3 replaces v2's physics simplifications
+  ([below](#what-changed-and-why)), so the same config gives a different fire. v3's fire
+  behavior matches BehavePlus case by case; v2 was not scored on the historical fire set, so
+  the two aren't compared on real fires.
 - For new code, use the native API (`simfire.Simulation`, `simfire.Scenario`, `simfire.rl`).
   The tables below give the native equivalent of every v2 call.
 
@@ -211,7 +213,7 @@ the alternative:
 ### What changed and why
 
 v3 is not a port of v2's physics. The review in the [design doc](../design.md#13-problems-found-and-how-v3-addresses-them)
-found these problems in v2, and v3 fixes each one:
+found these simplifications in v2, and v3 replaces each one:
 
 - **East–west distances on real data.** v2 fetched LANDFIRE in latitude/longitude and treated
   each pixel as a 30 m square. At 38°N a pixel is only about 24 m wide, so east–west spread was
@@ -224,7 +226,7 @@ found these problems in v2, and v3 fixes each one:
 - **Last write wins.** When several burning cells fed the same cell in one update, v2 kept
   whichever rate was written last, an arbitrary choice. v3 takes the earliest arrival.
 - **Moisture of 0.1%.** v2's operational default was 0.001, far drier than real fuel, so
-  everything burned. v3 has realistic presets (`Moisture.dry()` and others) and an optional
+  everything burned. v3 has moisture presets (`Moisture.dry()` and others) and an optional
   model of dead fuel moisture by weather, sun and slope.
 - **Lines as binary barriers.** v2 subtracted a constant from the spread rate on line cells.
   Its lines were one pixel wide whatever `pixel_scale` was, and fire could slip through them

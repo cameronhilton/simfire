@@ -70,10 +70,11 @@ speed is no longer a limit: RL env stepping is under 10% of training time.
 | `_save_data` re-reads and rewrites the whole fire-map history every step (O(n²)) | One arrival-time raster describes a whole run; outputs are written once ([outputs guide](guide/outputs.md)) |
 | Terrain background: matplotlib contour → SVG → svglib → reportlab → PIL, with `sys.stdout` redirected; every frame held as a PIL image | Direct NumPy/matplotlib rendering; the browser viewer draws from engine buffers |
 | CFD wind loads `pregenerated_wind_files/*.npy` from a relative path; `SF_HOME` set as a side effect | Paths are explicit; caches live under `~/.cache/simfire` |
-| Small bugs: `set_layer_types({"fuel": ...})` raises `KeyError`; `update_agent_positions` rescans the grid per agent; `binary_dilation(fuel == 91, [[5,5,5]])` dilates urban cells horizontally only; hard-coded LANDFIRE year index | Code replaced; the compatibility layer keeps the public names ([migration guide](guide/migrating.md)) |
+| Small defects: `set_layer_types({"fuel": ...})` raises `KeyError`; `update_agent_positions` rescans the grid per agent; `binary_dilation(fuel == 91, [[5,5,5]])` dilates urban cells horizontally only; hard-coded LANDFIRE year index | Code replaced; the compatibility layer keeps the public names ([migration guide](guide/migrating.md)) |
 | Tooling from 2022: Poetry with `python = "~3.9"`, mypy 0.991, flake8/black/isort, a leftover GitLab CI, and a CI step that installs Poetry with `curl -sSkL` (TLS verification off) | uv and PEP 621 on Python 3.11+, ruff, one local gate (`tools/check.sh`), GitHub Actions on Linux and macOS |
 
-**SimFire v2: physics.** These matter if the goal is "useful", not only "fast". The Rothermel
+**SimFire v2: physics simplifications.** These matter once results are compared with real
+fires. The Rothermel
 formula in v2's `world/rothermel.py` is a faithful single-size-class implementation and was a
 good starting point.
 
@@ -209,8 +210,8 @@ crate; maturin builds wheels and the wasm build has no imports. Python stays for
 data, RL training and notebooks.
 
 **BehavePlus as the oracle, not v2.** The plan's first phase was to stabilize v2 and record
-golden outputs to compare against. It was skipped: v2's physics has the issues in §1.3, so
-matching it would pin known errors. USFS `behave` (public domain, the BehavePlus engine) is
+golden outputs to compare against. It was skipped: v2's physics has the simplifications in §1.3, so
+matching it would pin them. USFS `behave` (public domain, the BehavePlus engine) is
 the reference instead. `tools/behave_oracle/` generates the fuel table and case-level parity
 CSVs, and the Rust tests compare against them. Matching behave proves the equations, not the
 spread, which is why historical replay exists ([validation.md](validation.md)).
@@ -257,8 +258,9 @@ header (byte-identical on rebuild), about 4 MB in total, regenerated from cached
 use a lossless palette encoding for the fuel-moisture spin-up to fit the budget. The
 alternative, hosting bundles elsewhere, adds a service to maintain.
 
-**Backward compatibility: a thin layer and a guide, not v2-identical numbers.** v3 fixes v2's
-physics (§1.3), so matching v2's results would mean re-adding its errors. `simfire.compat.v2`
+**Backward compatibility: a thin layer and a guide, not v2-identical numbers.** v3 replaces v2's
+physics simplifications (§1.3), so matching v2's results would mean re-adding them. v3 matches
+BehavePlus case by case; v2 was not scored on the historical fire set. `simfire.compat.v2`
 keeps v2's `Config` and `FireSimulation` names, signatures and return shapes on the new engine,
 runs v2's example configs unchanged, and refuses with the v3 alternative what it can't honor
 (Perlin or CFD wind, historical layers, `save_data`, the spread graph, 4-neighbor spread). The

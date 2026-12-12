@@ -27,11 +27,12 @@ that interface should run unchanged. Behaviour ported from v2: the ``BurnStatus`
 ``fire_map``, ``run(time)`` counting updates or parsing time strings, the attribute names and
 their units, the seed and layer-type dictionaries, and the action dictionary.
 
-**It does not reproduce v2's numbers, and is not meant to.** v3's engine fixes v2's physics
-bugs (``docs/design.md`` §1.3): east-west distances on real data, diagonal spread about 41%
-too fast, last-write-wins spread accumulation, burnout counted in frames, and lines as binary
-barriers. v3 uses every fuel size class, applies a wind adjustment factor and matches
-BehavePlus. The same config therefore gives a different (more realistic) fire. Unit
+**It does not reproduce v2's numbers, and is not meant to.** v3's engine replaces v2's physics
+simplifications (``docs/design.md`` §1.3): east-west distances on real data, diagonal spread
+about 41% too fast, last-write-wins spread accumulation, burnout counted in frames, and lines
+as binary barriers. v3 uses every fuel size class, applies a wind adjustment factor and
+matches BehavePlus case by case (v2 was not scored on the historical fire set). The same
+config therefore gives a different fire. Unit
 reinterpretations to know about:
 
 * ``wind.simple.speed`` (mph) is read as the 20-ft wind, as fire weather reports it. v2 used
