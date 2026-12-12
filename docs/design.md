@@ -55,8 +55,10 @@ burning cell. For RL this meant roughly 20–40 env steps/s per worker, with a s
 "benchmark" simulation run in lockstep for the reward.
 
 The v3 engine runs a 512² grid at about 0.06–0.08 ms per simulated minute with spotting and
-crown fire on (`cargo run --release -p simfire-core --example bench`), roughly 2,000× v2. Engine
-speed is no longer a limit: RL env stepping is under 10% of training time.
+crown fire on (`cargo run --release -p simfire-core --example bench`). That bench is a
+different workload (a procedural landscape, very dry fuels, a 12 h fire in 1-minute steps), so
+the two timings are not a like-for-like ratio; they show the order of magnitude. Engine speed is
+no longer a limit: RL env stepping is under 10% of training time.
 
 ### 1.3 Problems found and how v3 addresses them
 
@@ -201,7 +203,7 @@ replanning), BC + DAgger + PPO training and a benchmark with bootstrap CIs are i
 |---|---|---|---|---|
 | Fix Python + NumPy/Numba | 50–100× | Needs a separate JS port | GIL-bound | A stopgap |
 | JAX (vmap on GPU) | Large on CUDA | No | Excellent on CUDA | Weak on Apple Silicon (experimental Metal backend) |
-| **Rust core + PyO3 + WASM** | Measured ~2,000× | Same engine in the browser | Threads without the GIL | **Chosen** |
+| **Rust core + PyO3 + WASM** | Orders of magnitude (§1.2; different workloads) | Same engine in the browser | Threads without the GIL | **Chosen** |
 | TypeScript only | ~Numba | Yes | Awkward | Loses the Python and RL ecosystem |
 
 One deterministic engine serves Python (RL, notebooks, data), the browser and the CLI. The

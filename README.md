@@ -63,7 +63,7 @@ the implementation:
 | | SimFire v2 (MITRE, `main`) | SimFire v3 (this fork, `v3`) |
 |---|---|---|
 | Engine | Python; fire state is a list of pygame sprites, updated per cell in Python | Rust; event-driven minimum-travel-time spread ([engine.rs](crates/simfire-core/src/engine.rs)) |
-| Speed, 512² grid | 125 ms per simulated minute, 4.6 s to initialize ([benchmark](docs/design.md#12-performance)) | ~0.06–0.08 ms per simulated minute with spotting and crown fire on (`cargo run --release -p simfire-core --example bench`) |
+| Speed, 512² grid | 125 ms per step and 4.6 s to initialize on v2's functional chaparral config ([benchmark](docs/design.md#12-performance)) | ~0.06–0.08 ms per simulated minute with spotting and crown fire on, on the v3 bench's procedural landscape (`cargo run --release -p simfire-core --example bench`). Different workloads, so not a like-for-like ratio |
 | Surface fire | Rothermel with the 1-h fuel class only, no midflame wind adjustment | Rothermel/Albini ported from USFS [`behave`](https://github.com/firelab/behave); matches BehavePlus on 31,800 cases |
 | Crown fire, spotting, acceleration | — | Van Wagner / Rothermel / Scott & Reinhardt crown fire (2,016 parity cases), Albini spotting with Schroeder ignition, Alexander acceleration |
 | Fuel moisture | One value set in the config | Optional per-cell dead fuel moisture following sun, slope, shade and a daily cycle (NFDRS 1978) |
