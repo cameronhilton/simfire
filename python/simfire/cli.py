@@ -16,6 +16,10 @@ from simfire import Moisture, Scenario, mph
 from simfire.data.weather import MODELS as WEATHER_MODELS
 from simfire.replay import SCORE_UNTIL
 
+#: Default spread of ``simfire replay --ensemble`` (PLAN N25 findings).
+ENSEMBLE_WIND_FROM_SD = 30.0
+ENSEMBLE_WIND_SPEED_SIGMA = 0.2
+
 MOISTURE = {
     "very-dry": Moisture.very_dry,
     "dry": Moisture.dry,
@@ -374,6 +378,8 @@ def _replay(args: argparse.Namespace) -> int:
         score_until=args.score_until,
     )
     wx = replay.fetch_weather(fire, cfg)
+    if args.ensemble:
+        return _replay_ensemble(fire, scn, wx, cfg, args, treatments)
     results = []
     for k in range(args.seeds):
         t0 = time.perf_counter()
@@ -403,7 +409,7 @@ def _replay_set(args: argparse.Namespace) -> int:
     """Replay every fire of a named set (:mod:`simfire.data.fire_set`) and tabulate skill."""
     import json
 
-    from simfire import replay, viz
+    from simfire import ensemble, replay, viz
     from simfire.data import fire_set, fires, landfire
 
     def say(msg: str) -> None:
@@ -418,7 +424,7 @@ def _replay_set(args: argparse.Namespace) -> int:
     png_dir = Path(args.png) if args.png else None
     if png_dir:
         png_dir.mkdir(parents=True, exist_ok=True)
-    rows, runs = [], {}
+    rows, runs, ens_rows = [], {}, []
     for f in entries:
         fire = fires.fetch(f.irwin_id, refresh=args.refresh, progress=say)
         scn = Scenario.from_landfire(
@@ -445,6 +451,15 @@ def _replay_set(args: argparse.Namespace) -> int:
         )
         wx = replay.fetch_weather(fire, cfg)
         t0 = time.perf_counter()
+        if args.ensemble:
+            ens = ensemble.replay_ensemble(
+                fire, scn, wx, cfg, n=args.ensemble, spread=_wind_spread(args)
+            )
+            print(f"\n{f.key}: {w}x{h} cells, {ens.n} members ({time.perf_counter() - t0:.0f} s)")
+            print(ens.table())
+            ens_rows.append((f, ens.scores("free"), ens.scores("all")))
+            runs[f.key] = ens.summary()
+            continue
         results = [
             replay.run(fire, scn, wx, dataclasses.replace(cfg, seed=args.seed + k))
             for k in range(args.seeds)
@@ -456,6 +471,11 @@ def _replay_set(args: argparse.Namespace) -> int:
         runs[f.key] = {"summary": s, "runs": [r.summary() for r in results]}
         if png_dir:
             viz.save_png(replay.overlay(results[0], scale=args.scale), png_dir / f"{f.key}.png")
+    if ens_rows:
+        print(f"\n{args.set}: wind ensemble of {args.ensemble}, {_wind_spread(args).label()}\n")
+        print(_ensemble_set_table(ens_rows))
+    if args.json:
+        Path(args.json).write_text(json.dumps(runs, indent=2))
     if not rows:
         return 0
     hours = args.max_hours or fire_set.SET_MAX_HOURS
@@ -479,9 +499,90 @@ def _replay_set(args: argparse.Namespace) -> int:
             f"{s['free_perimeters']} / {s['held_perimeters']} | "
             f"{s['held_excess_ha']:,.0f} ha ({'–' if ratio is None else f'{ratio:.2f}'}×) |"
         )
-    if args.json:
-        Path(args.json).write_text(json.dumps(runs, indent=2))
     return 0
+
+
+def _wind_spread(args: argparse.Namespace):
+    from simfire.ensemble import WindSpread
+
+    return WindSpread(args.wind_from_sd, args.wind_speed_sigma, args.wind_corr_hours)
+
+
+def _replay_ensemble(fire, scn, wx, cfg, args: argparse.Namespace, treatments) -> int:
+    """``replay --ensemble N`` for one fire: the plain run, the members, scores, outputs."""
+    import json
+
+    from simfire import ensemble, probscore
+
+    def say(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    spread = _wind_spread(args)
+    t0 = time.perf_counter()
+    ens = ensemble.replay_ensemble(
+        fire,
+        scn,
+        wx,
+        cfg,
+        n=args.ensemble,
+        spread=spread,
+        progress=say,
+        keep_arrival=bool(args.out_dir),
+        treatments=treatments,
+    )
+    print(
+        f"{fire.name} {fire.year}: replay from {cfg.start}, wind ensemble of {ens.n} "
+        f"({spread.label()}; {time.perf_counter() - t0:.1f} s)"
+    )
+    print(ens.table())
+    print("\nreliability, free phase (cells of every free-phase perimeter pooled):")
+    print(probscore.reliability_markdown(ens.scores("free")["reliability"]))
+    if args.json:
+        summary = {"weather": wx.source, "ensemble": ens.summary()}
+        Path(args.json).write_text(json.dumps(summary, indent=2))
+    if args.out_dir:
+        manifest = ensemble.write_ensemble(ens.burn_probability_result(), scn, args.out_dir)
+        files = [r["file"] for r in manifest["rasters"].values()]
+        print(
+            f"burn probability at the last scored perimeter -> {args.out_dir}: {', '.join(files)}"
+        )
+    if args.png:
+        from simfire import replay, viz
+
+        viz.save_png(replay.overlay(ens.deterministic, scale=args.scale), args.png)
+    return 0
+
+
+def _ensemble_set_table(rows) -> str:
+    """Markdown: per fire, the free-phase and all-perimeter probabilistic scores."""
+
+    def f(v, fmt):
+        return "–" if v is None else format(v, fmt)
+
+    out = [
+        "| Fire | Free perimeters | Brier skill, free (all) | AUC ens / det, free | "
+        "Dice p>=0.5 / det, free | Brier ens / det, free |",
+        "|---|---|---|---|---|---|",
+    ]
+    for fire, s, a in rows:
+        out.append(
+            f"| {fire.name.title()} {fire.year} | {s['perimeters']} | "
+            f"{f(s['brier_skill'], '+.3f')} ({f(a['brier_skill'], '+.3f')}) | "
+            f"{f(s['auc'], '.3f')} / {f(s['auc_det'], '.3f')} | "
+            f"{s['dice_p50_median']:.3f} / {s['dice_det_median']:.3f} | "
+            f"{s['brier']:.4f} / {s['brier_det']:.4f} |"
+        )
+
+    def mean(key, which=1):
+        v = [r[which][key] for r in rows if r[which][key] is not None]
+        return float(np.mean(v)) if v else None
+
+    out.append(
+        f"| **Mean** | | {f(mean('brier_skill'), '+.3f')} ({f(mean('brier_skill', 2), '+.3f')}) "
+        f"| {f(mean('auc'), '.3f')} / {f(mean('auc_det'), '.3f')} "
+        f"| {mean('dice_p50_median'):.3f} / {mean('dice_det_median'):.3f} | |"
+    )
+    return "\n".join(out)
 
 
 def _rl_baselines(args: argparse.Namespace) -> int:
@@ -918,6 +1019,47 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--json", help="write the scores as JSON here")
     rp.add_argument("--png", help="write a PNG of the last perimeter over the simulation")
     rp.add_argument("--scale", type=int, default=1)
+    we = rp.add_argument_group(
+        "wind-uncertainty ensemble (PLAN N25; opt-in): burn probability from perturbed wind, "
+        "scored against the observed perimeters"
+    )
+    we.add_argument(
+        "--ensemble",
+        type=positive_int,
+        metavar="N",
+        help="after the plain replay, run N members whose hourly wind direction and speed "
+        "are perturbed (member k: ember seed --seed + k), and score the burn probability "
+        "(Brier skill against the plain run, reliability, AUC, Dice of p >= 0.5) on the free "
+        "phase and on every perimeter",
+    )
+    we.add_argument(
+        "--wind-from-sd",
+        type=non_negative_float,
+        default=ENSEMBLE_WIND_FROM_SD,
+        metavar="DEG",
+        help="sd of the offset added to the wind direction, degrees (default "
+        f"{ENSEMBLE_WIND_FROM_SD:g}, chosen on the fit set; PLAN N25)",
+    )
+    we.add_argument(
+        "--wind-speed-sigma",
+        type=non_negative_float,
+        default=ENSEMBLE_WIND_SPEED_SIGMA,
+        metavar="S",
+        help="log-sd of the factor on the wind speed (lognormal, median 1; default "
+        f"{ENSEMBLE_WIND_SPEED_SIGMA:g}, chosen on the fit set)",
+    )
+    we.add_argument(
+        "--wind-corr-hours",
+        type=positive_float,
+        metavar="H",
+        help="let each member's offset and factor drift as an AR(1) series with this "
+        "correlation time (default: constant over the run)",
+    )
+    we.add_argument(
+        "--out-dir",
+        help="single fire: write the burn probability and arrival percentiles at the last "
+        "scored perimeter here (as `simfire run --ensemble`), plus ensemble.json",
+    )
     rp.set_defaults(func=_replay)
 
     bm = sub.add_parser(
@@ -959,6 +1101,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     refit.add_arguments(rf)
     rf.set_defaults(func=refit.run)
+
+    from simfire import ensemble_fit
+
+    ef = sub.add_parser(
+        "ensemble-fit",
+        help="choose the wind spread of replay ensembles by Brier skill on the fit set's "
+        "free phase, with leave-one-fire-out (PLAN N25)",
+    )
+    ensemble_fit.add_arguments(ef)
+    ef.set_defaults(func=ensemble_fit.run)
 
     b = sub.add_parser("rl-baselines", help="score the baseline policies on the RL task")
     b.add_argument("--size", type=int, default=64)
@@ -1093,6 +1245,13 @@ _IGNORED: dict[str, list[tuple[tuple[str, ...], object, str]]] = {
             lambda a: a.wind_model != "terrain",
             "--wind-mesh sets the terrain wind mesh (--wind-model terrain)",
         ),
+        (
+            ("wind_from_sd", "wind_speed_sigma", "wind_corr_hours", "out_dir"),
+            lambda a: not a.ensemble,
+            "these set the wind-uncertainty ensemble; add --ensemble N",
+        ),
+        (("seeds",), lambda a: a.ensemble, "--ensemble gives each member its own ember seed"),
+        (("out_dir",), lambda a: a.set, "--out-dir writes one fire's burn probability"),
     ],
 }
 

@@ -317,3 +317,243 @@ def summary(result: EnsembleResult, cell_size: float) -> str:
         f"{result.n} members: burned {np.median(areas):,.0f} ha median "
         f"[{areas.min():,.0f}-{areas.max():,.0f}]; {at}"
     )
+
+
+# ---- wind-uncertainty ensembles of a historical replay (PLAN N25) ---------------------------
+
+
+@dataclass(frozen=True)
+class WindSpread:
+    """How far a replay ensemble's members spread the hourly wind (PLAN N25;
+    :class:`simfire.replay.WindMember`): the sd of the direction offset (degrees), the log-sd
+    of the speed factor, and the correlation time in hours (None: each member's offset and
+    factor are constant over the run). All zero: members differ by ember seed only."""
+
+    dir_sd: float = 0.0
+    speed_sigma: float = 0.0
+    corr_hours: float | None = None
+
+    def member(self, seed: int, index: int):
+        from simfire.replay import WindMember
+
+        return WindMember(self.dir_sd, self.speed_sigma, self.corr_hours, seed, index)
+
+    def label(self) -> str:
+        corr = "constant" if self.corr_hours is None else f"AR(1) {self.corr_hours:g} h"
+        return f"direction sd {self.dir_sd:g}°, speed log-sd {self.speed_sigma:g}, {corr}"
+
+
+#: Phases a replay ensemble is scored on: the free phase (PLAN N24; the default) or every
+#: scored perimeter.
+SCORE_PHASES = ("free", "all")
+
+
+def score_replay_ensemble(
+    prob: Sequence[np.ndarray],
+    det: Sequence[np.ndarray],
+    observed: Sequence[np.ndarray],
+    held: Sequence[bool],
+    domain: np.ndarray,
+    *,
+    phase: str = "free",
+) -> dict[str, Any]:
+    """Scores of a replay ensemble from, per scored perimeter ``i``, the burn probability
+    ``prob[i]``, the deterministic run's burned mask ``det[i]`` and the observed mask
+    ``observed[i]``.
+
+    ``phase="free"`` scores the free phase (:func:`simfire.replay.free_phase` of ``held``),
+    ``"all"`` every perimeter. On the ``domain`` cells
+    (:func:`simfire.probscore.replay_domain`), pooled over those perimeters: the Brier score
+    of the ensemble and of the deterministic run, the Brier skill score against it, both
+    AUCs and the reliability table (:func:`simfire.probscore.score_periods`). Over the whole
+    grid, as replay Dice is: the Dice of the ``p >= 0.5`` footprint and of the deterministic
+    run per perimeter, and their medians over the phase."""
+    from simfire import probscore
+    from simfire.replay import free_phase
+
+    if phase not in SCORE_PHASES:
+        raise ValueError(f"phase must be one of {SCORE_PHASES}, got {phase!r}")
+    n = free_phase(held) if phase == "free" else len(held)
+    out = probscore.score_periods(prob[:n], det[:n], observed[:n], domain)
+    d50 = [probscore.dice(p >= 0.5, o) for p, o in zip(prob[:n], observed[:n], strict=True)]
+    ddet = [probscore.dice(d, o) for d, o in zip(det[:n], observed[:n], strict=True)]
+    return {
+        "phase": phase,
+        "perimeters": n,
+        **out,
+        "dice_p50": d50,
+        "dice_det": ddet,
+        "dice_p50_median": float(np.median(d50)),
+        "dice_det_median": float(np.median(ddet)),
+    }
+
+
+@dataclass
+class ReplayEnsemble:
+    """A replay's wind-uncertainty ensemble (:func:`replay_ensemble`)."""
+
+    #: The plain replay (the config as given, no wind perturbation): the reference.
+    deterministic: Any
+    #: Each member's :class:`simfire.replay.WindMember`.
+    members: list
+    spread: WindSpread
+    seed: int
+    #: Per scored perimeter: how many members had burned each cell (uint16).
+    counts: list[np.ndarray]
+    #: The scoring domain (:func:`simfire.probscore.replay_domain`).
+    domain: np.ndarray
+    #: (members, perimeters): each member's Dice at each scored perimeter.
+    member_dice: np.ndarray
+    #: (members, rows, cols) float32 arrival in minutes after ignition, ``inf`` where not
+    #: burned by the last scored perimeter (``replay_ensemble(keep_arrival=True)``), or None.
+    arrival: np.ndarray | None = None
+
+    @property
+    def n(self) -> int:
+        return len(self.members)
+
+    @property
+    def probability(self) -> list[np.ndarray]:
+        """Burn probability (share of members) at each scored perimeter, float32."""
+        return [(c / self.n).astype(np.float32) for c in self.counts]
+
+    def scores(self, phase: str = "free") -> dict[str, Any]:
+        """:func:`score_replay_ensemble` of this ensemble."""
+        det = self.deterministic
+        return score_replay_ensemble(
+            self.probability, det.burned, det.observed, det.held, self.domain, phase=phase
+        )
+
+    def summary(self) -> dict[str, Any]:
+        """JSON-ready: the spread, member inputs, the deterministic run's summary, each
+        member's Dice per perimeter, and the scores on the free phase and every perimeter."""
+        return {
+            "members": self.n,
+            "seed": self.seed,
+            "spread": asdict(self.spread),
+            "member_inputs": [asdict(m) for m in self.members],
+            "deterministic": self.deterministic.summary(),
+            "member_dice": self.member_dice.tolist(),
+            "scores": {phase: self.scores(phase) for phase in SCORE_PHASES},
+        }
+
+    def table(self) -> str:
+        """Per perimeter: observed area, the Dice of the deterministic run, of the
+        ``p >= 0.5`` footprint and of the members (median and range); then a line of scores
+        per phase."""
+        from simfire import probscore
+
+        det = self.deterministic
+        prob = self.probability
+        rows = [
+            f"{'perimeter (UTC)':17s} {'hours':>6s} {'observed ha':>11s} {'det Dice':>8s} "
+            f"{'p>=0.5 Dice':>11s} {'member Dice median [range]'}"
+        ]
+        for i, o in enumerate(det.observations):
+            md = self.member_dice[:, i]
+            d50 = probscore.dice(prob[i] >= 0.5, det.observed[i])
+            rows.append(
+                f"{o.time:%Y-%m-%d %H:%M} {o.hours:6.1f} {o.obs_ha:11,.0f} {o.dice:8.3f} "
+                f"{d50:11.3f} {np.median(md):.3f} [{md.min():.3f}-{md.max():.3f}]"
+                + "  (held)"
+                * det.held[i]
+            )
+        rows += [score_line(self.scores(phase)) for phase in SCORE_PHASES]
+        return "\n".join(rows)
+
+    def burn_probability_result(self) -> EnsembleResult:
+        """The members' arrival times as an :class:`EnsembleResult` (minutes after ignition,
+        up to the last scored perimeter), for :func:`write_ensemble`. Needs
+        ``replay_ensemble(keep_arrival=True)``."""
+        if self.arrival is None:
+            raise ValueError("run replay_ensemble(keep_arrival=True) to keep arrival times")
+        minutes = self.deterministic.observations[-1].hours * 60.0
+        return EnsembleResult(self.members, self.arrival, minutes, self.spread, self.seed)
+
+
+def _f(v: float | None, fmt: str) -> str:
+    return "–" if v is None else format(v, fmt)
+
+
+def score_line(s: dict[str, Any]) -> str:
+    """One line for a :func:`score_replay_ensemble` result."""
+    name = "free phase" if s["phase"] == "free" else "all perimeters"
+    return (
+        f"{name} ({s['perimeters']} perimeters, {s['domain_cells']:,} burnable cells): "
+        f"Brier {s['brier']:.4f} vs deterministic {s['brier_det']:.4f}, "
+        f"skill {_f(s['brier_skill'], '+.3f')}; AUC {_f(s['auc'], '.3f')} vs "
+        f"{_f(s['auc_det'], '.3f')}; Dice median p>=0.5 {s['dice_p50_median']:.3f} vs "
+        f"{s['dice_det_median']:.3f}"
+    )
+
+
+def replay_ensemble(
+    fire,
+    scenario: Scenario,
+    wx,
+    config,
+    *,
+    n: int,
+    spread: WindSpread,
+    progress=None,
+    keep_arrival: bool = False,
+    treatments: Sequence = (),
+) -> ReplayEnsemble:
+    """Replay ``fire`` once as configured (the deterministic run), then ``n`` times with
+    perturbed wind (PLAN N25): member ``k`` gets ``spread.member(config.seed, k)`` as its
+    ``wind_member`` and the ember seed ``config.seed + k``. Members resume the deterministic
+    run's fuel spin-up, which is exact (wind doesn't reach the moisture model).
+
+    Deterministic from (fire, scenario, weather, config, n, spread). Member ``k`` doesn't
+    depend on ``n``, so a larger ensemble extends a smaller one, and with a zero spread
+    member 0 is exactly the deterministic run. Keeps one count grid per scored perimeter,
+    and with ``keep_arrival`` every member's arrival times (``4 * n * rows * cols`` bytes)."""
+    import dataclasses
+
+    from simfire import probscore, replay
+
+    if n < 1:
+        raise ValueError(f"an ensemble needs at least 1 member, got {n}")
+    if config.wind_member is not None:
+        raise ValueError("config.wind_member must be None: the ensemble sets it per member")
+    say = progress or (lambda msg: None)
+    det = replay.run(
+        fire,
+        scenario,
+        wx,
+        config,
+        progress=say,
+        keep_spinup=True,
+        keep_burned=True,
+        treatments=treatments,
+    )
+    hours = [o.hours for o in det.observations]
+    counts = [np.zeros(m.shape, np.uint16) for m in det.burned]
+    members, dice = [], []
+    arrival = np.empty((n, *scenario.landscape.shape), np.float32) if keep_arrival else None
+    for k in range(n):
+        member = spread.member(config.seed, k)
+        cfg = dataclasses.replace(config, seed=config.seed + k, wind_member=member)
+        res = replay.run(
+            fire,
+            scenario,
+            wx,
+            cfg,
+            spinup=det.spinup,
+            keep_burned=True,
+            treatments=treatments,
+        )
+        if [o.hours for o in res.observations] != hours:
+            raise RuntimeError("an ensemble member scored different perimeters")
+        for c, b in zip(counts, res.burned, strict=True):
+            c += b
+        if arrival is not None:
+            a = res.sim.arrival
+            arrival[k] = np.where(a <= res.sim.time, a - res.ignition_minutes, np.inf)
+        members.append(member)
+        dice.append([o.dice for o in res.observations])
+        say(f"member {k + 1}/{n}: Dice {', '.join(f'{d:.3f}' for d in dice[-1])}")
+    domain = probscore.replay_domain(scenario.landscape.fuel, det.start_cells)
+    return ReplayEnsemble(
+        det, members, spread, config.seed, counts, domain, np.array(dice), arrival
+    )
