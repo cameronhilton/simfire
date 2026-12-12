@@ -6,8 +6,8 @@ BehavePlus and real fires is in [validation.md](validation.md). Open work is in
 [roadmap.md](roadmap.md)._
 
 SimFire v3 was written by [Cameron Hilton](https://github.com/cameronhilton), with Claude (Anthropic) as a
-coding agent: most commits were co-authored with it, every change went through the gate
-(`tools/check.sh`), and larger changes were reviewed by separate AI-agent sessions that had not
+coding agent: nearly all commits were co-authored with it, every change since the gate
+(`tools/check.sh`) was added early in the branch went through it, and larger changes were reviewed by separate AI-agent sessions that had not
 written the code. `AGENTS.md` is the contract those agents work under. It is a
 rewrite of MITRE's SimFire v2 and folds in the role of MITRE's SimHarness. Both MITRE projects
 are by the MITRE Fireline team (see the [README](../README.md#credits-and-license) and
