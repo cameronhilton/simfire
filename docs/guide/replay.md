@@ -26,17 +26,16 @@ ignition (after the spin-up) and groups them into connected regions, the cells s
 can reach from each other without breaching a road, stream or other non-burnable barrier
 (4-connected; why is in the comment above `replay.burnable_regions`). It takes the burnable
 cell inside the earliest perimeter nearest the origin whose region has at least 500 cells
-(`--ignition nearest`, the default). The opt-in `--ignition region` (PLAN N29) goes one step
+(`--ignition nearest`, the default). The opt-in `--ignition region` (N29) goes one step
 further: if another region holds more of the earliest perimeter, it moves to that region's
 cell nearest the origin; otherwise nothing moves. A replay that falls
-into a pocket beside the real scar can't burn into it (Thompson 2024 did; PLAN "N29
-findings"). The rule only counts perimeter cells per region: where flames breach the
+into a pocket beside the real scar can't burn into it (Thompson 2024 did; [validation N29](../validation.md#ignition-region-rule-n29)). The rule only counts perimeter cells per region: where flames breach the
 barriers between regions, or the winning region is much smaller and wins by a few cells, the
-old start can be the better one (PLAN N29 has the held-out record).
+old start can be the better one ([validation N29](../validation.md#ignition-region-rule-n29) has the held-out record).
 
 The default example is the 2024 Post Fire near Gorman (6,300 ha of grass and shrub, mostly
 wildland), 5 ember seeds, default ignition rule (the opt-in region rule moves Post's
-ignition and scores lower on it, PLAN N29):
+ignition and scores lower on it, N29):
 
 | Perimeter (UTC) | Hours | Observed ha | Simulated ha, median [range] | Dice, median [range] |
 |---|---|---|---|---|
@@ -56,7 +55,7 @@ draws, so compare ensembles, not single runs.
 ## Free and held perimeters
 
 Many real fires stop growing after a day or two because crews hold them, but the
-simulation keeps burning. So every replay also splits its scores by phase (PLAN N24):
+simulation keeps burning. So every replay also splits its scores by phase ([N24](../validation.md#free-and-held-phases-n24)):
 
 - A scored perimeter is **held** when its observed area grew less than 5% over the largest
   earlier one (`replay.HELD_GROWTH`), so the real fire had (nearly) stopped. The first
@@ -109,7 +108,7 @@ earlier one are WFIGS placeholder or partial records and are skipped. Fuel share
 LANDFIRE FBFM40 groups inside the final perimeter (GR grass, GS grass-shrub, SH shrub, TU timber
 understory, TL timber litter, NB non-burnable). Results for 5 ember seeds, untuned (Dec 2026),
 with the default ignition rule (the opt-in region rule moves Post, Bridge and Pearl Hill,
-see PLAN "N29 findings"):
+see [validation N29](../validation.md#ignition-region-rule-n29)):
 
 | Fire | Fuels in the scar | Scored (h) | Observed ha | Simulated ha, median [range] | Dice median | Dice last | Runs at edge | What goes wrong |
 |---|---|---|---|---|---|---|---|---|
@@ -128,7 +127,7 @@ see PLAN "N29 findings"):
 
 This table predates the [free/held split](#free-and-held-perimeters). `--set` now also prints
 free-phase Dice, perimeter counts and held overshoot per fire. For this set (3 seeds, from the
-stored diagnose runs), the split is in [PLAN](../PLAN.md), "N24 findings".
+stored diagnose runs), the split is in [validation N24](../validation.md#free-and-held-phases-n24).
 
 Across the ten fires, the median per-fire Dice is 0.48 (range 0.14–0.73). Without suppression
 the simulation usually overshoots: in 5 of 10 fires it ends more than 1.5× the observed area,
@@ -176,7 +175,7 @@ HTTPS_PROXY=http://127.0.0.1:9 uv run simfire diagnose --set fit --seeds 3 \
 The masks come from the run's arrival times, so the replay's own scores are unchanged.
 Medians over seeds; the JSON keeps every run. Like the held-out scores, a held-out
 diagnosis is for the record: don't pick fixes from it. The definitions and thresholds are in
-`python/simfire/diagnose.py`; the fit-set results are in [PLAN](../PLAN.md), "N22 findings".
+`python/simfire/diagnose.py`; the fit-set results are in [validation N22](../validation.md#where-the-error-comes-from-n22).
 `--weather-model` and `--wind-model` (and `--wind-mesh`) take the replay's options, so a set
 can be diagnosed under each weather source and wind model.
 
@@ -204,7 +203,7 @@ weather from a model other than the config's. A fire directory's `weather.json` 
 `export-web --replay DIR --weather-model hrrr` fetches HRRR instead and says so. The viewer
 export records the model in `replay.config.weather_model` and `replay.weather.source.model`.
 Open-Meteo's CC BY 4.0 terms and attribution apply to both sources. HRRR itself is NOAA data
-(see `NOTICE`). Whether HRRR improves skill is in [PLAN](../PLAN.md), N23.
+(see `NOTICE`). Whether HRRR improves skill is in [validation N23](../validation.md#weather-source-hrrr-n23).
 
 ### Satellite detections (NASA FIRMS)
 
@@ -271,7 +270,7 @@ hourly arrival time:
   pixel (about 375 m) ahead of the fire. The raw footprint overshoots the burned area; the
   clipped Dice removes the overshoot outside the final perimeter.
 
-The fit-set results and what they say are in [PLAN](../PLAN.md), "N28 findings". The FIRMS
+The fit-set results and what they say are in [validation N28](../validation.md#satellite-detections-n28). The FIRMS
 acknowledgment is in `NOTICE` and `ACKNOWLEDGMENTS.md`.
 
 ### Calibration knobs and `simfire refit`
@@ -286,8 +285,8 @@ none is a CLI flag of `simfire replay`: they exist for calibration.
 | `ember_rate` | Embers per MW of fireline intensity per m of front (None: the engine's) |
 | `rh_offset` | Percentage points added to relative humidity (a stand-in for a dead-moisture offset) |
 
-`python -m simfire.calibrate` is the first round (PLAN N2: ember rate, wind, RH on all
-perimeters). `simfire refit` is the second (PLAN N27). It fits on the fit set only, and
+`python -m simfire.calibrate` is the first round (N2: ember rate, wind, RH on all
+perimeters). `simfire refit` is the second (N27). It fits on the fit set only, and
 scores the free phase only (the perimeters before the observed fire was first held), so
 overshoot after containment is never fitted:
 
@@ -314,11 +313,11 @@ Output goes to `~/.cache/simfire/n27/` (`--out`): `report.md`, `report.json` and
 one file per finished replay so an interrupted run resumes. Each file holds the replay's
 full settings and the code version (a hash of the `simfire` sources and the compiled
 engine), and its name is their hash, so a run made by other code or settings is never
-reused. A later `--stage` refuses a `report.json` made with other options. The results are in [PLAN](../PLAN.md), "N27 findings". No knob default has changed.
+reused. A later `--stage` refuses a `report.json` made with other options. The results are in [validation N27](../validation.md#calibration-n2-n27). No knob default has changed.
 
 ### Wind-uncertainty ensembles
 
-The single largest per-fire error is wind direction (PLAN N22, N28): the weather source's
+The single largest per-fire error is wind direction ([N22, N28](../validation.md#where-the-error-comes-from-n22)): the weather source's
 wind can run 40–145° off the way the fire actually grew. An ensemble turns that uncertainty
 into a burn probability instead of one confident, wrong footprint. It is opt-in; without
 `--ensemble` a replay is exactly what it was.
@@ -354,11 +353,11 @@ about 0.2 it is overconfident, though: cells it gives 0.9 or more burn less than
 time. And a plain Gaussian blur of the single run's footprint scores clearly better on
 both Brier skill and AUC (held-out Brier skill +0.27 to +0.28 against the ensemble's +0.16),
 with no extra runs. Treat the burn probability as a spread of plausible footprints under wind error, not
-a calibrated forecast. The numbers are in [PLAN](../PLAN.md), "N25 findings".
+a calibrated forecast. The numbers are in [validation N25](../validation.md#wind-uncertainty-ensembles-n25).
 
 **What it prints.** Per scored perimeter: the plain run's Dice, the Dice of the `p ≥ 0.5`
 footprint and the members' Dice. Then one line of scores for the free phase (the default
-for every score here; PLAN N24) and one for all perimeters, and the free-phase reliability
+for every score here; N24) and one for all perimeters, and the free-phase reliability
 table. `--out-dir` writes the burn probability and arrival-time percentiles at the last
 scored perimeter with the same writers as `simfire run --ensemble` (`burn_probability.tif`,
 `arrival_p10/p50/p90.tif`, P50/P90 perimeters, `ensemble.json`).
@@ -422,7 +421,7 @@ settings). `report.json` also records, per stage, the code version and the git c
 dirty flag (`refit.git_state()`; `simfire refit` records the same). Any change to a `simfire`
 source gives a new code version, so runs are then recomputed. The key doesn't cover the
 cached input data: after re-fetching fires, LANDFIRE or weather, clear `runs/`. The results
-are in [PLAN](../PLAN.md), "N25 findings".
+are in [validation N25](../validation.md#wind-uncertainty-ensembles-n25).
 
 ## Documented suppression lines (BurnMD)
 
@@ -459,6 +458,6 @@ so a line can only stop a simulation that is not already past it, and any skill 
 after the real fire stopped mostly measures the line's position, not the model. On Poodle
 2020 every line was mapped 70 h or more after discovery, when the untreated simulation had
 already burned 99.6% of the line cells, so skill was identical with and without lines
-(details: [PLAN](../PLAN.md), "N20 BurnMD findings", item 6). That table's 120 h row,
+(details: [validation N20](../validation.md#burnmd-n20)). That table's 120 h row,
 which carries the last perimeter forward, came from a one-off script, not from this
 command, which scores only BurnMD's own perimeters.

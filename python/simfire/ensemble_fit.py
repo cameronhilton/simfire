@@ -1,4 +1,4 @@
-"""Choose the wind-perturbation spread of replay ensembles on the fit set (PLAN N25).
+"""Choose the wind-perturbation spread of replay ensembles on the fit set (N25).
 
 Run it with ``simfire ensemble-fit`` or ``uv run python -m simfire.ensemble_fit`` (``--help``
 for options). It reads the fit and held-out fires, LANDFIRE clips and ERA5 and HRRR weather
@@ -8,7 +8,7 @@ For every fit fire, weather condition (:data:`CONDITIONS`) and spread on a small
 (:data:`DIR_SDS` × :data:`SPEED_SIGMAS`, constant per member), it runs the members of a
 wind-uncertainty ensemble (:func:`simfire.ensemble.replay_ensemble`: member ``k`` has
 :class:`~simfire.replay.WindMember` index ``k`` and ember seed ``k``), and the plain replay
-of each condition. Runs stop after the free phase (``score_until="held"``, PLAN N24), the
+of each condition. Runs stop after the free phase (``score_until="held"``, N24), the
 phase every score here uses.
 
 Scores (:func:`simfire.ensemble.score_replay_ensemble`), per fire on the burnable cells of

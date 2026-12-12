@@ -311,8 +311,8 @@ def hourly_values(
     added to each direction to turn it into the grid frame.
 
     ``wind_from_offset`` (degrees) and ``wind_speed_scale`` (factor), one value per hour of
-    ``wx`` each, perturb the wind hour by hour: a wind-uncertainty ensemble member (PLAN
-    N25, :class:`simfire.replay.WindMember`). None leaves the wind as given.
+    ``wx`` each, perturb the wind hour by hour: a wind-uncertainty ensemble member
+    (N25, :class:`simfire.replay.WindMember`). None leaves the wind as given.
     """
     if not (np.isfinite(wind_factor) and wind_factor >= 0):
         raise ValueError(f"wind_factor must be finite and >= 0, got {wind_factor}")

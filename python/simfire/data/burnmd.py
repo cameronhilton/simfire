@@ -13,7 +13,7 @@ Get the data once (≈362 MB zip, 1.1 GB extracted) from https://github.com/mitr
 the ``XX_LINES_<year>``, ``XX_POINTS_<year>`` and ``XX_POLYGONS_<year>`` shapefiles. The
 default ``<root>`` is ``<cache_root()>/burnmd/BurnMD`` (``~/.cache/simfire/burnmd/BurnMD``).
 
-What this module smooths over (see ``docs/PLAN.md``, "N20 BurnMD findings"):
+What this module smooths over (see ``docs/validation.md``, N20):
 
 - Rows are archived versions of NIFS features (``GDB_FROM_D``/``GDB_TO_DAT``). A line is kept
   once, at its latest version, with the time it was first seen in the archive.

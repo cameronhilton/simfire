@@ -1,4 +1,4 @@
-"""Offline tests of the NASA FIRMS client and the satellite arrival map (PLAN N28).
+"""Offline tests of the NASA FIRMS client and the satellite arrival map (N28).
 
 The fixture ``tests/data/firms_apple_acres_2025/`` holds two days of real VIIRS detections
 over Apple Acres 2025 as FIRMS returned them (public NASA data; no key, no URL)."""

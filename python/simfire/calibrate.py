@@ -123,7 +123,7 @@ GROWTH_FRACTION = 0.9
 def growth_phase(obs_ha) -> int:
     """How many leading perimeters (areas ``obs_ha``, oldest first) are the growth phase.
 
-    Not the same as :func:`simfire.replay.free_phase` (PLAN N24), which ends before the first
+    Not the same as :func:`simfire.replay.free_phase` (N24), which ends before the first
     perimeter that grew < 5% over the largest earlier one. The growth phase looks ahead to the
     largest area and can end while the fire still grows (Thompson, Kartar) or run past a
     stall (Lake, Airport). N2's fit objective and its recorded numbers use this one, so it stays."""

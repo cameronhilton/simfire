@@ -53,13 +53,13 @@ viewer images.
 
 v2 is a Python/pygame simulator built to feed MITRE's SimHarness RL harness. By late 2026 its
 pinned dependencies no longer installed on current Python, and the LANDFIRE page it scraped
-had gone away ([PLAN §1](docs/PLAN.md#1-tldr)). v3 keeps the goal and the license and replaces
+had gone away ([design §1](docs/design.md#1-why-a-rewrite)). v3 keeps the goal and the license and replaces
 the implementation:
 
 | | SimFire v2 (MITRE, `main`) | SimFire v3 (this fork, `v3`) |
 |---|---|---|
 | Engine | Python; fire state is a list of pygame sprites, updated per cell in Python | Rust; event-driven minimum-travel-time spread ([engine.rs](crates/simfire-core/src/engine.rs)) |
-| Speed, 512² grid | 125 ms per simulated minute, 4.6 s to initialize ([PLAN benchmark](docs/PLAN.md#performance-benchmark-functional-config-chaparral-m4-pro-headless)) | ~0.06–0.08 ms per simulated minute with spotting and crown fire on (`cargo run --release -p simfire-core --example bench`) |
+| Speed, 512² grid | 125 ms per simulated minute, 4.6 s to initialize ([benchmark](docs/design.md#12-performance)) | ~0.06–0.08 ms per simulated minute with spotting and crown fire on (`cargo run --release -p simfire-core --example bench`) |
 | Surface fire | Rothermel with the 1-h fuel class only, no midflame wind adjustment | Rothermel/Albini ported from USFS [`behave`](https://github.com/firelab/behave); matches BehavePlus on 31,800 cases |
 | Crown fire, spotting, acceleration | — | Van Wagner / Rothermel / Scott & Reinhardt crown fire (2,016 parity cases), Albini spotting with Schroeder ignition, Alexander acceleration |
 | Fuel moisture | One value set in the config | Optional per-cell dead fuel moisture following sun, slope, shade and a daily cycle (NFDRS 1978) |
@@ -170,8 +170,9 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 | [Reinforcement learning](docs/guide/rl.md) | Environments, reward, baselines, PPO training, `rl-bench` results |
 | [GIS outputs and burn probability](docs/guide/outputs.md) | GeoTIFF/GeoJSON outputs and FSPro-style ensembles |
 | [Migrating from v2 and SimHarness](docs/guide/migrating.md) | The `simfire.compat.v2` compatibility layer, v2 API and config mapping, what changed and why, SimHarness → `simfire.rl` |
-| [docs/PLAN.md](docs/PLAN.md) | Design, rationale, progress, open decisions and the prioritized backlog (§10) |
-| [docs/IDEAS.md](docs/IDEAS.md) | Comparator scan and ranked improvement ideas |
+| [Design](docs/design.md) | Why v3 is a rewrite, the architecture, key decisions and their reasons |
+| [Validation](docs/validation.md) | BehavePlus parity, the drift suite, and skill on real fires: what helped and what didn't |
+| [Roadmap](docs/roadmap.md) | Open work, hardware and scaling, feature ideas, comparators |
 | [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) | The fire science the models implement |
 
 ## Tech stack
@@ -196,7 +197,7 @@ obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
 | `python/simfire` | Python API: scenarios, data clients (LANDFIRE, WFIGS, Open-Meteo), historical replay, rendering, CLI, `rl` environments and training |
 | `tests`, `crates/*/tests` | pytest suite, drift suite, BehavePlus parity tests |
 | `tools` | The gate, web build, scenario gallery builder, fuel-table generator, BehavePlus oracle, viewer smoke test, README media |
-| `docs` | Plan, ideas, user guides, reviews |
+| `docs` | Design, validation, roadmap, user guides |
 
 ## Development
 
@@ -219,7 +220,7 @@ the gate, engineering rules, generated files, git and approvals). `CLAUDE.md` po
 Next up: RL that generalizes across tracks and beats its direct-attack teacher (pooled PPO
 now only matches it), calibration on a separate set of fires (the held-out set stays
 untouched), VIIRS arrival times and HRRR weather for replay.
-See [docs/PLAN.md §10](docs/PLAN.md).
+See [docs/roadmap.md](docs/roadmap.md).
 
 ## Credits and license
 

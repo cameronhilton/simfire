@@ -25,7 +25,7 @@ Jaccard ``|S∩O| / |S∪O|`` (1 = perfect, 0 = no overlap). With ``start="perim
 perimeter counts toward both S and O, so scores have a floor from the shared seed: when the
 fire grows little, Dice is near 1 whatever the model does. Compare growth, not just Dice.
 
-Scores are also split by phase (PLAN N24; :meth:`ReplayResult.phases`): a scored perimeter is
+Scores are also split by phase (N24; :meth:`ReplayResult.phases`): a scored perimeter is
 *held* when the observed fire had stopped growing (:func:`held_flags`), and the *free phase*
 is every perimeter before the first held one (:func:`free_phase`). The free-phase Dice
 measures the free-burning prediction; the held overshoot (:func:`held_excess`) measures the
@@ -72,7 +72,7 @@ def _touches_edge(mask: np.ndarray) -> bool:
     return bool(mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any())
 
 
-# ---- free and held perimeters (PLAN N22, N24) ----------------------------------------------
+# ---- free and held perimeters (N22, N24) ---------------------------------------------------
 #
 # The simulation has no suppression, so once crews hold a real fire it keeps burning and every
 # later perimeter scores worse. These helpers split a replay's scored perimeters into the ones
@@ -131,7 +131,7 @@ def held_excess(
 #: ``ReplayConfig.score_until`` values: score every perimeter, or stop after the free phase.
 SCORE_UNTIL = ("end", "held")
 
-#: Fuel model numbers per fuel group, for ``ReplayConfig.ros_factor`` (PLAN N27). Scott &
+#: Fuel model numbers per fuel group, for ``ReplayConfig.ros_factor`` (N27). Scott &
 #: Burgan (2005) groups by number: grass (GR, 101-109), grass-shrub (GS, 121-124), shrub
 #: (SH, 141-149), timber-understory (TU, 161-165), timber litter (TL, 181-189) and slash-
 #: blowdown (SB, 201-204). Anderson's 13 join the group of their own family: grass 1-3 (GR),
@@ -166,7 +166,7 @@ def ros_adjustment(ros_factor: dict[str, float] | None) -> dict[int, float] | No
 
 @dataclass(frozen=True)
 class WindMember:
-    """One member of a wind-uncertainty ensemble (PLAN N25): how its hourly wind differs from
+    """One member of a wind-uncertainty ensemble (N25): how its hourly wind differs from
     the weather source's. Each hour's direction gets ``dir_sd * x`` degrees added and its
     speed is multiplied by ``exp(speed_sigma * y)``, where ``x`` and ``y`` are standard normal
     series of the member's own (:meth:`series`).
@@ -234,7 +234,7 @@ class ReplayConfig:
     #: Where ``start="origin"`` lights the fire when its earliest perimeter was mapped within
     #: a day (:func:`ignition_cell`): "region" (the burnable cell nearest the origin, unless
     #: another connected burnable region holds more of that perimeter; then that region's
-    #: cell nearest the origin; opt-in, PLAN N29) or "nearest" (the nearest cell; default).
+    #: cell nearest the origin; opt-in, N29) or "nearest" (the nearest cell; default).
     ignition: str = "nearest"
     #: Stop after this many hours from ignition (default: the last perimeter).
     max_hours: float | None = None
@@ -269,9 +269,9 @@ class ReplayConfig:
     weather_model: str = "era5"
     #: "end": score every perimeter (after ``max_hours``). "held": stop after the free phase
     #: (:func:`free_phase`), the perimeters before the observed fire was first held, so the
-    #: run ends there too. Opt-in (PLAN N24); the free phase comes from the observed areas only.
+    #: run ends there too. Opt-in (N24); the free phase comes from the observed areas only.
     score_until: str = "end"
-    #: A wind-uncertainty ensemble member (:class:`WindMember`, PLAN N25): perturbs every
+    #: A wind-uncertainty ensemble member (:class:`WindMember`, N25): perturbs every
     #: hour's wind direction and speed. None (the default): the weather as given.
     #: :func:`simfire.ensemble.replay_ensemble` sets it per member.
     wind_member: WindMember | None = None
@@ -355,7 +355,7 @@ class ReplayResult:
     start_cells: np.ndarray | None = field(repr=False, default=None)
 
     def phases(self) -> dict[str, Any]:
-        """Scores split by phase (PLAN N24): the all-perimeter median Dice, the median Dice
+        """Scores split by phase (N24): the all-perimeter median Dice, the median Dice
         over the free phase (:func:`free_phase`), perimeter counts, and the held overshoot
         (:func:`held_excess`; ``held_excess_ratio`` is it over the last observed area)."""
         obs = self.observations
@@ -569,7 +569,7 @@ def ignition_cell(
     another region of at least ``need`` cells does. Then the ignition moves to the region
     holding the most of ``within``, at its cell inside ``within`` nearest (x, y). The nearest
     connected cell can sit in a pocket beside the scar that surface fire can't leave toward
-    it (Thompson 2024, PLAN N22/N29). Ties keep the nearest rule's region.
+    it (Thompson 2024, N22/N29). Ties keep the nearest rule's region.
     """
     if rule not in IGNITION_RULES:
         raise ValueError(f"ignition rule must be one of {IGNITION_RULES}, got {rule!r}")
@@ -651,7 +651,7 @@ def spinup_fingerprint(fire, scenario, wx, config: ReplayConfig) -> dict[str, An
 def config_dict(cfg: ReplayConfig) -> dict[str, Any]:
     """``cfg`` as the JSON ``config`` of :meth:`ReplayResult.summary` and the viewer export:
     every field, except ``wind_member`` while it is None (the default), so a plain replay's
-    output is what it was before wind ensembles existed (PLAN N25)."""
+    output is what it was before wind ensembles existed (N25)."""
     out = asdict(cfg)
     if out["wind_member"] is None:
         del out["wind_member"]
@@ -949,7 +949,7 @@ def ensemble_summary(results: list[ReplayResult]) -> dict[str, Any]:
     scored perimeters (``dice_median``), and the last perimeter's observed area, median
     simulated area and Dice. ``edge_runs`` counts runs that reached the grid edge.
 
-    The phase split (PLAN N24, :func:`ensemble_phases`) adds ``free_phase_dice_median``,
+    The phase split (N24, :func:`ensemble_phases`) adds ``free_phase_dice_median``,
     ``free_phase_perimeters``, ``free_perimeters``, ``held_perimeters``, ``held_excess_ha``
     and ``held_excess_ratio``.
     """
@@ -1009,7 +1009,7 @@ def overlay(result: ReplayResult, index: int = -1, *, scale: int = 1) -> np.ndar
 #: Version of the ``replay`` block that :func:`export_web` adds to a viewer scenario.
 #: Version 2 added ``spinup``: the dead fuel moisture at ignition, so the viewer needn't
 #: condition the fuels itself. The viewer also reads version 1 (and then spins up).
-#: Each perimeter's ``held`` flag (PLAN N24) was added within version 2; the viewer ignores it.
+#: Each perimeter's ``held`` flag (N24) was added within version 2; the viewer ignores it.
 WEB_FORMAT = "simfire-replay/2"
 
 
@@ -1126,7 +1126,7 @@ def _web_parts(fire, scenario, wx, config, *, progress):
 
     masks = fires.burned_masks(fire, scenario)
     scored = {o.time for o in res.observations}
-    # Scored perimeters: whether the observed fire was held (PLAN N24); None if not scored.
+    # Scored perimeters: whether the observed fire was held (N24); None if not scored.
     held = dict(zip([o.time for o in res.observations], res.held, strict=True))
     cell_ha = scenario.landscape.cell_size**2 / 1e4
     perimeters = [

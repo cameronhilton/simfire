@@ -1,4 +1,4 @@
-"""Active fire detections from NASA FIRMS (VIIRS 375 m), as observed arrival times (PLAN N28).
+"""Active fire detections from NASA FIRMS (VIIRS 375 m), as observed arrival times (N28).
 
 FIRMS (Fire Information for Resource Management System, part of NASA's LANCE and ESDIS)
 serves the VIIRS 375 m active fire product (Schroeder et al. 2014, *Remote Sensing of

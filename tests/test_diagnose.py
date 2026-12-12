@@ -1,4 +1,4 @@
-"""Offline tests of the replay error breakdown (simfire.diagnose, PLAN N22)."""
+"""Offline tests of the replay error breakdown (simfire.diagnose, N22)."""
 
 import dataclasses
 import datetime as dt
@@ -173,7 +173,7 @@ def test_diagnose_post_fixture():
         assert r["obs_ha"] == pytest.approx(o.obs_ha)
         assert r["dice"] == pytest.approx(o.dice)
         assert r["wind_speed"] > 0 and 0 <= r["wind_toward"] < 360
-    # One held rule for both modules (PLAN N24).
+    # One held rule for both modules (N24).
     assert diagnose.HELD_GROWTH is replay.HELD_GROWTH
     assert [r["held"] for r in rows] == res.held
     ign = d["ignition"]

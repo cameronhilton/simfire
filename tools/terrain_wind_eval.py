@@ -1,4 +1,4 @@
-"""Replay skill with uniform wind against terrain-downscaled wind (PLAN N3), per fire.
+"""Replay skill with uniform wind against terrain-downscaled wind (N3), per fire.
 
 Runs every scored fire of the fit and held-out sets twice with the same ember seeds: once
 with each hour's wind uniform (the default) and once with ``wind_model="terrain"``. Nothing

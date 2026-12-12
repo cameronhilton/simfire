@@ -210,7 +210,7 @@ the alternative:
 
 ### What changed and why
 
-v3 is not a port of v2's physics. The review in [PLAN §3.2](../PLAN.md#32-simfire-physics-and-model-fidelity)
+v3 is not a port of v2's physics. The review in the [design doc](../design.md#13-problems-found-and-how-v3-addresses-them)
 found these problems in v2, and v3 fixes each one:
 
 - **East–west distances on real data.** v2 fetched LANDFIRE in latitude/longitude and treated
@@ -342,4 +342,4 @@ libraries can drive them as well. Only the built-in trainer is tested here.
 | `bench_fire_map` observation channels | The `rate of spread` and `fire age` channels; the cached baseline is in the task (`FireTask`) if you want to add it as a channel |
 | RLlib's algorithm zoo (DQN, APPO, ...) and `tune` sweeps | PPO with BC/DAgger warm start. For other algorithms, use any library that accepts Gymnasium or PettingZoo environments |
 | Distributed training on a Ray cluster | Vectorized environments in one process (`--envs`). Episodes are fast (thousands of steps per second at 64²), so one machine is enough for the published results |
-| Episodes on real landscapes (operational and BurnMD locations) | Not yet: RL episodes are procedural. Real terrain and weather episodes are open work ([PLAN §10](../PLAN.md#10-bottlenecks-and-next-work-2026-12-10), N5) |
+| Episodes on real landscapes (operational and BurnMD locations) | Not yet: RL episodes are procedural. Real terrain and weather episodes are open work ([roadmap](../roadmap.md#reinforcement-learning), N5) |

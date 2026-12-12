@@ -122,7 +122,7 @@ def _grass_task(resource: str = "crew") -> FireTask:
 
 
 def test_a_front_that_passes_within_one_step_is_a_burnover():
-    # Review R1 / PLAN N7. With a 6-minute crew step the front crosses the resource's cell
+    # Review R1 / N7. With a 6-minute crew step the front crosses the resource's cell
     # and burns out before the step ends, so the cell is already black at the end of it.
     task = _grass_task("crew")
     head = int(np.nonzero(np.isfinite(task.sim.arrival[16]))[0].max())
@@ -160,7 +160,7 @@ def test_the_black_is_safe():
 
 
 def test_the_horizon_is_terminal_and_the_last_step_is_clamped():
-    # Review R2, R6 / PLAN N10. 100 minutes of crew steps (6 min) is 16 2/3 steps: the 17th
+    # Review R2, R6 / N10. 100 minutes of crew steps (6 min) is 16 2/3 steps: the 17th
     # is clamped so the run stops at the horizon, where the baseline stops.
     cfg = TaskConfig(size=32, resource="crew", preburn_minutes=20, horizon_minutes=120)
     assert cfg.max_steps == 17
@@ -204,7 +204,7 @@ def _reachable_from_edge(blocked: np.ndarray, reach: int) -> np.ndarray:
 
 
 def test_min_cut_lines_are_breach_proof():
-    # Review R4 / PLAN N10: no stencil move (reach 2) can jump the default plan, while the
+    # Review R4 / N10: no stencil move (reach 2) can jump the default plan, while the
     # old 8-neighbor plan (reach 1) is one cell thick and a 2-cell jump clears it.
     from simfire.rl.mincut import min_cut_line
 

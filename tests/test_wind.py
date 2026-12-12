@@ -1,4 +1,4 @@
-"""Terrain-aware wind (PLAN N3): the solver binding, the cached downscaler, and the opt-in
+"""Terrain-aware wind (N3): the solver binding, the cached downscaler, and the opt-in
 replay hookup. Parity with WindNinja itself is in crates/simfire-core/tests/windninja_parity.rs.
 """
 

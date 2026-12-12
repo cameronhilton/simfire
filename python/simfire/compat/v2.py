@@ -28,7 +28,7 @@ that interface should run unchanged. Behaviour ported from v2: the ``BurnStatus`
 their units, the seed and layer-type dictionaries, and the action dictionary.
 
 **It does not reproduce v2's numbers, and is not meant to.** v3's engine fixes v2's physics
-bugs (``docs/PLAN.md`` §3.2): east-west distances on real data, diagonal spread about 41%
+bugs (``docs/design.md`` §1.3): east-west distances on real data, diagonal spread about 41%
 too fast, last-write-wins spread accumulation, burnout counted in frames, and lines as binary
 barriers. v3 uses every fuel size class, applies a wind adjustment factor and matches
 BehavePlus. The same config therefore gives a different (more realistic) fire. Unit

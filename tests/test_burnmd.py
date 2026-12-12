@@ -1,7 +1,7 @@
 """simfire.data.burnmd on a tiny synthetic extract written here (no network, no real data).
 
-The fixture copies the quirks found in the real BurnMD extract (docs/PLAN.md, "N20 BurnMD
-findings"): archived versions of one feature, repeated records, a multi-part perimeter, a
+The fixture copies the quirks found in the real BurnMD extract (docs/validation.md,
+BurnMD, N20): archived versions of one feature, repeated records, a multi-part perimeter, a
 polygon layer in Web Mercator with no .prj, a "lon, lat" origin, a per-vertex time list cut
 off at the DBF's 254 characters, a 1899 "time only" timestamp and a deleted feature.
 """

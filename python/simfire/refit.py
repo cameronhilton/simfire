@@ -1,4 +1,4 @@
-"""Refit global replay knobs on the fit set's free phase (PLAN N27, calibration round two).
+"""Refit global replay knobs on the fit set's free phase (N27, calibration round two).
 
 Run it with ``simfire refit`` or ``uv run python -m simfire.refit`` (``--help`` for options).
 It reads the fit and held-out fires, LANDFIRE clips, ERA5 and HRRR weather and (for the
@@ -6,7 +6,7 @@ diagnostics) NASA FIRMS detections from the cache; :mod:`simfire.calibrate` load
 
 What changed from N2 (:mod:`simfire.calibrate`):
 
-* **Objective:** the mean over fit fires of the *free-phase* Dice (PLAN N24,
+* **Objective:** the mean over fit fires of the *free-phase* Dice (N24,
   :meth:`simfire.replay.ReplayResult.phases`): per perimeter the median Dice over ember
   seeds, then the median over the perimeters before the observed fire was first held. Runs
   stop after the free phase (``ReplayConfig.score_until="held"``), so held overshoot, which

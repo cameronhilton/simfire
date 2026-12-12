@@ -1,4 +1,4 @@
-"""simfire ensemble-fit (PLAN N25): run cache keys and the choice, without running replays."""
+"""simfire ensemble-fit (N25): run cache keys and the choice, without running replays."""
 
 import dataclasses
 

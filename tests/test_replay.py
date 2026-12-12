@@ -316,7 +316,7 @@ def test_replay_fixture_end_to_end(tmp_path):
 def test_run_applies_the_configured_ignition_rule():
     # The Post fixture's origin falls outside its first perimeter. The default (nearest)
     # rule lights a 3,062-cell region holding 7% of it; the opt-in region rule moves to the
-    # 4,808-cell region holding 21% (PLAN N29).
+    # 4,808-cell region holding 21% (N29).
     scn = Scenario.from_geotiff(POST / "landfire.tif")
     fire = fires.FireRecord.load(POST / "fire.json")
     wx = weather.HourlyWeather.from_open_meteo(json.loads((POST / "weather.json").read_text()))
@@ -437,7 +437,7 @@ def test_bundle_scenario_name_is_a_slug(tmp_path):
     assert scn.name == "mt-st-helena-north-2024" == fires.slug(scn.name)
 
 
-# ---- free and held perimeters (PLAN N24) ---------------------------------------------------
+# ---- free and held perimeters (N24) --------------------------------------------------------
 
 
 def test_held_flags_follow_the_largest_earlier_perimeter():
@@ -509,7 +509,7 @@ def test_summary_adds_the_phase_split_and_keeps_the_old_fields():
         "observations": [{**dataclasses.asdict(o), "time": o.time.isoformat()} for o in obs],
     }
     assert {k: v for k, v in s.items() if k != "phases"} == old
-    # A plain replay's config has no wind_member key (PLAN N25 left the default JSON alone).
+    # A plain replay's config has no wind_member key (N25 left the default JSON alone).
     assert "wind_member" not in s["config"]
     member = replay.WindMember(30.0, index=1)
     assert replay.config_dict(dataclasses.replace(cfg, wind_member=member))["wind_member"] == (

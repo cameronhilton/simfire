@@ -319,12 +319,12 @@ def summary(result: EnsembleResult, cell_size: float) -> str:
     )
 
 
-# ---- wind-uncertainty ensembles of a historical replay (PLAN N25) ---------------------------
+# ---- wind-uncertainty ensembles of a historical replay (N25) --------------------------------
 
 
 @dataclass(frozen=True)
 class WindSpread:
-    """How far a replay ensemble's members spread the hourly wind (PLAN N25;
+    """How far a replay ensemble's members spread the hourly wind (N25;
     :class:`simfire.replay.WindMember`): the sd of the direction offset (degrees), the log-sd
     of the speed factor, and the correlation time in hours (None: each member's offset and
     factor are constant over the run). All zero: members differ by ember seed only."""
@@ -343,7 +343,7 @@ class WindSpread:
         return f"direction sd {self.dir_sd:g}°, speed log-sd {self.speed_sigma:g}, {corr}"
 
 
-#: Phases a replay ensemble is scored on: the free phase (PLAN N24; the default) or every
+#: Phases a replay ensemble is scored on: the free phase (N24; the default) or every
 #: scored perimeter.
 SCORE_PHASES = ("free", "all")
 
@@ -501,7 +501,7 @@ def replay_ensemble(
     treatments: Sequence = (),
 ) -> ReplayEnsemble:
     """Replay ``fire`` once as configured (the deterministic run), then ``n`` times with
-    perturbed wind (PLAN N25): member ``k`` gets ``spread.member(config.seed, k)`` as its
+    perturbed wind (N25): member ``k`` gets ``spread.member(config.seed, k)`` as its
     ``wind_member`` and the ember seed ``config.seed + k``. Members resume the deterministic
     run's fuel spin-up, which is exact (wind doesn't reach the moisture model).
 

@@ -1,4 +1,4 @@
-"""GIS outputs (PLAN §10 N15): GeoTIFFs round-trip the in-memory simulation exactly, and the
+"""GIS outputs (N15): GeoTIFFs round-trip the in-memory simulation exactly, and the
 GeoJSON perimeters enclose the burned area."""
 
 import json

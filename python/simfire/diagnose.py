@@ -1,5 +1,5 @@
 """Split a historical replay's error into parts: direction, rate, timing, held fire, fuel and
-ignition (PLAN N22).
+ignition (N22).
 
 For each scored perimeter of a replay (:func:`simfire.replay.run`) it compares the
 simulated and observed *growth* over the interval since the previous scored perimeter
@@ -507,7 +507,7 @@ def _run_one(task: tuple) -> dict[str, Any]:
     return out
 
 
-# ---- satellite detections (PLAN N28) -----------------------------------------------------
+# ---- satellite detections (N28) ----------------------------------------------------------
 
 
 def load_firms(fire, bbox):
@@ -891,7 +891,7 @@ def add_arguments(ap) -> None:
         "--firms",
         action="store_true",
         help="also compare each run with cached NASA FIRMS VIIRS detections (simfire firms "
-        "fetches them; opt-in, PLAN N28)",
+        "fetches them; opt-in, N28)",
     )
     ap.add_argument("--json", help="write every number here")
     ap.add_argument("--md", help="write the markdown report here")

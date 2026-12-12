@@ -1,4 +1,4 @@
-"""Probabilistic scores (PLAN N25) on tiny hand-computed cases."""
+"""Probabilistic scores (N25) on tiny hand-computed cases."""
 
 import numpy as np
 import pytest

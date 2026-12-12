@@ -1,4 +1,4 @@
-"""Wind-uncertainty ensembles of a replay (PLAN N25): seeded member draws, the default left
+"""Wind-uncertainty ensembles of a replay (N25): seeded member draws, the default left
 exactly as it was, a deterministic ensemble whose scores follow from its probabilities, and
 the CLI's option checks."""
 

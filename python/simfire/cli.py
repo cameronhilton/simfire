@@ -17,7 +17,7 @@ from simfire.data.weather import MODELS as WEATHER_MODELS
 from simfire.replay import SCORE_UNTIL
 
 #: Default spread of ``simfire replay --ensemble``: the best mean free-phase Brier skill on
-#: the fit set (``simfire ensemble-fit``, ERA5, constant per member; PLAN N25 findings).
+#: the fit set (``simfire ensemble-fit``, ERA5, constant per member; N25).
 ENSEMBLE_WIND_FROM_SD = 45.0
 ENSEMBLE_WIND_SPEED_SIGMA = 0.35
 
@@ -915,7 +915,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=["region", "nearest"],
         default="nearest",
         help="origin start, early first perimeter: 'nearest' (default) lights its burnable "
-        "cell nearest the origin; 'region' (opt-in, PLAN N29) does too, unless another "
+        "cell nearest the origin; 'region' (opt-in, N29) does too, unless another "
         "connected burnable region holds more of that perimeter: then its cell there",
     )
     er.add_argument("--moisture", choices=sorted(MOISTURE), default="dry")
@@ -962,7 +962,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=["region", "nearest"],
         default="nearest",
         help="origin start, early first perimeter: 'nearest' (default) lights its burnable "
-        "cell nearest the origin; 'region' (opt-in, PLAN N29) does too, unless another "
+        "cell nearest the origin; 'region' (opt-in, N29) does too, unless another "
         "connected burnable region holds more of that perimeter: then its cell there",
     )
     rp.add_argument(
@@ -1023,13 +1023,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=list(SCORE_UNTIL),
         default="end",
         help="end (default): score every perimeter; held: stop after the free phase, the "
-        "perimeters before the observed fire first grew < 5%% (PLAN N24; shorter runs)",
+        "perimeters before the observed fire first grew < 5%% (N24; shorter runs)",
     )
     rp.add_argument("--json", help="write the scores as JSON here")
     rp.add_argument("--png", help="write a PNG of the last perimeter over the simulation")
     rp.add_argument("--scale", type=int, default=1)
     we = rp.add_argument_group(
-        "wind-uncertainty ensemble (PLAN N25; opt-in): burn probability from perturbed wind, "
+        "wind-uncertainty ensemble (N25; opt-in): burn probability from perturbed wind, "
         "scored against the observed perimeters"
     )
     we.add_argument(
@@ -1047,7 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
         default=ENSEMBLE_WIND_FROM_SD,
         metavar="DEG",
         help="sd of the offset added to the wind direction, degrees (default "
-        f"{ENSEMBLE_WIND_FROM_SD:g}, chosen on the fit set; PLAN N25)",
+        f"{ENSEMBLE_WIND_FROM_SD:g}, chosen on the fit set; N25)",
     )
     we.add_argument(
         "--wind-speed-sigma",
@@ -1105,8 +1105,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rf = sub.add_parser(
         "refit",
-        help="refit global replay knobs on the fit set's free phase, with leave-one-fire-out "
-        "(PLAN N27)",
+        help="refit global replay knobs on the fit set's free phase, with leave-one-fire-out (N27)",
     )
     refit.add_arguments(rf)
     rf.set_defaults(func=refit.run)
@@ -1116,7 +1115,7 @@ def main(argv: list[str] | None = None) -> int:
     ef = sub.add_parser(
         "ensemble-fit",
         help="choose the wind spread of replay ensembles by Brier skill on the fit set's "
-        "free phase, with leave-one-fire-out (PLAN N25)",
+        "free phase, with leave-one-fire-out (N25)",
     )
     ensemble_fit.add_arguments(ef)
     ef.set_defaults(func=ensemble_fit.run)

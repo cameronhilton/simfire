@@ -2,7 +2,7 @@
 _Updated 2026-12-11. Read this before changing anything in this repo. Keep it short and current: if a rule here turns out to be wrong, fix the rule in the same change._
 
 ## What this repo is
-SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0). It pairs a Rust spread engine with Python bindings and a Python data pipeline. The legacy v2 Python/pygame code lives on `main`. The v3 work happens on the `v3` branch. **[docs/PLAN.md](docs/PLAN.md)** holds the design, the phases and the open decisions. Its §10 is the prioritized backlog: claim an open item there before starting it. Check it before starting anything non-trivial, and update it when a decision changes.
+SimFire v3 is a rewrite of MITRE's SimFire wildfire simulator (Apache-2.0). It pairs a Rust spread engine with Python bindings and a Python data pipeline. The legacy v2 Python/pygame code lives on `main`. The v3 work happens on the `v3` branch. [docs/design.md](docs/design.md) holds the design and its decisions, [docs/validation.md](docs/validation.md) the validation results, and [docs/roadmap.md](docs/roadmap.md) the open work.
 
 | Path | What lives there |
 |---|---|

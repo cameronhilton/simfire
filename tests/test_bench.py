@@ -14,7 +14,7 @@ def test_iqm_and_bootstrap():
 
 
 def test_bootstrap_is_deterministic_and_resamples_runs_and_episodes():
-    # PLAN N11. Seeded: the same call gives the same replicates, another seed does not.
+    # N11. Seeded: the same call gives the same replicates, another seed does not.
     x = np.arange(24.0).reshape(3, 8)
     a = bench.bootstrap(x, n=500, seed=3)
     assert np.array_equal(a, bench.bootstrap(x, n=500, seed=3))

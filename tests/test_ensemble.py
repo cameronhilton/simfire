@@ -1,4 +1,4 @@
-"""Burn-probability ensembles (PLAN §10 N16): deterministic from (scenario, seed, N),
+"""Burn-probability ensembles (N16): deterministic from (scenario, seed, N),
 probabilities in [0, 1], percentiles consistent with them, and N = 1 without perturbation is
 exactly a single run."""
 

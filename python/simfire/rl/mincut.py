@@ -24,7 +24,7 @@ zero-rate cells.
 
 The planner tries the earliest ``T`` whose line the resources can walk to and build with
 ``margin`` of the remaining time to spare. This is the classical baseline that RL
-policies should be compared with (IDEAS.md §3.3).
+policies should be compared with (docs/roadmap.md).
 """
 
 from __future__ import annotations

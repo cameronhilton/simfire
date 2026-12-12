@@ -1,4 +1,4 @@
-//! Rate-of-spread adjustment by fuel model (`SimConfig::ros_adjustment`, PLAN N27): 1.0
+//! Rate-of-spread adjustment by fuel model (`SimConfig::ros_adjustment`, N27): 1.0
 //! everywhere is the plain model bit for bit, a factor scales arrival times in that fuel by
 //! its inverse, and other fuels are untouched.
 

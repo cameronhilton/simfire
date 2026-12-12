@@ -112,7 +112,7 @@ class Simulation:
         torching_trees: int = 5,
         # Multiplier on the surface spread rate by fuel model number (finite, > 0; a number
         # not in the fuel table is refused); fuel models not listed keep 1.0, the plain
-        # model. A calibration knob (simfire.refit, PLAN N27).
+        # model. A calibration knob (simfire.refit, N27).
         ros_adjustment: dict[int, float] | None = None,
     ) -> None: ...
     def ignite(self, x: int, y: int) -> bool: ...

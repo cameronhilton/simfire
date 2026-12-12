@@ -1,4 +1,4 @@
-"""Scores for a burn-probability forecast against an observed burned mask (PLAN N25).
+"""Scores for a burn-probability forecast against an observed burned mask (N25).
 
 Every scorer takes a forecast probability per cell ``p`` (in [0, 1]) and the observed
 outcome ``o`` (burned or not), both already restricted to the scoring domain: flatten and
