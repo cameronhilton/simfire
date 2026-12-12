@@ -12,6 +12,8 @@ jobs:
   rust:
     runs-on: ${{ matrix.os }}
     strategy:
+      # Report every platform: one failure must not cancel (and hide) the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
@@ -38,6 +40,8 @@ jobs:
   python:
     runs-on: ${{ matrix.os }}
     strategy:
+      # Report every platform: one failure must not cancel (and hide) the others.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.11", "3.13"]
