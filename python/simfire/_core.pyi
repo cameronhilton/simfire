@@ -193,4 +193,7 @@ class TerrainWind:
     mesh_shape: tuple[int, int, int]
     mesh_resolution: float
 
+# Keys: number, code, name, burnable, dynamic, depth_ft, mx_dead, load_1h, load_10h,
+# load_100h, load_herb, load_woody (lb/ft^2), sav_1h, sav_herb, sav_woody (ft^2/ft^3),
+# heat_dead, heat_live (BTU/lb).
 def fuel_models() -> list[dict[str, Any]]: ...
