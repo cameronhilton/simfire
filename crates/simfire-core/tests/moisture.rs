@@ -243,43 +243,278 @@ fn rain_from_the_start_sets_fine_fuels_wet() {
     assert!(sim.dead_moisture(0).iter().all(|&m| m == 0.35));
 }
 
-/// FNV-1a over the bits of every arrival time and modeled moisture value.
-fn fingerprint(sim: &Simulation) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut eat = |bits: u64| {
-        h ^= bits;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    for &t in sim.arrival() {
-        eat(t.to_bits());
-    }
-    for k in 0..3 {
-        for m in sim.dead_moisture(k) {
-            eat(m.to_bits() as u64);
-        }
-    }
-    h
-}
-
-#[test]
-fn no_rain_is_bit_identical_to_the_model_without_rain() {
-    // Pinned on `v3` at c3d3e49, before precipitation existed (same scenario, no
-    // `precipitation` field): adding rain must not move dry-weather results at all.
-    // Re-pinned for backlog N8 (piecewise edge progress across condition changes, long
-    // edges charged through the cells they cross): the same 7,225 cells burn, 1,369
-    // arrivals move, by +0.37 min on average and at most 5.9 min.
+/// The dry-weather scenario behind the two tests below: 900 min on the ridge, the
+/// afternoon turning humid at 300 min. `precipitation` is the rain rate on both weathers;
+/// `rain_later` also schedules a rainy weather after the run ends.
+fn dry_run(precipitation: f64, rain_later: bool) -> Simulation {
     let land = ridge(120, 61);
-    let mut sim = Simulation::new(land, weather(5.0), config(10.0, 220.0));
+    let mut first = weather(5.0);
+    first.precipitation = precipitation;
+    let mut sim = Simulation::new(land, first, config(10.0, 220.0));
     sim.ignite(10, 30);
     let mut humid = weather(3.0);
     humid.diurnal = None;
     humid.relative_humidity = 70.0;
     humid.cloud_cover = 0.6;
+    humid.precipitation = precipitation;
     sim.schedule_weather(300.0, humid);
+    if rain_later {
+        let mut rain = weather(3.0);
+        rain.precipitation = 4.0;
+        sim.schedule_weather(1000.0, rain);
+    }
     sim.advance(900.0);
-    assert_eq!(fingerprint(&sim), PINNED_DRY_FINGERPRINT);
+    sim
 }
-const PINNED_DRY_FINGERPRINT: u64 = 6_542_536_496_929_534_402;
+
+#[test]
+fn no_rain_is_bit_identical_whichever_way_it_is_given() {
+    // Same machine, same libm: leaving `precipitation` out, setting it to zero or minus
+    // zero, and queueing rain for after the run must all give the very same bits.
+    let base = {
+        let land = ridge(120, 61);
+        let mut sim = Simulation::new(land, weather(5.0), config(10.0, 220.0));
+        sim.ignite(10, 30);
+        let mut humid = weather(3.0);
+        humid.diurnal = None;
+        humid.relative_humidity = 70.0;
+        humid.cloud_cover = 0.6;
+        sim.schedule_weather(300.0, humid);
+        sim.advance(900.0);
+        sim
+    };
+    let bits = |sim: &Simulation| -> (Vec<u64>, Vec<Vec<u32>>) {
+        let arrival = sim.arrival().iter().map(|t| t.to_bits()).collect();
+        let dead = (0..3)
+            .map(|k| sim.dead_moisture(k).iter().map(|m| m.to_bits()).collect())
+            .collect();
+        (arrival, dead)
+    };
+    let want = bits(&base);
+    for (precipitation, rain_later) in [(0.0, false), (-0.0, false), (0.0, true)] {
+        let got = bits(&dry_run(precipitation, rain_later));
+        assert!(
+            got == want,
+            "precipitation {precipitation:?}, rain after the run {rain_later}"
+        );
+    }
+}
+
+/// Per-cell results of the dry-weather run: arrival times and the three dead fuel
+/// moisture classes.
+#[derive(Clone)]
+struct DryFields {
+    arrival: Vec<f64>,
+    dead: [Vec<f32>; 3],
+}
+
+impl DryFields {
+    fn of(sim: &Simulation) -> Self {
+        DryFields {
+            arrival: sim.arrival().to_vec(),
+            dead: [0, 1, 2].map(|k| sim.dead_moisture(k)),
+        }
+    }
+}
+
+/// Generated reference for [`dry_weather_results_match_the_pin`]. Regenerate (only for an
+/// intended change, and say in the commit what moved) with
+/// `SIMFIRE_UPDATE_DRY_PIN=1 cargo test --release -p simfire-core --test moisture dry_weather`.
+const DRY_PIN: &str = "tests/data/dry_weather_pin.bin";
+const DRY_PIN_MAGIC: &[u8; 8] = b"SFDRYP01";
+const DRY_W: usize = 120;
+const DRY_H: usize = 61;
+/// Largest per-cell arrival difference allowed, minutes.
+const ARRIVAL_TOL: f64 = 0.01;
+/// Largest per-cell dead fuel moisture difference allowed, fraction.
+const MOISTURE_TOL: f64 = 1e-5;
+/// No arrival may lie this close to the 900 min horizon, so burned/unburned is exact.
+const HORIZON_MARGIN: f64 = 0.5;
+
+/// Format: the magic, then `DRY_W * DRY_H` little-endian f32 arrivals (minutes, infinite
+/// where unburned; f32 is within 3.1e-5 min at 900 min, well inside `ARRIVAL_TOL`), then
+/// the 1-h, 10-h and 100-h moisture fields, each run-length coded as (u32 count, f32
+/// value) pairs since moisture repeats along the ridge's rows.
+fn encode_dry_pin(f: &DryFields) -> Vec<u8> {
+    let mut out = DRY_PIN_MAGIC.to_vec();
+    for &t in &f.arrival {
+        out.extend((t as f32).to_le_bytes());
+    }
+    for block in &f.dead {
+        let mut i = 0;
+        while i < block.len() {
+            let v = block[i];
+            let mut n = 1;
+            while i + n < block.len() && block[i + n].to_bits() == v.to_bits() {
+                n += 1;
+            }
+            out.extend((n as u32).to_le_bytes());
+            out.extend(v.to_le_bytes());
+            i += n;
+        }
+    }
+    out
+}
+
+fn decode_dry_pin(bytes: &[u8]) -> DryFields {
+    assert_eq!(
+        &bytes[..8],
+        DRY_PIN_MAGIC,
+        "{DRY_PIN}: not a dry-weather pin"
+    );
+    let (words, rest) = bytes[8..].as_chunks::<4>();
+    assert!(rest.is_empty(), "{DRY_PIN}: not whole 4-byte words");
+    let mut words = words.iter().copied();
+    let arrival = (0..DRY_W * DRY_H)
+        .map(|_| f32::from_le_bytes(words.next().expect("truncated pin")) as f64)
+        .collect();
+    let mut block = || {
+        let mut v = Vec::with_capacity(DRY_W * DRY_H);
+        while v.len() < DRY_W * DRY_H {
+            let n = u32::from_le_bytes(words.next().expect("truncated pin"));
+            let x = f32::from_le_bytes(words.next().expect("truncated pin"));
+            v.extend(std::iter::repeat_n(x, n as usize));
+        }
+        assert_eq!(
+            v.len(),
+            DRY_W * DRY_H,
+            "{DRY_PIN}: a run overshoots the grid"
+        );
+        v
+    };
+    let dead = [block(), block(), block()];
+    assert!(words.next().is_none(), "{DRY_PIN}: trailing bytes");
+    DryFields { arrival, dead }
+}
+
+/// Every way `got` misses the pin `want` (empty if it matches).
+fn dry_pin_misses(got: &DryFields, want: &DryFields) -> Vec<String> {
+    let mut misses = Vec::new();
+    let flipped: Vec<usize> = (0..want.arrival.len())
+        .filter(|&i| got.arrival[i].is_finite() != want.arrival[i].is_finite())
+        .collect();
+    if !flipped.is_empty() {
+        misses.push(format!(
+            "{} cells changed burned/unburned, first {:?}",
+            flipped.len(),
+            &flipped[..flipped.len().min(5)]
+        ));
+    }
+    let (mut worst, mut at) = (0.0f64, 0);
+    for (i, (&g, &w)) in got.arrival.iter().zip(&want.arrival).enumerate() {
+        if g.is_finite() && w.is_finite() && (g - w).abs() > worst {
+            (worst, at) = ((g - w).abs(), i);
+        }
+    }
+    if worst > ARRIVAL_TOL {
+        misses.push(format!(
+            "max |arrival diff| {worst:.6} min at cell {at} ({} vs pinned {}) > {ARRIVAL_TOL}",
+            got.arrival[at], want.arrival[at]
+        ));
+    }
+    for k in 0..3 {
+        let (mut worst, mut at) = (0.0f64, 0);
+        for (i, (&g, &w)) in got.dead[k].iter().zip(&want.dead[k]).enumerate() {
+            let d = (g as f64 - w as f64).abs();
+            if d > worst || d.is_nan() {
+                (worst, at) = (d, i);
+            }
+        }
+        if worst.is_nan() || worst > MOISTURE_TOL {
+            misses.push(format!(
+                "class {k}: max |moisture diff| {worst:e} at cell {at} > {MOISTURE_TOL:e}"
+            ));
+        }
+    }
+    misses
+}
+
+#[test]
+fn dry_weather_results_match_the_pin() {
+    // Guards dry-weather results against regressions across commits, cell by cell, on
+    // every CI platform, so it compares with tolerances rather than bits: every cell's
+    // burned/unburned state exactly, arrival within `ARRIVAL_TOL`, and each dead moisture
+    // class within `MOISTURE_TOL`.
+    //
+    // Why tolerances: the engine calls the platform libm (`tan`, `acos` and others in the
+    // solar and moisture math), and Apple's and glibc's differ in the last bit for some
+    // inputs. Measured 2026-12-11 on this scenario, macOS arm64 vs Linux glibc 2.41 (arm64
+    // and x86_64 agree bit for bit): the same 7,225 cells burn, 3,957 arrivals differ by at
+    // most 3.1e-4 min, and 10-h moisture by at most 1e-8; 1-h and 100-h are identical. The
+    // tolerances sit about 30x and 1,000x above that, and far below a real change:
+    // backlog N8 moved 1,369 arrivals by +0.37 min on average and up to 5.9 min. What this
+    // gives up against the old exact hash: per-cell changes smaller than the tolerances
+    // (including that cross-platform last-bit noise) now pass. Burned/unburned compares
+    // exactly because no arrival lies within `HORIZON_MARGIN` of the horizon (asserted;
+    // the nearest is 0.74 min off), so libm noise cannot flip a cell.
+    //
+    // History: first pinned at c3d3e49 as an exact FNV hash of every bit, before
+    // precipitation existed, to show rain left dry weather untouched; re-pinned for N8;
+    // replaced by this per-cell pin (generated from the same results) when CI showed the
+    // hash held on macOS only.
+    let got = DryFields::of(&dry_run(0.0, false));
+    assert_eq!(got.arrival.len(), DRY_W * DRY_H);
+    for (i, &t) in got.arrival.iter().enumerate() {
+        assert!(
+            !(t.is_finite() && (t - 900.0).abs() <= HORIZON_MARGIN),
+            "an arrival is within {HORIZON_MARGIN} min of the horizon (cell {i} at {t} min): \
+             burned/unburned is no longer robust to libm noise; re-pin or move the horizon"
+        );
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DRY_PIN);
+    if std::env::var_os("SIMFIRE_UPDATE_DRY_PIN").is_some() {
+        std::fs::write(&path, encode_dry_pin(&got)).unwrap();
+    }
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let want = decode_dry_pin(&bytes);
+    let misses = dry_pin_misses(&got, &want);
+    assert!(
+        misses.is_empty(),
+        "dry-weather results moved from {DRY_PIN}:\n  {}\nIf intended, regenerate (see \
+         DRY_PIN) and say in the commit what moved and why.",
+        misses.join("\n  ")
+    );
+}
+
+#[test]
+fn the_dry_pin_catches_small_and_rearranged_changes() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DRY_PIN);
+    let want = decode_dry_pin(&std::fs::read(path).unwrap());
+    assert!(dry_pin_misses(&want, &want).is_empty());
+    // The file round-trips through its own encoding.
+    assert_eq!(
+        encode_dry_pin(&want),
+        encode_dry_pin(&decode_dry_pin(&encode_dry_pin(&want)))
+    );
+    // +-5 min on alternating cells: the row and grid means stay put, the cells do not.
+    let mut jitter = want.clone();
+    for (i, t) in jitter.arrival.iter_mut().enumerate() {
+        *t += if i % 2 == 0 { 5.0 } else { -5.0 };
+    }
+    let m = dry_pin_misses(&jitter, &want);
+    assert!(m.len() == 1 && m[0].contains("arrival"), "{m:?}");
+    // Rows reversed: the same values, in the wrong places.
+    let mut flipped = want.clone();
+    let rows: Vec<Vec<f64>> = want
+        .arrival
+        .chunks(DRY_W)
+        .rev()
+        .map(<[f64]>::to_vec)
+        .collect();
+    flipped.arrival = rows.concat();
+    assert!(!dry_pin_misses(&flipped, &want).is_empty());
+    // Just inside and just outside the tolerances.
+    let mut near = want.clone();
+    near.arrival
+        .iter_mut()
+        .for_each(|t| *t += 0.9 * ARRIVAL_TOL);
+    near.dead[1]
+        .iter_mut()
+        .for_each(|m| *m += 0.9 * MOISTURE_TOL as f32);
+    assert!(dry_pin_misses(&near, &want).is_empty());
+    near.dead[1][0] += 0.2 * MOISTURE_TOL as f32;
+    assert_eq!(dry_pin_misses(&near, &want).len(), 1);
+}
 
 #[test]
 fn rain_schedule_is_independent_of_step_size() {
