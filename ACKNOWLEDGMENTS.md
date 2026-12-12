@@ -1,5 +1,5 @@
 # Acknowledgments
-_Updated 2026-12-10. The legal notices are in [NOTICE](NOTICE) and [LICENSE](LICENSE)._
+_Updated 2026-12-12. The legal notices are in [NOTICE](NOTICE) and [LICENSE](LICENSE)._
 
 SimFire v3 stands on other people's work. This page thanks them, and it is also the place to
 check before citing a result from this repository.
@@ -29,6 +29,11 @@ Thank you to the original SimFire authors and contributors:
 The names come from the original `CITATION.cff`, `pyproject.toml` and git history. If you
 contributed to the original SimFire and are missing here, or want your entry changed, please
 open an issue.
+
+v3 keeps v2's Python interface alive in `simfire.compat.v2` (`python/simfire/compat/v2.py`),
+which ports v2's `FireSimulation` and `Config` API, enum values and attribute bounds so that
+v2 scripts and SimHarness-style code can run on the new engine
+([migration guide](docs/guide/migrating.md)). Its tests run v2's own example configs.
 
 If you use this code in a deployment or embed it in another project, MITRE asks that you email
 opensource@mitre.org. Please also cite the original SimFire (see [CITATION.cff](CITATION.cff)).
