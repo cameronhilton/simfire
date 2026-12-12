@@ -1,4 +1,7 @@
-//! Input validation and bookkeeping edge cases (review E3-E5, B7).
+//! Input validation and bookkeeping edge cases: stale queue entries for burned cells, non-finite
+//! or negative advance times, NaN weather schedule times, wind grids of the wrong size and bad
+//! procedural-terrain parameters.
+//! Work item N9.
 
 use std::sync::Arc;
 

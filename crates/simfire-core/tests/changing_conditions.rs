@@ -1,5 +1,6 @@
-//! Spread after conditions change (review E1) and long stencil edges through slow or
-//! zero-rate cells (review E2).
+//! Spread after conditions change (frontier cells must not ignite early after a stall or a
+//! speed-up) and long stencil edges through slow or zero-rate cells (a one-cell wet line,
+//! retardant or zero-rate strip must slow or stop them as it would a short step). Work item N8.
 use std::sync::Arc;
 
 use simfire_core::{Landscape, Moisture, SimConfig, Simulation, Treatment, Weather};

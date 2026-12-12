@@ -7,8 +7,8 @@ replay fixture, offline), serves it on a free local port and drives it in headle
 * the page loads and the engine starts;
 * the sim runs: Play advances the clock and the fire burns area;
 * a scenario switch racing a bundle fetch ends on the newest pick, and the render loop
-  survives Reset during a load (review findings B1, B2);
-* a missing bundle shows an HTTP error the viewer recovers from (B6);
+  survives Reset during a load;
+* a missing bundle shows an HTTP error the viewer recovers from;
 * scenario names are URL-encoded in fetches (N12);
 * viewer basics (N17): the scale bar and north arrow show; the time scrubber draws a past
   time and returns to live; a run link (ignition, line, weather change, snapshot/restore)

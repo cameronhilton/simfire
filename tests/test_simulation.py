@@ -105,7 +105,8 @@ def test_errors():
 
 
 def test_input_validation():
-    """Review N9 (E4, E5, B4, B7): bad inputs raise instead of hanging or misreading."""
+    """N9: bad inputs (non-finite times, NaN schedules, wrong layer shapes) raise instead of
+    hanging or misreading."""
     sim = Simulation(flat(), moisture_model=True)
     for bad in (float("inf"), float("nan")):
         with pytest.raises(ValueError):

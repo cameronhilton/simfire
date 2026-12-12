@@ -314,13 +314,13 @@ in [validation.md](validation.md); open items are in [roadmap.md](roadmap.md).
 | N4f | Nelson dead fuel moisture, clean-room | [roadmap](roadmap.md) |
 | N5 | RL generalization | [roadmap](roadmap.md) |
 | N6 | Long jobs in their own worktree. CI (`.github/workflows/ci.yml`, ubuntu and macOS) runs fmt, clippy on core and wasm, the Rust tests, ruff, the pytest suite and the wasm build; the local gate adds clippy on the bindings and the opt-in web smoke test | [AGENTS.md](../AGENTS.md) |
-| N7 | RL burnover check covers the whole path and fast fronts (review R1) | [RL guide](guide/rl.md) |
-| N8 | Spread after changing conditions; longer stencil moves across one-cell barriers (review E1, E2) | [validation.md](validation.md#spread-after-changing-conditions-n8) |
-| N9 | Input validation and binding drift (review E3–E5, B4, B5, B7–B9) | `crates/simfire-core/tests/validation.rs` |
-| N10 | RL task semantics: terminal horizon, progress observation, min-cut thickness, device recorded (review R2, R4–R7) | [RL guide](guide/rl.md) |
-| N11 | Benchmark statistics pooled over training runs (review R3) | [RL guide](guide/rl.md) |
+| N7 | RL burnover check covers the whole path and fast fronts | [RL guide](guide/rl.md) |
+| N8 | Spread after changing conditions; longer stencil moves across one-cell barriers | [validation.md](validation.md#spread-after-changing-conditions-n8) |
+| N9 | Input validation and binding drift | `crates/simfire-core/tests/validation.rs` |
+| N10 | RL task semantics: terminal horizon, progress observation, min-cut thickness, device recorded | [RL guide](guide/rl.md) |
+| N11 | Benchmark statistics pooled over training runs | [RL guide](guide/rl.md) |
 | N12 | Data pipeline robustness: grid convergence, safe names and paths, cache refresh, atomic writes, CLI checks | `python/simfire/` |
-| N13 | Wind-limit parity with behave (review E6) | [validation.md](validation.md#physics-parity-with-behaveplus) |
+| N13 | Wind-limit parity with behave | [validation.md](validation.md#physics-parity-with-behaveplus) |
 | N14 | Headless-browser smoke test (`tools/check.sh --web`) | `tools/web_smoke.py` |
 | N15 | GIS outputs (GeoTIFF, GeoJSON) | [outputs guide](guide/outputs.md) |
 | N16 | Burn-probability ensembles | [outputs guide](guide/outputs.md) |
@@ -340,12 +340,12 @@ in [validation.md](validation.md); open items are in [roadmap.md](roadmap.md).
 | N30 | Containment model | [roadmap](roadmap.md) |
 | N31 | v2 and SimHarness migration path | §3 above, [migration guide](guide/migrating.md) |
 
-**Independent review.** Early in v3 (2026-12-10), four read-only reviewers who had not written
-the code (engine physics, bindings and viewer, Python package, RL) reviewed the branch. They
+**Independent review.** Early in v3 (2026-12-10), four read-only AI-agent reviewers (Claude
+sessions that had not written the code; engine physics, bindings and viewer, Python package,
+RL) reviewed the branch. They
 found the physics ports faithful line by line against behave, no memory-safety issue in the C
 ABI and no security issue in the data clients beyond unsanitized fire names used as paths. The
-serious findings were in how spread and RL episodes behave over time: R1 (burnovers
-undercounted), E1 (cells ignite early after a change in conditions) and E2 (longer stencil moves leak
-through one-cell wet lines). Findings tagged R, E, B and P in test comments come from that
-review. The viewer and Python findings were fixed directly; the rest became N7–N13 above, all
-done.
+serious findings were in how spread and RL episodes behave over time: burnovers were
+undercounted, cells ignited early after a change in conditions, and longer stencil moves leaked
+through one-cell wet lines. The viewer and Python findings were fixed directly; the rest became
+N7–N13 above, all done.
