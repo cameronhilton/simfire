@@ -27,6 +27,11 @@ from pathlib import Path
 from simfire.data import atomic_write, cache_root, http_client
 
 BASE_URL = "https://lfps.usgs.gov/api"
+#: Hosts (and their subdomains) a job's ``outputFile`` may point at. The URL comes from the
+#: server's JSON, so it is checked before anything is downloaded from it.
+OUTPUT_HOSTS = ("usgs.gov",)
+#: Largest output zip accepted (bytes). LFPS zips for replay frames run to hundreds of MB.
+MAX_DOWNLOAD_BYTES = 4 << 30
 
 #: Layers fetched by default: fuels, elevation and canopy (cover, height, base height,
 #: bulk density). Canopy base height and bulk density are kept for crown fire modeling.
@@ -160,7 +165,13 @@ def fetch(
         "Email": resolve_email(email),
     }
     with _client() as c:
-        r = c.post(f"{BASE_URL}/job/submit", json=body)
+        # No redirects: a 307 or 308 would re-send the body, email included, to another URL.
+        r = c.post(f"{BASE_URL}/job/submit", json=body, follow_redirects=False)
+        if r.is_redirect:
+            raise LandfireError(
+                f"LFPS job submission was redirected ({r.status_code}) to "
+                f"{r.headers.get('location')!r}; not following it with the request body"
+            )
         data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
         job_id = data.get("jobId")
         if not job_id:
@@ -204,6 +215,7 @@ def fetch(
         url = status.get("outputFile")
         if not url:
             raise LandfireError(f"LFPS job {job_id} succeeded but returned no output file")
+        check_output_url(url)
         out_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile(dir=out_dir) as zf:
             _download(c, url, zf)
@@ -242,12 +254,38 @@ def _poll(client, job_id: str) -> tuple[dict, str | None]:
 _CHUNK = 1 << 20
 
 
+def check_output_url(url) -> None:
+    """Refuse an output URL that isn't https on an :data:`OUTPUT_HOSTS` host."""
+    import httpx
+
+    try:
+        u = httpx.URL(str(url))
+    except (httpx.InvalidURL, TypeError) as e:
+        raise LandfireError(f"LFPS returned an unusable output URL {url!r}: {e}") from None
+    host = (u.host or "").lower().rstrip(".")
+    if u.scheme != "https" or not any(host == h or host.endswith("." + h) for h in OUTPUT_HOSTS):
+        raise LandfireError(
+            f"LFPS output URL {str(url)[:200]!r} is not https on {', '.join(OUTPUT_HOSTS)}; "
+            "not downloading it (if LFPS has moved its downloads, add the host to OUTPUT_HOSTS)"
+        )
+
+
 def _download(client, url: str, out) -> None:
     """Stream ``url`` into the binary file ``out`` (LFPS zips run to hundreds of MB, so the
-    body is never held in memory)."""
+    body is never held in memory), refusing more than :data:`MAX_DOWNLOAD_BYTES` and a
+    redirect away from https."""
     with client.stream("GET", url, timeout=300) as r:
         r.raise_for_status()
+        if r.url.scheme != "https":
+            raise LandfireError(f"LFPS output download ended on a non-https URL {r.url}")
+        declared = r.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_DOWNLOAD_BYTES:
+            raise LandfireError(f"LFPS output is {int(declared):,} bytes, over the limit")
+        total = 0
         for chunk in r.iter_bytes(_CHUNK):
+            total += len(chunk)
+            if total > MAX_DOWNLOAD_BYTES:
+                raise LandfireError(f"LFPS output passed {MAX_DOWNLOAD_BYTES:,} bytes; stopped")
             out.write(chunk)
     out.flush()
     out.seek(0)
