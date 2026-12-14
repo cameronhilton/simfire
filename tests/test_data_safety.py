@@ -119,6 +119,16 @@ def test_landfire_downloads_only_https_usgs_output(tmp_path, monkeypatch):
     assert landfire.fetch(bbox, email="x", cache_dir=tmp_path).exists()
 
 
+def test_landfire_download_checks_every_redirect(tmp_path, monkeypatch):
+    import httpx
+
+    bounce = httpx.Response(302, headers={"location": "http://169.254.169.254/latest"})
+    seen = _landfire_job(monkeypatch, "https://lfps.usgs.gov/x.zip", download=bounce)
+    with pytest.raises(landfire.LandfireError, match="not downloading"):
+        landfire.fetch((-120, 35, -119.9, 35.1), email="x", cache_dir=tmp_path)
+    assert all(r.url.host == "lfps.usgs.gov" for r in seen)
+
+
 def test_landfire_submit_does_not_follow_redirects(tmp_path, monkeypatch):
     import httpx
 

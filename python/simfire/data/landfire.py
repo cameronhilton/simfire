@@ -270,25 +270,34 @@ def check_output_url(url) -> None:
         )
 
 
+#: Redirects followed when downloading an output file, each checked like the first URL.
+MAX_REDIRECTS = 5
+
+
 def _download(client, url: str, out) -> None:
     """Stream ``url`` into the binary file ``out`` (LFPS zips run to hundreds of MB, so the
-    body is never held in memory), refusing more than :data:`MAX_DOWNLOAD_BYTES` and a
-    redirect away from https."""
-    with client.stream("GET", url, timeout=300) as r:
-        r.raise_for_status()
-        if r.url.scheme != "https":
-            raise LandfireError(f"LFPS output download ended on a non-https URL {r.url}")
-        declared = r.headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > MAX_DOWNLOAD_BYTES:
-            raise LandfireError(f"LFPS output is {int(declared):,} bytes, over the limit")
-        total = 0
-        for chunk in r.iter_bytes(_CHUNK):
-            total += len(chunk)
-            if total > MAX_DOWNLOAD_BYTES:
-                raise LandfireError(f"LFPS output passed {MAX_DOWNLOAD_BYTES:,} bytes; stopped")
-            out.write(chunk)
-    out.flush()
-    out.seek(0)
+    body is never held in memory), refusing more than :data:`MAX_DOWNLOAD_BYTES`. Redirects
+    are followed by hand, and every hop must pass :func:`check_output_url`."""
+    for _ in range(MAX_REDIRECTS + 1):
+        check_output_url(url)
+        with client.stream("GET", url, timeout=300, follow_redirects=False) as r:
+            if r.is_redirect:
+                url = str(r.url.join(r.headers.get("location", "")))
+                continue
+            r.raise_for_status()
+            declared = r.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > MAX_DOWNLOAD_BYTES:
+                raise LandfireError(f"LFPS output is {int(declared):,} bytes, over the limit")
+            total = 0
+            for chunk in r.iter_bytes(_CHUNK):
+                total += len(chunk)
+                if total > MAX_DOWNLOAD_BYTES:
+                    raise LandfireError(f"LFPS output passed {MAX_DOWNLOAD_BYTES:,} bytes; stopped")
+                out.write(chunk)
+            out.flush()
+            out.seek(0)
+            return
+    raise LandfireError(f"LFPS output download redirected more than {MAX_REDIRECTS} times")
 
 
 def _extract_atomic(z: zipfile.ZipFile, member: str, dest: Path) -> None:
