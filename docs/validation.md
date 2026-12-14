@@ -25,8 +25,8 @@ and writes reference CSVs. `crates/simfire-core/tests/` compares the Rust engine
 
 | Model | Cases | Test |
 |---|---|---|
-| Surface fire (Rothermel/Albini, every standard fuel model × moisture × wind × slope × direction × canopy), wind limit off and on | 31,800 (19,080 with the limit on, 2,763 of which hit the cap) | `behave_parity.rs` |
-| Crown fire (Van Wagner initiation, Rothermel 1991 crown rate, Scott & Reinhardt crown fraction burned) | 2,016 | `crown_parity.rs` |
+| Surface fire (Rothermel/Albini): every standard fuel model on a grid of 4 moisture scenarios, 4–5 wind speeds, 3 slopes, 3 wind directions and 2 canopy settings, wind limit off and on | 31,800 (19,080 with the limit on, 2,763 of which hit the cap); head-fire direction within 1e-3° (behave's 4-decimal output) except where behave snaps it to 0 | `behave_parity.rs` |
+| Crown fire (Van Wagner initiation, Rothermel 1991 crown rate, Scott & Reinhardt crown fraction burned), 12 fuel models × 5 moisture scenarios (two too wet for fuel model 10, the crown fuel) × wind × slope × direction × 4 canopies | 3,360 | `crown_parity.rs` |
 | Maximum spotting distance (Albini surface and active crown) and Schroeder ignition probability | 360 | `spot_parity.rs` |
 | Spotting over terrain (behave's ridge/valley correction) and torching-tree spotting (all 14 species, flat and mountain) | 5,016 (1,800 surface, 192 crown, 3,024 torching); max abs error 1.0e-4 m (crown), 1.5e-6 m otherwise | `spot_parity.rs` |
 
