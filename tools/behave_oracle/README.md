@@ -47,7 +47,9 @@ With the argument `terrain` the same binary generates
 ```
 
 `crown_oracle.cpp` generates `crates/simfire-core/tests/data/crown_reference.csv` (Scott &
-Reinhardt crown fire runs, 2,016 cases):
+Reinhardt crown fire runs, 3,360 cases, including two moisture scenarios too wet for fuel model
+10; regenerated 2026-12-13 at the same behave commit, when those were added, with the earlier
+2,016 rows byte-identical):
 
 ```bash
 c++ -std=c++17 -O2 -w -I$B crown_oracle.cpp $(ls $B/*.cpp | grep -v client.cpp) -o /tmp/crown_oracle
