@@ -152,3 +152,13 @@ def test_default_suite_is_offline():
 
     with pytest.raises(NetworkBlocked):
         httpx.get("https://example.invalid/", timeout=1)
+
+
+def test_default_suite_ignores_proxy_settings():
+    # A proxy on loopback passes the socket guard and would make the request for the test,
+    # so the guard clears the proxy variables (run the suite with HTTPS_PROXY set to see).
+    import os
+
+    from conftest import PROXY_VARIABLES
+
+    assert not any(v in os.environ for v in PROXY_VARIABLES)
