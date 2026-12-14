@@ -278,7 +278,12 @@ The WindNinja port, run on the fit and held-out sets with uniform wind as the ba
 | Set | Growth-phase Dice | All-perimeter Dice | Growth area ratio |
 |---|---|---|---|
 | Fit, uniform → terrain | 0.300 → 0.299 | 0.388 → 0.390 | 0.46 → 0.45 |
-| Held-out, uniform → terrain | 0.479 → 0.461 | 0.479 → 0.461 | 1.23 → 1.07 |
+| Held-out, uniform → terrain | 0.479 → 0.461 | 0.479 → 0.462 | 1.23 → 1.07 |
+
+Rerun 2026-12-13 after `DownscaledWind` gained DEM padding and finer low-speed bins, and the
+crown model's wet-fuel fix: uniform scores are unchanged, and terrain scores match the first
+run to 3 decimals per fire except held-out all-perimeter Dice (0.461 → 0.462). The padding
+changes the wind only near the frame edges, and the bins only light winds.
 
 Per fire, all-perimeter Dice, uniform → terrain: fit Lake 0.366 → 0.360, Airport 0.669 → 0.674,
 Thompson 0.049 → 0.049, Kartar 0.457 → 0.472, Chelan Hills 0.474 → 0.471, Apple Acres
